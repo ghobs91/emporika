@@ -1,12 +1,12 @@
 {
   "version": 1,
-  "updatedAt": "2026-11-23T18:02:57.035Z",
+  "updatedAt": "2026-11-30T19:07:33.698Z",
   "methodology": {
     "sources": "public RSS/Atom feeds from lifestyle, style, tech and food publications",
     "extraction": "noun-phrase frequency over headlines, restricted to a product-noun lexicon",
     "attribution": "explicit demographic language when present, otherwise the publication’s default cohorts (a feed prior, not a measurement)",
-    "cohortsWithExplicitAttribution": 8,
-    "cohortsWithFeedPrior": 57,
+    "cohortsWithExplicitAttribution": 7,
+    "cohortsWithFeedPrior": 79,
     "minScore": 1,
     "maxTermsPerBucket": 14
   },
@@ -16,10 +16,10 @@
       "label": "Vogue",
       "url": "https://www.vogue.com/feed/rss",
       "status": "ok",
-      "items": 29,
-      "headlinesUsed": 29,
+      "items": 30,
+      "headlinesUsed": 30,
       "httpStatus": 200,
-      "durationMs": 134
+      "durationMs": 118
     },
     {
       "id": "gq",
@@ -29,7 +29,7 @@
       "items": 30,
       "headlinesUsed": 30,
       "httpStatus": 200,
-      "durationMs": 72
+      "durationMs": 79
     },
     {
       "id": "allure",
@@ -39,7 +39,7 @@
       "items": 30,
       "headlinesUsed": 30,
       "httpStatus": 200,
-      "durationMs": 54
+      "durationMs": 118
     },
     {
       "id": "bon-appetit",
@@ -49,7 +49,7 @@
       "items": 30,
       "headlinesUsed": 30,
       "httpStatus": 200,
-      "durationMs": 46
+      "durationMs": 120
     },
     {
       "id": "apartment-therapy",
@@ -59,7 +59,7 @@
       "items": 20,
       "headlinesUsed": 20,
       "httpStatus": 200,
-      "durationMs": 52
+      "durationMs": 176
     },
     {
       "id": "the-verge",
@@ -69,7 +69,7 @@
       "items": 10,
       "headlinesUsed": 10,
       "httpStatus": 200,
-      "durationMs": 27
+      "durationMs": 99
     },
     {
       "id": "engadget",
@@ -79,7 +79,7 @@
       "items": 20,
       "headlinesUsed": 20,
       "httpStatus": 200,
-      "durationMs": 71
+      "durationMs": 78
     },
     {
       "id": "wired",
@@ -89,7 +89,7 @@
       "items": 40,
       "headlinesUsed": 40,
       "httpStatus": 200,
-      "durationMs": 109
+      "durationMs": 119
     },
     {
       "id": "gizmodo",
@@ -98,7 +98,7 @@
       "status": "failed",
       "items": 0,
       "headlinesUsed": 0,
-      "durationMs": 399,
+      "durationMs": 37,
       "error": "HTTP 403"
     },
     {
@@ -109,7 +109,7 @@
       "items": 10,
       "headlinesUsed": 10,
       "httpStatus": 200,
-      "durationMs": 520
+      "durationMs": 748
     },
     {
       "id": "lifehacker",
@@ -119,7 +119,7 @@
       "items": 40,
       "headlinesUsed": 40,
       "httpStatus": 200,
-      "durationMs": 157
+      "durationMs": 174
     },
     {
       "id": "teen-vogue",
@@ -129,7 +129,7 @@
       "items": 30,
       "headlinesUsed": 30,
       "httpStatus": 200,
-      "durationMs": 107
+      "durationMs": 84
     },
     {
       "id": "popular-mechanics",
@@ -139,116 +139,136 @@
       "items": 40,
       "headlinesUsed": 40,
       "httpStatus": 200,
-      "durationMs": 493
+      "durationMs": 387
     }
   ],
   "cohorts": {
+    "kids": {
+      "home": [
+        "modular sectional",
+        "sofa"
+      ],
+      "kids": [
+        "toy",
+        "board game",
+        "lego"
+      ]
+    },
     "men": {
       "accessories": [
-        "cashmere sweater",
-        "coat",
-        "jacket",
-        "belt",
-        "dress",
-        "pant",
         "sneaker",
-        "watch"
+        "vintage watch",
+        "handmade dress",
+        "shoe",
+        "undershirt"
       ],
-      "beauty": [
-        "conditioner",
-        "fragrance"
+      "cooking": [
+        "smoker"
       ],
-      "home": [
-        "air purifier",
-        "chair",
-        "heater",
-        "robot vacuum"
+      "kids": [
+        "lego",
+        "electric scooter"
+      ],
+      "outdoors": [
+        "stove"
       ],
       "tech": [
-        "camera"
+        "camera",
+        "laptop",
+        "reader",
+        "travel charger"
       ]
     },
     "teens": {
       "accessories": [
         "jean",
-        "sneaker",
         "holiday dress",
-        "shoe",
-        "boot",
         "bra",
         "fleece",
         "pant",
+        "sweater",
         "watch"
+      ],
+      "tech": [
+        "tv"
       ]
     },
     "unisex": {
       "accessories": [
         "watch",
-        "jacket",
+        "sweater",
         "wallet"
       ],
-      "beauty": [
-        "conditioner"
-      ],
       "cooking": [
-        "air fryer",
-        "cutting board",
-        "cast iron skillet",
         "espresso machine",
-        "sheet pan"
+        "smoker",
+        "air fryer",
+        "baking sheet",
+        "coffee maker",
+        "dutch oven"
       ],
       "fitness": [
-        "adjustable dumbbell"
+        "adjustable dumbbell",
+        "bike"
       ],
       "home": [
-        "air purifier",
-        "chair",
-        "heater",
-        "robot vacuum",
-        "sofa",
         "blanket",
-        "bowl",
+        "modular sectional",
+        "robot vacuum",
+        "wool rug",
         "cabinet",
-        "throw"
+        "chair",
+        "mirror",
+        "smart glass",
+        "sofa"
       ],
       "kids": [
-        "block",
-        "plush"
+        "lego",
+        "electric scooter"
       ],
       "outdoors": [
-        "ski"
+        "ski",
+        "stove"
       ],
       "tech": [
-        "reader",
-        "camera",
-        "monitor",
         "tv",
-        "bluetooth headphone",
-        "hub",
+        "reader",
         "laptop",
+        "camera",
         "projector",
-        "travel adapter",
         "speaker",
-        "tracker"
+        "monitor",
+        "travel charger",
+        "console",
+        "keyboard",
+        "tracker",
+        "travel headphone"
       ]
     },
     "women": {
       "accessories": [
-        "gift set"
-      ],
-      "beauty": [
-        "mascara",
-        "blush",
-        "lipstick",
-        "serum"
+        "bra",
+        "shoe",
+        "trouser",
+        "boot",
+        "heel",
+        "skirt",
+        "tie",
+        "watch"
       ],
       "home": [
-        "fan"
+        "coffee table",
+        "fan",
+        "throw"
+      ],
+      "jewelry": [
+        "charm"
       ],
       "kids": [
         "doll"
       ],
       "tech": [
+        "tracker",
         "tv"
       ]
     }
