@@ -14,6 +14,7 @@ import PWAInstallPrompt from '@/components/PWAInstallPrompt';
 import ShoeSizeFilter from '@/components/ShoeSizeFilter';
 import ClothingSizeFilter from '@/components/ClothingSizeFilter';
 import CategoryPillRail from '@/components/CategoryPillRail';
+import PopularCarousel from '@/components/PopularCarousel';
 import DealsCarousel from '@/components/DealsCarousel';
 import CartSummarySection from '@/components/CartSummarySection';
 import { UnifiedProduct, RetailerSource, ProviderStatus } from '@/types/unified';
@@ -22,6 +23,7 @@ import { useTargetStore } from '@/hooks/useTargetStore';
 import SearchFilters, { ActiveFilters } from '@/components/SearchFilters';
 import { ProductFilters, applyProductFilters, matchesProductFilters, countActiveFilters } from '@/lib/filters';
 import {
+  DEFAULT_SORT,
   SEARCH_RESULTS_PATH,
   buildSearchUrl,
   parseSearchParams,
@@ -36,6 +38,7 @@ import SearchPromptPills from '@/components/SearchPromptPills';
 
 // Maps the UI sort to the server's ordering key (applied before the result cap).
 const SORT_TO_SEARCH_SORT: Record<SortOption, import('@/search/types').SearchSort> = {
+  relevance: 'relevance',
   'most-popular': 'most-popular',
   'price-asc': 'price-asc',
   'price-desc': 'price-desc',
@@ -71,7 +74,6 @@ export default function EmporikaApp() {
   const [products, setProducts] = useState<UnifiedProduct[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [totalResults, setTotalResults] = useState(0);
-  const [isScrolled, setIsScrolled] = useState(false);
   const [selectedShoeSize, setSelectedShoeSize] = useState<string | null>(null);
   const [selectedClothingSize, setSelectedClothingSize] = useState<string | null>(null);
   const [isFiltersOpen, setIsFiltersOpen] = useState(false);
@@ -96,33 +98,6 @@ export default function EmporikaApp() {
   
   const clothingType: 'tops' | 'bottoms' | 'general' = isTopsSearch ? 'tops' : isBottomsSearch ? 'bottoms' : 'general';
 
-
-  useEffect(() => {
-    let ticking = false;
-    const threshold = 50; // Pixel threshold before switching
-    const hysteresis = 10; // Prevent rapid switching
-
-    const handleScroll = () => {
-      if (!ticking) {
-        window.requestAnimationFrame(() => {
-          const scrollY = window.scrollY;
-          
-          // Add hysteresis to prevent flickering
-          if (!isScrolled && scrollY > threshold + hysteresis) {
-            setIsScrolled(true);
-          } else if (isScrolled && scrollY < threshold - hysteresis) {
-            setIsScrolled(false);
-          }
-          
-          ticking = false;
-        });
-        ticking = true;
-      }
-    };
-
-    window.addEventListener('scroll', handleScroll, { passive: true });
-    return () => window.removeEventListener('scroll', handleScroll);
-  }, [isScrolled]);
 
   // Derive per-retailer status from the intelligent-search metadata/results
   // so the UI can show who actually returned results (vs. errored/empty).
@@ -276,13 +251,13 @@ export default function EmporikaApp() {
       query: trimmed,
       filters: {},
       sources: selectedSources,
-      sort: 'most-popular',
+      sort: DEFAULT_SORT,
     };
 
     // Re-submitting the same query with the same state leaves the URL
     // untouched, so the trigger effect can't fire — fetch directly instead.
     if (isResultsRoute && buildSearchUrl(nextState) === buildSearchUrl(urlState)) {
-      runSearch(trimmed, { sources: selectedSources, sort: 'most-popular' });
+      runSearch(trimmed, { sources: selectedSources, sort: DEFAULT_SORT });
     }
 
     syncUrl(nextState, 'push');
@@ -332,6 +307,8 @@ export default function EmporikaApp() {
   // Sort products based on selected option
   const sortedProducts = [...filteredProducts].sort((a, b) => {
     switch (sortBy) {
+      case 'relevance':
+        return 0;
       case 'price-asc':
         return (a.price || Infinity) - (b.price || Infinity);
       case 'price-desc':
@@ -439,115 +416,51 @@ export default function EmporikaApp() {
 
   return (
     <>
-      {/* Header */}
-      <header className="sticky top-0 z-50 bg-gradient-to-b from-white/90 to-white/60 dark:from-[#131313]/90 dark:to-[#131313]/70 backdrop-blur-xl backdrop-saturate-150 border-b border-white/50 dark:border-white/10 shadow-sm shadow-black/5 dark:shadow-black/40 transition-all duration-300">
-        <div className={`container mx-auto px-6 transition-all duration-300 ${
-          isScrolled ? 'py-3' : 'py-5'
-        }`}>
-          {/* Desktop layout: Single row with logo, search, and theme toggle */}
-          <div className="hidden md:flex items-center gap-4">
-            <Link href="/" className={`flex items-center transition-all duration-300 hover:opacity-75 cursor-pointer ${
-              isScrolled ? 'gap-2' : 'gap-3'
-            }`}>
-              <ShoppingBag 
-                size={isScrolled ? 20 : 24} 
-                className="text-blue-500 dark:text-blue-400 transition-all duration-300" 
-              />
-              <h1 className={`font-semibold text-gray-900 dark:text-white transition-all duration-300 whitespace-nowrap ${
-                isScrolled ? 'text-lg' : 'text-xl'
-              }`}>
+      {/* Header — search row + category rail. Both rows live in one sticky
+          container so they stay pinned together while the page scrolls. */}
+      <header className="sticky top-0 z-50 bg-white/90 dark:bg-[#131313]/90 backdrop-blur-xl backdrop-saturate-150 border-b border-gray-200/70 dark:border-[#2b2b2b] shadow-sm shadow-black/5 dark:shadow-black/40">
+        {/* Row 1: logo, search, actions */}
+        <div className="container mx-auto px-4 sm:px-6">
+          <div className="flex h-16 items-center gap-3 md:gap-4">
+            <Link
+              href="/"
+              className="flex shrink-0 items-center gap-2 transition-opacity hover:opacity-75 cursor-pointer"
+            >
+              <ShoppingBag size={24} className="text-blue-500 dark:text-blue-400" />
+              <span className="hidden sm:block font-semibold text-lg text-gray-900 dark:text-white whitespace-nowrap">
                 Emporika
-              </h1>
+              </span>
             </Link>
-            
-            {/* Search appears in the header once the user scrolls (the hero
-                bar "merges" up) or has started searching. */}
-            <div className="flex-1">
-              {(isScrolled || !!searchQuery) && (
-                <SearchBar
-                  onSearch={handleSearch}
-                  isLoading={isLoading || aiState.isLoading}
-                  initialQuery={searchQuery}
-                />
-              )}
+
+            {/* Always visible: the navbar is the app's single search surface. */}
+            <div className="flex-1 min-w-0 max-w-2xl mx-auto">
+              <SearchBar
+                onSearch={handleSearch}
+                isLoading={isLoading || aiState.isLoading}
+                initialQuery={searchQuery}
+              />
             </div>
-            
-            <div className="flex items-center gap-1">
+
+            <div className="flex shrink-0 items-center gap-1">
               <ThemeToggle />
             </div>
           </div>
+        </div>
 
-          {/* Mobile layout: single clean row — logo, search, actions */}
-          <div className="md:hidden flex items-center gap-3">
-            <Link href="/" className="flex items-center shrink-0 transition-all duration-300 hover:opacity-75 cursor-pointer">
-              <ShoppingBag
-                size={24}
-                className="text-blue-500 dark:text-blue-400 transition-all duration-300"
-              />
-              <h1 className="hidden sm:block ml-2 font-semibold text-lg text-gray-900 dark:text-white whitespace-nowrap">
-                Emporika
-              </h1>
-            </Link>
-
-            <div className="flex-1 min-w-0">
-              {(isScrolled || !!searchQuery) && (
-                <SearchBar
-                  onSearch={handleSearch}
-                  isLoading={isLoading || aiState.isLoading}
-                  initialQuery={searchQuery}
-                />
-              )}
-            </div>
-
-            <div className="flex items-center gap-1 shrink-0">
-              <ThemeToggle />
-            </div>
+        {/* Row 2: horizontally scrolling category pills */}
+        <div className="border-t border-gray-100 dark:border-white/5">
+          <div className="container mx-auto px-4 sm:px-6 py-2">
+            <CategoryPillRail />
           </div>
         </div>
       </header>
 
       {/* Main Content — extra bottom padding on mobile clears the floating dock */}
-      <main className="container mx-auto px-4 sm:px-6 pt-8 pb-28 lg:pb-8 max-w-7xl">
-        {/* Empty state: centered hero search, category rail, deals, cart, trending */}
+      <main className="container mx-auto px-4 sm:px-6 pt-6 pb-28 lg:pb-8 max-w-7xl">
+        {/* Empty state: starts straight at the curated feeds */}
         {!searchQuery && !isLoading && !aiState.isLoading && (
           <>
-            <section className="flex flex-col items-center justify-center text-center pt-8 pb-12 md:pt-16 md:pb-16 min-h-[50vh]">
-              <h2 className="text-3xl md:text-5xl font-bold tracking-tight text-gray-900 dark:text-white">
-                What are you shopping for today?
-              </h2>
-              <p className="mt-3 text-gray-500 dark:text-gray-400 md:text-lg">
-                Describe what you want in plain English — including style, budget, and priorities.
-              </p>
-              {/* Hero search bar — hidden once it has "merged" into the
-                  sticky header on scroll. */}
-              {!isScrolled && (
-                <div className="mt-8 w-full max-w-2xl">
-                  <SearchBar
-                    size="large"
-                    onSearch={handleSearch}
-                    isLoading={isLoading || aiState.isLoading}
-                  />
-                </div>
-              )}
-              <div className="mt-6 flex flex-wrap justify-center gap-2 max-w-3xl">
-                {[
-                  'Waterproof trail running shoes under $150, wide sizes',
-                  '4K portable projector for a bright living room, low input lag',
-                  'White stone coffee table 50"-60" wide, under $2000',
-                ].map((example) => (
-                  <button
-                    key={example}
-                    type="button"
-                    onClick={() => handleSearch(example)}
-                    className="px-4 py-2 text-sm text-gray-600 dark:text-gray-300 bg-white dark:bg-[#242424] border border-gray-200 dark:border-gray-700 hover:border-blue-400 dark:hover:border-blue-500 hover:text-blue-600 dark:hover:text-blue-400 rounded-full transition-colors"
-                  >
-                    {example}
-                  </button>
-                ))}
-              </div>
-            </section>
-
-            <CategoryPillRail />
+            <PopularCarousel />
 
             <DealsCarousel />
 
@@ -567,7 +480,7 @@ export default function EmporikaApp() {
               {/* Independently scrollable: the sidebar no longer inherits the
                   page height, so it scrolls without reaching the end of the
                   results column first. */}
-              <div className="sticky top-28 h-[calc(100vh-9rem)]">
+              <div className="sticky top-32 h-[calc(100vh-9.5rem)]">
                 <SearchFilters
                   products={filterFacetProducts}
                   filters={filters}

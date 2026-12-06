@@ -37,8 +37,11 @@ function cleanCategoryName(name: string): string {
 
 /**
  * Horizontal, swipeable rail of category pills (shop.app-style).
- * Hidden scrollbar on all breakpoints; each pill opens that category's
- * explore page.
+ *
+ * Rendered inside the sticky header, directly under the search row, so it
+ * stays pinned while the page scrolls. Every pill is a fixed-width snap point
+ * inside a single scrolling row: narrow viewports swipe through it, wide ones
+ * show the whole set. The scrollbar is hidden on all breakpoints.
  */
 export default function CategoryPillRail() {
   const categories = getAllCategories().filter(
@@ -46,8 +49,8 @@ export default function CategoryPillRail() {
   );
 
   return (
-    <nav aria-label="Browse categories" className="mb-12">
-      <div className="flex gap-5 md:gap-6 overflow-x-auto scrollbar-hide snap-x px-1 py-2">
+    <nav aria-label="Browse categories" className="-mx-4 sm:-mx-6">
+      <div className="flex items-center gap-2 overflow-x-auto scrollbar-hide snap-x snap-mandatory scroll-px-4 sm:scroll-px-6 px-4 sm:px-6 py-0.5">
         {categories.map((cat) => {
           const style = CATEGORY_STYLES[cat.id];
           const Icon = style.icon;
@@ -56,17 +59,15 @@ export default function CategoryPillRail() {
             <Link
               key={cat.id}
               href={`/explore?category=${cat.id}`}
-              className="group flex flex-col items-center gap-2 shrink-0 snap-start focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-blue-500 rounded-2xl"
+              className="group flex shrink-0 snap-start items-center gap-2 rounded-full border border-gray-200 bg-white py-1 pl-1 pr-3.5 text-sm font-medium text-gray-700 transition-colors hover:border-gray-400 hover:bg-gray-50 dark:border-[#3a3a3a] dark:bg-[#1d1d1d] dark:text-gray-200 dark:hover:border-gray-500 dark:hover:bg-[#242424] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-500"
               aria-label={`Explore ${name}`}
             >
               <span
-                className={`w-14 h-14 md:w-16 md:h-16 rounded-full flex items-center justify-center shadow-sm group-hover:scale-105 group-active:scale-95 transition-transform duration-200 ${style.className}`}
+                className={`flex h-8 w-8 items-center justify-center rounded-full transition-transform duration-200 group-hover:scale-105 group-active:scale-95 ${style.className}`}
               >
-                <Icon size={22} strokeWidth={2} />
+                <Icon size={16} strokeWidth={2} />
               </span>
-              <span className="text-xs font-medium text-gray-700 dark:text-gray-300 whitespace-nowrap">
-                {name}
-              </span>
+              <span className="whitespace-nowrap">{name}</span>
             </Link>
           );
         })}

@@ -63,7 +63,7 @@ export default function SearchBar({
         className={`relative flex min-w-0 items-center gap-2 sm:gap-3 bg-white dark:bg-[#1a1a1a] border border-gray-200 dark:border-gray-700 shadow-sm hover:border-gray-300 dark:hover:border-gray-600 focus-within:border-blue-500 dark:focus-within:border-blue-400 focus-within:ring-1 focus-within:ring-blue-500/20 transition-all ${
           isLarge
             ? 'rounded-3xl px-6 py-4 shadow-lg dark:border-gray-600'
-            : 'rounded-xl px-3.5 py-2'
+            : 'rounded-full px-3.5 py-2 sm:px-4'
         }`}
       >
         {/* On a 390px viewport the leading icon plus the submit button and gaps
@@ -102,11 +102,11 @@ export default function SearchBar({
           type="submit"
           disabled={isLoading || !query.trim()}
           className={`shrink-0 rounded-full bg-blue-600 hover:bg-blue-700 disabled:bg-gray-200 dark:disabled:bg-gray-700 disabled:opacity-50 flex items-center justify-center text-white transition-colors ${
-            isLarge ? 'w-11 h-11' : 'w-7 h-7'
+            isLarge ? 'w-11 h-11' : 'w-8 h-8'
           }`}
           aria-label="Search"
         >
-          <ArrowUp size={isLarge ? 20 : 14} />
+          <ArrowUp size={isLarge ? 20 : 15} />
         </button>
       </div>
     </form>
