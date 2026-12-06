@@ -17,8 +17,8 @@ import { z } from 'zod';
 import type { GiftBrief } from './types';
 
 export const GIFT_REQUEST_LIMITS = {
-  maxIntents: 10,
-  maxRetainedResults: 60,
+  maxIntents: 12,
+  maxRetainedResults: 120,
 } as const;
 
 const intentFamiliesSchema = z.enum(['age', 'gender', 'combo', 'interest', 'brand']);

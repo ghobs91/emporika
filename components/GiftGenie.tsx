@@ -12,25 +12,26 @@
 // No model calls, no profile uploads, no third-party analytics.
 
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import Link from 'next/link';
 import {
-  Gift, Plus, Sparkles, Trash2, Pencil, Loader2, RefreshCw, AlertCircle, X,
-  BrainCircuit, ShieldCheck, SlidersHorizontal, TrendingUp,
+  Gift, Plus, Sparkles, Trash2, Pencil, Loader2, RefreshCw, AlertCircle,
+  BrainCircuit, Bookmark, Compass, ShieldCheck, SlidersHorizontal, TrendingUp,
 } from 'lucide-react';
 import ProductModal from '@/components/ProductModal';
+import GiftRecipientWizard from '@/components/GiftRecipientWizard';
 import GiftGenieResults, { TrendAnswerCard, type GiftRun, type TrendSurface } from '@/components/GiftGenieResults';
 import { useGiftRecipients, useHydrated } from '@/hooks/useGiftRecipients';
 import {
   AGE_BRACKET_LABELS,
   GENDER_LABELS,
-  INTEREST_GROUP_LABELS,
   INTERESTS,
   ageBracketForAge,
 } from '@/search/gift/taxonomy';
-import { PROVIDER_IDS } from '@/search/gift/recipient-schema';
+import type { RecipientDraft } from '@/lib/gift-recipients';
 import { buildGiftBrief } from '@/search/gift/brief';
 import { briefToIntentRequests } from '@/search/gift/request';
 import type { GiftIntentRequest, GiftSearchResponse } from '@/search/gift/request';
-import type { Gender, GiftRecipient, InterestGroup, InterestId } from '@/search/gift/types';
+import type { GiftRecipient } from '@/search/gift/types';
 import { getRetailerInfo } from '@/lib/retailer';
 import type { RetailerSource, UnifiedProduct } from '@/types/unified';
 import {
@@ -67,50 +68,6 @@ import {
 const MAX_INTENTS = 6;
 const MAX_RESULTS = 60;
 
-
-interface Draft {
-  name: string;
-  gender: Gender;
-  age: string;
-  interests: InterestId[];
-  budget: string;
-  excludedProviders: string[];
-}
-
-function emptyDraft(): Draft {
-  return {
-    name: '',
-    gender: 'unspecified',
-    age: '30',
-    interests: [],
-    budget: '',
-    excludedProviders: [],
-  };
-}
-
-function draftFrom(recipient: GiftRecipient): Draft {
-  return {
-    name: recipient.name,
-    gender: recipient.gender,
-    age: String(recipient.age),
-    interests: [...recipient.interests],
-    budget: recipient.budget !== undefined ? String(recipient.budget) : '',
-    excludedProviders: [...(recipient.excludedProviders ?? [])],
-  };
-}
-
-function parseDraft(draft: Draft) {
-  const age = Number.parseInt(draft.age, 10);
-  const budget = draft.budget.trim() === '' ? undefined : Number.parseFloat(draft.budget);
-  return {
-    name: draft.name,
-    gender: draft.gender,
-    age: Number.isFinite(age) ? age : 0,
-    interests: draft.interests,
-    budget: budget !== undefined && Number.isFinite(budget) && budget > 0 ? budget : undefined,
-    excludedProviders: draft.excludedProviders,
-  };
-}
 
 interface Run extends GiftRun {
   queryVector: Float32Array | null;
@@ -405,9 +362,9 @@ export default function GiftGenie() {
   );
 
   const handleSubmit = useCallback(
-    (draft: Draft) => {
-      const values = parseDraft(draft);
-      if (values.name.trim().length === 0) {
+    (draft: RecipientDraft) => {
+      const values = { ...draft, name: draft.name.trim() };
+      if (values.name.length === 0) {
         setError('Give this person a name so you can tell their profile apart.');
         return;
       }
@@ -419,15 +376,19 @@ export default function GiftGenie() {
           setSelectedId(next.id);
           setEditor(null);
           setRun(null);
+          // The wizard's last button says “Explore gifts for …”, so go
+          // straight into the first search instead of stopping on an empty pane.
+          void requestIdeas(next);
         }
       } else {
         const created = add(values);
         setSelectedId(created.id);
         setEditor(null);
         setRun(null);
+        void requestIdeas(created);
       }
     },
-    [add, editor, recipients, update]
+    [add, editor, recipients, requestIdeas, update]
   );
 
   const handleDelete = useCallback(
@@ -462,6 +423,20 @@ export default function GiftGenie() {
           <ShieldCheck size={14} />
           Profiles and interaction history stay on this device
         </p>
+        <div className="mt-3 flex flex-wrap items-center gap-2 text-xs">
+          <Link
+            href="/gift/guides"
+            className="inline-flex items-center gap-1.5 rounded-full border border-gray-200 px-3 py-1.5 font-semibold text-gray-700 hover:bg-gray-50 dark:border-[#3a3a3a] dark:text-gray-200 dark:hover:bg-[#1c1c1c]"
+          >
+            <Compass size={13} /> Browse gift guides
+          </Link>
+          <Link
+            href="/gift/lists"
+            className="inline-flex items-center gap-1.5 rounded-full border border-gray-200 px-3 py-1.5 font-semibold text-gray-700 hover:bg-gray-50 dark:border-[#3a3a3a] dark:text-gray-200 dark:hover:bg-[#1c1c1c]"
+          >
+            <Bookmark size={13} /> Your gift lists
+          </Link>
+        </div>
       </header>
 
       <div className="grid gap-6 lg:grid-cols-12">
@@ -559,10 +534,9 @@ export default function GiftGenie() {
         {/* ── Ideas / editor ───────────────────────────────────────── */}
         <section className="lg:col-span-8" aria-label="Gift ideas">
           {editor && (
-            <RecipientForm
+            <GiftRecipientWizard
               key={editor.mode === 'edit' ? editor.id : 'new'}
-              initial={editing ? draftFrom(editing) : emptyDraft()}
-              submitLabel={editor.mode === 'edit' ? 'Save changes' : 'Save person'}
+              initial={editing}
               onCancel={() => setEditor(null)}
               onSubmit={handleSubmit}
             />
@@ -751,205 +725,5 @@ export default function GiftGenie() {
         />
       )}
     </div>
-  );
-}
-
-// ── Recipient form ─────────────────────────────────────────────────────
-
-function RecipientForm({
-  initial,
-  submitLabel,
-  onSubmit,
-  onCancel,
-}: {
-  initial: Draft;
-  submitLabel: string;
-  onSubmit: (draft: Draft) => void;
-  onCancel: () => void;
-}) {
-  const [draft, setDraft] = useState<Draft>(initial);
-
-  const toggleInterest = (id: InterestId) => {
-    setDraft((current) => ({
-      ...current,
-      interests: current.interests.includes(id)
-        ? current.interests.filter((entry) => entry !== id)
-        : [...current.interests, id],
-    }));
-  };
-
-  const groups = useMemo(() => {
-    const map = new Map<InterestGroup, typeof INTERESTS>();
-    for (const interest of INTERESTS) {
-      const list = map.get(interest.group) ?? [];
-      list.push(interest);
-      map.set(interest.group, list);
-    }
-    return Array.from(map.entries());
-  }, []);
-
-  return (
-    <form
-      onSubmit={(event) => {
-        event.preventDefault();
-        onSubmit(draft);
-      }}
-      className="mb-6 rounded-2xl border border-gray-200 p-5 dark:border-[#2b2b2b]"
-    >
-      <div className="mb-4 flex items-center justify-between">
-        <h2 className="text-base font-semibold text-gray-900 dark:text-white">
-          {submitLabel === 'Save person' ? 'New gift recipient' : 'Edit recipient'}
-        </h2>
-        <button
-          type="button"
-          onClick={onCancel}
-          aria-label="Close"
-          className="rounded-lg p-1 text-gray-400 hover:bg-gray-100 hover:text-gray-700 dark:hover:bg-[#2a2a2a]"
-        >
-          <X size={16} />
-        </button>
-      </div>
-
-      <div className="grid gap-4 sm:grid-cols-2">
-        <label className="block">
-          <span className="mb-1 block text-xs font-medium text-gray-600 dark:text-gray-300">Name</span>
-          <input
-            required
-            value={draft.name}
-            onChange={(event) => setDraft({ ...draft, name: event.target.value })}
-            placeholder="e.g. Priya"
-            className="w-full rounded-xl border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 outline-none focus:border-blue-500 dark:border-[#3a3a3a] dark:bg-[#1c1c1c] dark:text-white"
-          />
-        </label>
-
-        <label className="block">
-          <span className="mb-1 block text-xs font-medium text-gray-600 dark:text-gray-300">Age</span>
-          <input
-            required
-            type="number"
-            min={0}
-            max={120}
-            value={draft.age}
-            onChange={(event) => setDraft({ ...draft, age: event.target.value })}
-            className="w-full rounded-xl border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 outline-none focus:border-blue-500 dark:border-[#3a3a3a] dark:bg-[#1c1c1c] dark:text-white"
-          />
-        </label>
-
-        <label className="block">
-          <span className="mb-1 block text-xs font-medium text-gray-600 dark:text-gray-300">Gender</span>
-          <select
-            value={draft.gender}
-            onChange={(event) => setDraft({ ...draft, gender: event.target.value as Gender })}
-            className="w-full rounded-xl border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 outline-none focus:border-blue-500 dark:border-[#3a3a3a] dark:bg-[#1c1c1c] dark:text-white"
-          >
-            {(Object.keys(GENDER_LABELS) as Gender[]).map((gender) => (
-              <option key={gender} value={gender}>
-                {GENDER_LABELS[gender]}
-              </option>
-            ))}
-          </select>
-        </label>
-
-        <label className="block">
-          <span className="mb-1 block text-xs font-medium text-gray-600 dark:text-gray-300">
-            Budget (optional)
-          </span>
-          <input
-            type="number"
-            min={1}
-            step="1"
-            value={draft.budget}
-            onChange={(event) => setDraft({ ...draft, budget: event.target.value })}
-            placeholder="Leave empty for a typical amount"
-            className="w-full rounded-xl border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 outline-none focus:border-blue-500 dark:border-[#3a3a3a] dark:bg-[#1c1c1c] dark:text-white"
-          />
-        </label>
-      </div>
-
-      <fieldset className="mt-4">
-        <legend className="mb-2 text-xs font-medium text-gray-600 dark:text-gray-300">
-          Interests ({draft.interests.length} selected)
-        </legend>
-        <div className="space-y-3">
-          {groups.map(([group, list]) => (
-            <div key={group}>
-              <p className="mb-1.5 text-[11px] uppercase tracking-wide text-gray-400 dark:text-gray-500">
-                {INTEREST_GROUP_LABELS[group] ?? group}
-              </p>
-              <div className="flex flex-wrap gap-1.5">
-                {list.map((interest) => {
-                  const active = draft.interests.includes(interest.id);
-                  return (
-                    <button
-                      key={interest.id}
-                      type="button"
-                      aria-pressed={active}
-                      onClick={() => toggleInterest(interest.id)}
-                      title={interest.teaser}
-                      className={`rounded-full border px-2.5 py-1 text-xs transition-colors ${
-                        active
-                          ? 'border-blue-500 bg-blue-600 text-white'
-                          : 'border-gray-200 text-gray-600 hover:border-gray-400 dark:border-[#3a3a3a] dark:text-gray-300 dark:hover:border-gray-500'
-                      }`}
-                    >
-                      {interest.label}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          ))}
-        </div>
-      </fieldset>
-
-      <fieldset className="mt-4">
-        <legend className="mb-2 text-xs font-medium text-gray-600 dark:text-gray-300">
-          Leave out these retailers (optional)
-        </legend>
-        <div className="flex flex-wrap gap-1.5">
-          {PROVIDER_IDS.map((id) => {
-            const active = draft.excludedProviders.includes(id);
-            return (
-              <button
-                key={id}
-                type="button"
-                aria-pressed={active}
-                onClick={() =>
-                  setDraft((current) => ({
-                    ...current,
-                    excludedProviders: active
-                      ? current.excludedProviders.filter((entry) => entry !== id)
-                      : [...current.excludedProviders, id],
-                  }))
-                }
-                className={`rounded-full border px-2.5 py-1 text-xs transition-colors ${
-                  active
-                    ? 'border-red-400 bg-red-50 text-red-700 line-through dark:border-red-800 dark:bg-red-950/40 dark:text-red-300'
-                    : 'border-gray-200 text-gray-600 hover:border-gray-400 dark:border-[#3a3a3a] dark:text-gray-300 dark:hover:border-gray-500'
-                }`}
-              >
-                {getRetailerInfo(id as RetailerSource).label}
-              </button>
-            );
-          })}
-        </div>
-      </fieldset>
-
-      <div className="mt-5 flex items-center gap-3">
-        <button
-          type="submit"
-          className="rounded-full bg-blue-600 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-blue-700"
-        >
-          {submitLabel}
-        </button>
-        <button
-          type="button"
-          onClick={onCancel}
-          className="rounded-full px-4 py-2 text-sm font-medium text-gray-600 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-[#242424]"
-        >
-          Cancel
-        </button>
-      </div>
-    </form>
   );
 }

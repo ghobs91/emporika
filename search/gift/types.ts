@@ -32,10 +32,19 @@ export const AGE_BRACKETS = [
 ] as const;
 export type AgeBracket = (typeof AGE_BRACKETS)[number];
 
+/**
+ * How the shopper knows the recipient. Only the wizard's interest shortlist
+ * reads this; it never changes ranking or search.
+ */
+export const RECIPIENT_RELATIONS = ['partner', 'child', 'friend', 'parent', 'other'] as const;
+export type RecipientRelation = (typeof RECIPIENT_RELATIONS)[number];
+
 export interface GiftRecipient {
   id: string;
   name: string;
   gender: Gender;
+  /** Optional so profiles saved before the wizard still validate. */
+  relation?: RecipientRelation;
   /** Age in years. Drives the age bracket, never the gender. */
   age: number;
   /** Interest ids from `INTEREST_IDS`. Order is preserved but not ranked. */

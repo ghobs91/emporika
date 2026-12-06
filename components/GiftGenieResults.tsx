@@ -10,6 +10,7 @@
 import { useMemo } from 'react';
 import { Bookmark, Sparkles, ThumbsDown, TrendingUp } from 'lucide-react';
 import ProductCard from '@/components/ProductCard';
+import AddToGiftList from '@/components/AddToGiftList';
 import { RESULTS_GRID_CLASS } from '@/components/ProductGrid';
 import { rankedProductToUnified } from '@/lib/ranked-products';
 import type { GiftBrief } from '@/search/gift/types';
@@ -249,25 +250,38 @@ function IdeaCard({
         {idea.budget.reason}
         {idea.semantic !== null ? ` · ${Math.round(idea.semantic * 100)}% match` : ''}
       </p>
-      <div className="mt-1.5 flex items-center gap-2">
-        <button
-          type="button"
-          onClick={() => onInteract(idea, 'saved')}
-          className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium transition-colors ${
-            saved
-              ? 'bg-blue-600 text-white'
-              : 'text-gray-500 hover:bg-gray-100 hover:text-gray-800 dark:text-gray-400 dark:hover:bg-[#2a2a2a]'
-          }`}
-        >
-          <Bookmark size={11} /> {saved ? 'Saved' : 'Save'}
-        </button>
-        <button
-          type="button"
-          onClick={() => onInteract(idea, 'dismissed')}
-          className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium text-gray-500 transition-colors hover:bg-gray-100 hover:text-gray-800 dark:text-gray-400 dark:hover:bg-[#2a2a2a]"
-        >
-          <ThumbsDown size={11} /> Not for them
-        </button>
+      <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1">
+        <AddToGiftList
+          product={{
+            canonicalId: product.id,
+            title: product.name,
+            url: product.productUrl,
+            provider: product.source,
+            ...(product.price !== undefined ? { price: product.price } : {}),
+            currency: 'USD',
+            ...(product.image ? { imageUrl: product.image } : {}),
+          }}
+        />
+        <div className="flex shrink-0 items-center gap-2">
+          <button
+            type="button"
+            onClick={() => onInteract(idea, 'saved')}
+            className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium transition-colors ${
+              saved
+                ? 'bg-blue-600 text-white'
+                : 'text-gray-500 hover:bg-gray-100 hover:text-gray-800 dark:text-gray-400 dark:hover:bg-[#2a2a2a]'
+            }`}
+          >
+            <Bookmark size={11} /> {saved ? 'Saved' : 'Save'}
+          </button>
+          <button
+            type="button"
+            onClick={() => onInteract(idea, 'dismissed')}
+            className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium text-gray-500 transition-colors hover:bg-gray-100 hover:text-gray-800 dark:text-gray-400 dark:hover:bg-[#2a2a2a]"
+          >
+            <ThumbsDown size={11} /> Not for them
+          </button>
+        </div>
       </div>
     </div>
   );

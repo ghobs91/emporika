@@ -6,7 +6,7 @@
 // plus the tiny taxonomy — not ~120 search intents it cannot execute.
 
 import { z } from 'zod';
-import { AGE_BRACKETS, GENDERS, INTEREST_IDS } from './types';
+import { AGE_BRACKETS, GENDERS, INTEREST_IDS, RECIPIENT_RELATIONS } from './types';
 
 /** Retailers a gift search can be told to skip. */
 export const PROVIDER_IDS = [
@@ -16,6 +16,8 @@ export const PROVIDER_IDS = [
   'ebay',
   'costco',
   'shopify',
+  'etsy',
+  'amazon',
   'backmarket',
 ] as const;
 export type GiftProviderId = (typeof PROVIDER_IDS)[number];
@@ -28,6 +30,8 @@ export const giftRecipientSchema = z.object({
   id: z.string().min(1).max(64),
   name: z.string().min(1).max(60),
   gender: z.enum(GENDERS),
+  /** Optional: only the wizard's interest shortlist uses it. */
+  relation: z.enum(RECIPIENT_RELATIONS).optional(),
   /** Years. Bracket resolution clamps out-of-range values. */
   age: z.number().int().min(0).max(120),
   interests: z.array(interestIdSchema).max(12),
@@ -46,4 +50,4 @@ export type ValidatedGiftRecipient = z.infer<typeof giftRecipientSchema>;
 /** Age brackets a recipient form will accept, for UI reuse. */
 export const RECIPIENT_AGE_MAX = 120;
 export const RECIPIENT_AGE_MIN = 0;
-export { AGE_BRACKETS, GENDERS };
+export { AGE_BRACKETS, GENDERS, RECIPIENT_RELATIONS };

@@ -20,13 +20,45 @@ import type { GiftIntentRequest, GiftSearchRequest, GiftSearchResponse } from '.
 // ── Configuration ──────────────────────────────────────────────────────
 
 export const GIFT_DEFAULTS = {
-  /** Total products returned across all intents (client re-ranks and trims). */
-  maxResults: 60,
+  /**
+   * Total products returned across all intents (client re-ranks and trims).
+   * Deliberately generous: the merge gives each retailer a turn, but it can
+   * only do that while candidates remain, and marketplaces supply many more
+   * distinct listings than Walmart or Best Buy do. A thin cap hands the page
+   * to whoever has the deepest catalogue.
+   */
+  maxResults: 120,
   /** Results requested per intent before client-side ranking. */
-  perIntentResults: 24,
-  /** Intents searched in parallel. Retailer APIs are the shared resource. */
-  concurrency: 2,
+  perIntentResults: 48,
+  /**
+   * Intents searched in parallel. Retailer APIs are the shared resource, and
+   * a deep guide fans out to a dozen searches, so this stays modest.
+   */
+  concurrency: 3,
+  /**
+   * Results reserved per retailer inside each intent's window.
+   *
+   * Without it the window is filled by whichever retailer has the deepest
+   * cheap catalogue and Best Buy disappears from guides even when it matched
+   * dozens of products. Two per intent is enough for a retailer to be visible
+   * on a page without crowding out the price-led ranking.
+   */
+  providerCoverage: 2,
 } as const;
+
+/**
+ * How many of a guide's searches a single retailer may take part in.
+ *
+ * Best Buy's product API is limited to roughly one request per second per key
+ * (a second request inside the same second answers
+ * `403 "reached the per second limit"`). A twelve-search guide cannot ask it
+ * twelve times without either missing the page budget or silently losing the
+ * retailer, so it is asked twice — early, where it can still contribute — and
+ * the depth of the guide is served by the retailers whose quotas allow it.
+ */
+export const PROVIDER_INTENT_BUDGET: Partial<Record<ProviderId, number>> = {
+  bestbuy: 2,
+};
 
 // ── Merge ──────────────────────────────────────────────────────────────
 
@@ -118,6 +150,21 @@ export function mergeGiftIdeas(
 
 // ── Main entry point ───────────────────────────────────────────────────
 
+/**
+ * Which of a guide's searches a quota-limited retailer takes part in.
+ *
+ * The budget used to mean "the first N searches", which put a retailer in the
+ * opening section only — a guide's consoles live three sections later and were
+ * never asked for. Spreading the budget evenly across the guide instead keeps
+ * the count identical while covering the whole page.
+ */
+export function budgetAllowsIntent(index: number, intents: number, budget: number): boolean {
+  if (budget <= 0) return false;
+  if (budget >= intents) return true;
+  const stride = Math.ceil(intents / budget);
+  return index % stride === 0;
+}
+
 export async function executeGiftIntents(
   request: GiftSearchRequest
 ): Promise<GiftSearchResponse> {
@@ -140,17 +187,36 @@ export async function executeGiftIntents(
     };
   }
 
-  const preferences = {
+  const basePreferences = {
     maxResults: perIntent,
     excludedProviders: request.excludedProviders,
     // Gift searches are new-in-box; see `./plan.ts`.
     allowedConditions: ['new' as const],
+    // A retailer that matched should be visible on the page; see `search/types.ts`.
+    providerCoverage: GIFT_DEFAULTS.providerCoverage,
   };
+
+  // Budgets are assigned by request order, before any parallel work, so the
+  // outcome never depends on which search happens to finish first.
+  const budgetedExclusions = request.intents.map((_, index) => {
+    const extra: ProviderId[] = [];
+    for (const [provider, budget] of Object.entries(PROVIDER_INTENT_BUDGET) as Array<
+      [ProviderId, number]
+    >) {
+      if (!budgetAllowsIntent(index, request.intents.length, budget)) extra.push(provider);
+    }
+    return extra;
+  });
 
   const runs = await mapWithConcurrency(
     request.intents,
     GIFT_DEFAULTS.concurrency,
-    async (intent): Promise<IntentRun> => {
+    async (intent, index): Promise<IntentRun> => {
+      const extra = budgetedExclusions[index] ?? [];
+      const preferences =
+        extra.length > 0
+          ? { ...basePreferences, excludedProviders: [...(request.excludedProviders ?? []), ...extra] }
+          : basePreferences;
       try {
         const response = await executeSearch({
           query: intent.query,

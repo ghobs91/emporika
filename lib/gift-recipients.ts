@@ -14,7 +14,7 @@ import {
   giftRecipientSchema,
   type ValidatedGiftRecipient,
 } from '@/search/gift/recipient-schema';
-import type { Gender, GiftRecipient, InterestId } from '@/search/gift/types';
+import type { Gender, GiftRecipient, InterestId, RecipientRelation } from '@/search/gift/types';
 
 const STORAGE_KEY = 'emporika-gift-recipients:v1';
 
@@ -24,6 +24,8 @@ export const MAX_RECIPIENTS = 25;
 export interface RecipientDraft {
   name: string;
   gender: Gender;
+  /** Optional: how the shopper knows this person (wizard-only metadata). */
+  relation?: RecipientRelation;
   age: number;
   interests: InterestId[];
   budget?: number;
@@ -56,6 +58,7 @@ export function createRecipient(draft: RecipientDraft, now = Date.now()): GiftRe
     id: newRecipientId(),
     name: name.length > 0 ? name : 'Someone',
     gender: draft.gender,
+    ...(draft.relation ? { relation: draft.relation } : {}),
     age: Math.max(0, Math.min(120, Math.round(draft.age))),
     interests: Array.from(new Set(draft.interests)),
     ...(draft.budget !== undefined && Number.isFinite(draft.budget) && draft.budget > 0
@@ -80,6 +83,7 @@ export function updateRecipient(
     ...recipient,
     name: name.length > 0 ? name : recipient.name,
     gender: draft.gender,
+    relation: draft.relation,
     age: Math.max(0, Math.min(120, Math.round(draft.age))),
     interests: Array.from(new Set(draft.interests)),
     ...(draft.budget !== undefined && Number.isFinite(draft.budget) && draft.budget > 0

@@ -116,6 +116,31 @@ describe('createRecipient', () => {
     });
     expect(created.interests).toEqual(['coffee', 'reading']);
   });
+
+  it('stores the wizard relation and drops it when the editor clears it', () => {
+    const created = createRecipient({
+      name: 'Leo',
+      gender: 'man',
+      relation: 'child',
+      age: 6,
+      interests: ['toys_play'],
+    });
+    expect(created.relation).toBe('child');
+
+    const clear = updateRecipient(created, {
+      name: 'Leo',
+      gender: 'man',
+      age: 6,
+      interests: ['toys_play'],
+    });
+    expect(clear.relation).toBeUndefined();
+  });
+
+  it('rejects an unknown relation instead of persisting it', () => {
+    expect(
+      sanitizeRecipients([{ ...recipient({ id: 'x' }), relation: 'cousin' }])
+    ).toEqual([]);
+  });
 });
 
 describe('updateRecipient', () => {

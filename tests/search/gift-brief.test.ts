@@ -359,7 +359,7 @@ describe('giftRecipientSchema', () => {
       giftRecipientSchema.safeParse({ ...recipient(), excludedProviders: ['ebay', 'walmart'] }).success
     ).toBe(true);
     expect(
-      giftRecipientSchema.safeParse({ ...recipient(), excludedProviders: ['amazon'] }).success
+      giftRecipientSchema.safeParse({ ...recipient(), excludedProviders: ['kroger'] }).success
     ).toBe(false);
   });
 
