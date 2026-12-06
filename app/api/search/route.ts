@@ -3,6 +3,8 @@ import { walmartAPI } from '@/lib/walmart';
 import { bestBuyAPI } from '@/lib/bestbuy';
 import { ebayAPI } from '@/lib/ebay';
 import { costcoAPI } from '@/lib/costco';
+import { etsyAPI } from '@/lib/etsy';
+import { amazonAPI } from '@/lib/amazon';
 import { searchShopifyProducts, convertShopifyToUnified } from '@/lib/shopify';
 import { WalmartSearchParams } from '@/types/walmart';
 import { 
@@ -11,6 +13,8 @@ import {
   normalizeBestBuyProduct, 
   normalizeEbayProduct,
   normalizeCostcoProduct,
+  normalizeEtsyProduct,
+  normalizeAmazonProduct,
   UnifiedProduct,
   RetailerSource,
 } from '@/types/unified';
@@ -36,12 +40,12 @@ function isValidOrder(value: string | null): value is ValidOrderValue {
 
 function parseSources(param: string | null): RetailerSource[] {
   const valid: RetailerSource[] = [
-    'walmart', 'bestbuy', 'target', 'ebay', 'costco', 'shopify', 'backmarket',
+    'walmart', 'bestbuy', 'target', 'ebay', 'costco', 'shopify', 'etsy', 'amazon', 'backmarket',
   ];
   // Disabled retailers are never searched, even when a caller names them.
   const enabled = withoutDisabledProviders(valid);
   if (!param) {
-    return withoutDisabledProviders(['walmart', 'bestbuy', 'target', 'ebay', 'costco', 'shopify']);
+    return withoutDisabledProviders(['walmart', 'bestbuy', 'target', 'ebay', 'costco', 'shopify', 'etsy', 'amazon']);
   }
   const requested = param
     .split(',')
@@ -220,6 +224,23 @@ export async function GET(request: NextRequest) {
       : Promise.resolve(null);
     fetchers.push(costcoPromise);
 
+    // Etsy is one of the few server-reachable retailers: its Open API v3 takes
+    // a single `x-api-key` header and has no edge bot manager. The client does
+    // two calls (search + image hydration) and degrades to image-less listings
+    // if hydration fails.
+    const etsyPromise = sources.includes('etsy')
+      ? etsyAPI.search({ keywords: query, limit: itemsPerSource })
+      : Promise.resolve(null);
+    fetchers.push(etsyPromise);
+
+    // Amazon's Product Advertising API: SigV4-signed POST, ten items per call.
+    // `itemsPerSource` is clamped inside the client, so a large page size simply
+    // returns the maximum Amazon will give in one request.
+    const amazonPromise = sources.includes('amazon')
+      ? amazonAPI.searchItems({ keywords: query, itemCount: itemsPerSource })
+      : Promise.resolve(null);
+    fetchers.push(amazonPromise);
+
     const shopifyPromise = sources.includes('shopify')
       ? searchShopifyProducts({
           query,
@@ -232,7 +253,7 @@ export async function GET(request: NextRequest) {
       : Promise.resolve(null);
     fetchers.push(shopifyPromise);
 
-    const [walmartResult, bestBuyResult, targetResult, ebayResult, costcoResult, shopifyResult] =
+    const [walmartResult, bestBuyResult, targetResult, ebayResult, costcoResult, etsyResult, amazonResult, shopifyResult] =
       await Promise.allSettled(fetchers);
 
     const unifiedProducts: UnifiedProduct[] = [];
@@ -321,6 +342,38 @@ export async function GET(request: NextRequest) {
       }
     }
 
+    // Process Etsy results
+    if (sources.includes('etsy')) {
+      const result = etsyResult as PromiseSettledResult<Awaited<ReturnType<typeof etsyAPI.search>>>;
+      if (result.status === 'fulfilled' && result.value) {
+        const products = result.value.listings.map(normalizeEtsyProduct);
+        unifiedProducts.push(...products);
+        sources_.etsy = { count: products.length };
+        if (result.value.hydrationError) {
+          console.warn('Etsy image hydration failed:', result.value.hydrationError);
+        }
+      } else {
+        console.error('Etsy API error:', result.status === 'rejected' ? result.reason : 'null result');
+        sources_.etsy = { count: 0, error: result.status === 'rejected' ? result.reason?.message : 'Failed to fetch from Etsy' };
+      }
+    }
+
+    // Process Amazon results
+    if (sources.includes('amazon')) {
+      const result = amazonResult as PromiseSettledResult<Awaited<ReturnType<typeof amazonAPI.searchItems>>>;
+      if (result.status === 'fulfilled' && result.value) {
+        const products = result.value.items.map(normalizeAmazonProduct);
+        unifiedProducts.push(...products);
+        sources_.amazon = { count: products.length };
+        if (result.value.errors.length > 0) {
+          console.warn('Amazon partial errors:', result.value.errors);
+        }
+      } else {
+        console.error('Amazon API error:', result.status === 'rejected' ? result.reason : 'null result');
+        sources_.amazon = { count: 0, error: result.status === 'rejected' ? result.reason?.message : 'Failed to fetch from Amazon' };
+      }
+    }
+
     // Process Shopify results
     if (sources.includes('shopify')) {
       const result = shopifyResult as PromiseSettledResult<Awaited<ReturnType<typeof searchShopifyProducts>>>;
@@ -366,11 +419,15 @@ function interleaveProducts(products: UnifiedProduct[]): UnifiedProduct[] {
     ebay: products.filter(p => p.source === 'ebay'),
     costco: products.filter(p => p.source === 'costco'),
     shopify: products.filter(p => p.source === 'shopify'),
+    etsy: products.filter(p => p.source === 'etsy'),
+    amazon: products.filter(p => p.source === 'amazon'),
     backmarket: products.filter(p => p.source === 'backmarket'),
+    // Never produced by search — the deals feed is its only entry point.
+    slickdeals: products.filter(p => p.source === 'slickdeals'),
   };
   
   const sources: RetailerSource[] = [
-    'walmart', 'bestbuy', 'target', 'ebay', 'costco', 'shopify', 'backmarket',
+    'walmart', 'bestbuy', 'target', 'ebay', 'costco', 'shopify', 'etsy', 'amazon', 'backmarket',
   ];
   const result: UnifiedProduct[] = [];
   const maxLength = Math.max(...sources.map(s => sourceBuckets[s].length));

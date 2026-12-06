@@ -24,7 +24,7 @@ import type {
 } from './types';
 import { validatePlan } from './schemas';
 import { createFallbackPlan, resolveEligibleProviders, withCategoryIntent } from './planner';
-import { getProvider, getAvailableProviders } from './providers/adapter';
+import { getProvider, getAvailableProviders, isServerProviderId } from './providers/adapter';
 import {
   BROWSER_PROVIDER_IDS,
   isBrowserOnlyProvider,
@@ -253,6 +253,18 @@ async function searchProviders(
         return outcome;
       }
 
+      // Deals-only sources (Slickdeals) are never queried for products: they
+      // belong to /api/deals, and have no search adapter to call.
+      if (!isServerProviderId(providerId)) {
+        outcome = {
+          ok: false,
+          providerId,
+          error: new Error(`${providerId} has no product-search adapter`),
+        };
+        onProviderDone?.(outcome);
+        return outcome;
+      }
+
       // Back Market has no server adapter at all.
       if (isBrowserOnlyProvider(providerId)) {
         outcome = {
@@ -400,6 +412,21 @@ export interface AssembledRanking {
  * survive truncation (otherwise a relevance-ranked, price-heavy top slice can
  * drop an entire provider before the client ever sees it).
  */
+/**
+ * Relevance tiers used to keep a shopper's chosen ordering honest.
+ *
+ * "Most Popular" means "most popular among the products I asked for", not
+ * "most reviewed of whatever the retailers returned": sorting 5,900-review
+ * accessories to the top of a specific-model query is exactly the failure this
+ * tier prevents. Within a tier the requested ordering is honoured untouched.
+ */
+function relevanceTier(product: RankedProduct): number {
+  const score = product.relevanceScore ?? 1;
+  if (score >= 0.999) return 2;
+  if (score >= 0.5) return 1;
+  return 0;
+}
+
 function sortRanked(ranked: RankedProduct[], sort: SearchSort | undefined): RankedProduct[] {
   if (!sort || sort === 'relevance') return ranked;
 
@@ -408,6 +435,9 @@ function sortRanked(ranked: RankedProduct[], sort: SearchSort | undefined): Rank
   const rating = (r: RankedProduct) => r.product.rating ?? -1;
 
   const sorted = [...ranked].sort((a, b) => {
+    const byTier = relevanceTier(b) - relevanceTier(a);
+    if (byTier !== 0) return byTier;
+
     switch (sort) {
       case 'price-asc':
         return (price(a) ?? Infinity) - (price(b) ?? Infinity);
@@ -470,9 +500,11 @@ export function assembleRanked(
   const ranked = rankProducts(filteredProducts, plan, preferences);
   const timingRank = Math.round(performance.now() - rankStart);
 
-  // Apply the requested ordering, then limit (client paginates locally).
+  // Apply the requested ordering, then reserve retailer coverage, then limit
+  // (client paginates locally).
   const ordered = sortRanked(ranked, sort);
-  const topResults = toWireResults(ordered.slice(0, maxResults));
+  const windowed = ensureProviderCoverage(ordered, maxResults, preferences?.providerCoverage ?? 0);
+  const topResults = toWireResults(windowed);
 
   return {
     ranked: topResults,
@@ -486,6 +518,81 @@ export function assembleRanked(
 }
 
 // ── Main orchestrator (batched) ──────────────────────────────────────────
+
+/** Provider that would be shown for a ranked result. */
+function resultProvider(result: RankedProduct): string | undefined {
+  return result.bestOffer?.offer.providerId;
+}
+
+/**
+ * Keep every retailer that matched inside the result window.
+ *
+ * Ranking is price-led, so marketplaces with deep catalogues of cheap
+ * listings fill the window and a retailer whose products are marginally
+ * dearer disappears. Measured: for "gaming headset microphone" Best Buy had
+ * 27 ranked products and none of them reached the first 48; raising the window
+ * to 200 surfaced 21 of them.
+ *
+ * This promotes each retailer's best `perProvider` results into the window by
+ * replacing tail items belonging to retailers that are already over their
+ * quota, so the ordering stays otherwise untouched and the window keeps its
+ * size. It never fabricates a result: only products the search already ranked
+ * can be promoted.
+ */
+export function ensureProviderCoverage(
+  results: RankedProduct[],
+  limit: number,
+  perProvider: number
+): RankedProduct[] {
+  if (perProvider <= 0 || limit <= 0) return results.slice(0, limit);
+
+  const window = results.slice(0, limit);
+  if (window.length < limit) return window;
+
+  const used = new Set(window.map(result => result.product.canonicalId));
+  const counts = new Map<string, number>();
+  for (const result of window) {
+    const provider = resultProvider(result);
+    if (!provider) continue;
+    counts.set(provider, (counts.get(provider) ?? 0) + 1);
+  }
+
+  // Retailers in the order they first appear in the ranking.
+  const providers: string[] = [];
+  for (const result of results) {
+    const provider = resultProvider(result);
+    if (provider && !providers.includes(provider)) providers.push(provider);
+  }
+
+  for (const provider of providers) {
+    const own = results.filter(result => resultProvider(result) === provider);
+    for (const candidate of own.slice(0, perProvider)) {
+      if (used.has(candidate.product.canonicalId)) continue;
+
+      let victimIndex = -1;
+      for (let index = window.length - 1; index >= 0; index -= 1) {
+        const victim = window[index]!;
+        const victimProvider = resultProvider(victim);
+        if (!victimProvider) continue;
+        if ((counts.get(victimProvider) ?? 0) <= perProvider) continue;
+        victimIndex = index;
+        break;
+      }
+      if (victimIndex < 0) break;
+
+      const victim = window[victimIndex]!;
+      const victimProvider = resultProvider(victim)!;
+      counts.set(victimProvider, (counts.get(victimProvider) ?? 1) - 1);
+      used.delete(victim.product.canonicalId);
+
+      window[victimIndex] = candidate;
+      used.add(candidate.product.canonicalId);
+      counts.set(provider, (counts.get(provider) ?? 0) + 1);
+    }
+  }
+
+  return window;
+}
 
 function emptyTiming(): SearchMetadata['timingMs'] {
   return {

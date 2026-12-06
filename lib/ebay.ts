@@ -1,4 +1,22 @@
-import { EbaySearchParams, EbaySearchResponse, EbayOAuthResponse } from '@/types/ebay';
+import {
+  EbayDealItemSearchResponse,
+  EbaySearchParams,
+  EbaySearchResponse,
+  EbayOAuthResponse,
+} from '@/types/ebay';
+
+/** A non-2xx response from any eBay API, with the status kept for routing. */
+export class EbayApiError extends Error {
+  readonly status: number;
+  readonly body: string;
+
+  constructor(status: number, statusText: string, body: string) {
+    super(`eBay API error: ${status} ${statusText} - ${body}`);
+    this.name = 'EbayApiError';
+    this.status = status;
+    this.body = body;
+  }
+}
 
 export class EbayAPI {
   private clientId: string;
@@ -7,7 +25,10 @@ export class EbayAPI {
   private tokenExpiry: number = 0;
   private isSandbox: boolean;
   private apiBase: string;
+  private dealsBase: string;
   private oauthBase: string;
+  /** Cleared when eBay rejects `buy.deal` for this keyset, so we stop asking. */
+  private dealsScopeAvailable = true;
 
   constructor(clientId: string, clientSecret: string) {
     this.clientId = clientId;
@@ -23,11 +44,56 @@ export class EbayAPI {
     // Use appropriate endpoints
     if (this.isSandbox) {
       this.apiBase = 'https://api.sandbox.ebay.com/buy/browse/v1';
+      this.dealsBase = 'https://api.sandbox.ebay.com/buy/deal/v1';
       this.oauthBase = 'https://api.sandbox.ebay.com/identity/v1/oauth2/token';
     } else {
       this.apiBase = 'https://api.ebay.com/buy/browse/v1';
+      this.dealsBase = 'https://api.ebay.com/buy/deal/v1';
       this.oauthBase = 'https://api.ebay.com/identity/v1/oauth2/token';
     }
+  }
+
+  /**
+   * eBay's dedicated Buy Deals feed (`/buy/deal/v1/deal_item`).
+   *
+   * This is the merchant-endorsed deal list: every returned item is one eBay
+   * chose to promote, with `dealStartDate`/`dealEndDate` and its own
+   * `marketingPrice` block. It needs the app to be approved for the Deals API —
+   * an unapproved app gets HTTP 403 (`errorId 1100`, "Insufficient
+   * permissions"). Callers should treat that status as "fall back", not
+   * "retry", and surface it as a warning so the degraded feed is visible.
+   */
+  async getDealItems(params: {
+    limit?: number;
+    offset?: number;
+    categoryIds?: string;
+    deliveryCountry?: string;
+  } = {}): Promise<EbayDealItemSearchResponse> {
+    const token = await this.getAccessToken();
+    const searchParams = new URLSearchParams();
+    if (params.limit !== undefined) searchParams.set('limit', String(params.limit));
+    if (params.offset !== undefined) searchParams.set('offset', String(params.offset));
+    if (params.categoryIds) searchParams.set('category_ids', params.categoryIds);
+    if (params.deliveryCountry) searchParams.set('delivery_country', params.deliveryCountry);
+
+    const query = searchParams.toString();
+    const url = `${this.dealsBase}/deal_item${query ? `?${query}` : ''}`;
+
+    const response = await fetch(url, {
+      method: 'GET',
+      headers: {
+        'Authorization': `Bearer ${token}`,
+        'Accept': 'application/json',
+        'X-EBAY-C-MARKETPLACE-ID': 'EBAY_US',
+      },
+      cache: 'no-store',
+    });
+
+    if (!response.ok) {
+      throw new EbayApiError(response.status, response.statusText, await response.text());
+    }
+
+    return response.json();
   }
 
   /**
@@ -45,33 +111,49 @@ export class EbayAPI {
       `${encodeURIComponent(this.clientId)}:${encodeURIComponent(this.clientSecret)}`
     ).toString('base64');
 
-    const scope = this.isSandbox
+    const base = this.isSandbox
       ? 'https://api.sandbox.ebay.com/oauth/api_scope'
       : 'https://api.ebay.com/oauth/api_scope';
 
-    const response = await fetch(this.oauthBase, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/x-www-form-urlencoded',
-        'Authorization': `Basic ${credentials}`,
-      },
-      body: new URLSearchParams({
-        grant_type: 'client_credentials',
-        scope,
-      }),
-    });
+    // Buy Deals needs `buy.deal` on the token; Browse works with the base
+    // scope. Request both, and fall back to the base scope when eBay rejects
+    // the combined request (`invalid_scope`) — e.g. an application whose
+    // keyset is not yet approved for the Deals API. Falling back keeps Browse
+    // working instead of breaking every eBay call.
+    const dealScope = `${base}/buy.deal`;
+    const candidates = this.dealsScopeAvailable ? [`${dealScope} ${base}`, base] : [base];
+    let lastError = '';
 
-    if (!response.ok) {
-      const errorText = await response.text();
-      throw new Error(`eBay OAuth error: ${response.status} ${response.statusText} - ${errorText}`);
+    for (const [index, scope] of candidates.entries()) {
+      const response = await fetch(this.oauthBase, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded',
+          'Authorization': `Basic ${credentials}`,
+        },
+        body: new URLSearchParams({
+          grant_type: 'client_credentials',
+          scope,
+        }),
+      });
+
+      if (!response.ok) {
+        const body = await response.text();
+        // `invalid_scope` means the keyset is not approved for the Deals API;
+        // remembering that skips the doomed request on every token refresh.
+        if (index === 0 && body.includes('invalid_scope')) this.dealsScopeAvailable = false;
+        lastError = `eBay OAuth error: ${response.status} ${response.statusText} - ${body}`;
+        continue;
+      }
+
+      const data: EbayOAuthResponse = await response.json();
+      this.accessToken = data.access_token;
+      // Set expiry to 5 minutes before actual expiry for safety
+      this.tokenExpiry = Date.now() + (data.expires_in - 300) * 1000;
+      return this.accessToken;
     }
 
-    const data: EbayOAuthResponse = await response.json();
-    this.accessToken = data.access_token;
-    // Set expiry to 5 minutes before actual expiry for safety
-    this.tokenExpiry = Date.now() + (data.expires_in - 300) * 1000;
-
-    return this.accessToken;
+    throw new Error(lastError);
   }
 
   /**

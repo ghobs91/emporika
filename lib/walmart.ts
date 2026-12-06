@@ -1,9 +1,10 @@
-import { WalmartSearchParams, WalmartSearchResponse, WalmartTrendingResponse } from '@/types/walmart';
+import { WalmartItemResponse, WalmartSearchParams, WalmartSearchResponse, WalmartTrendingResponse } from '@/types/walmart';
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 
 const WALMART_API_BASE = 'https://developer.api.walmart.com/api-proxy/service/affil/product/v2/search';
+const WALMART_ITEMS_API = 'https://developer.api.walmart.com/api-proxy/service/affil/product/v2/items';
 const WALMART_TRENDING_API = 'https://developer.api.walmart.com/api-proxy/service/affil/product/v2/trends';
 
 export class WalmartAPI {
@@ -53,6 +54,18 @@ export class WalmartAPI {
     }
   }
 
+  /** Headers shared by every signed affiliate request. */
+  private signedHeaders(timestamp: string, signature: string): Record<string, string> {
+    return {
+      'Accept': 'application/json',
+      'WM_CONSUMER.ID': this.consumerId,
+      'WM_CONSUMER.INTIMESTAMP': timestamp,
+      'WM_SEC.KEY_VERSION': this.keyVersion,
+      'WM_SEC.AUTH_SIGNATURE': signature,
+      'WM_QOS.CORRELATION_ID': `${Date.now()}-${Math.random().toString(36).substring(7)}`,
+    };
+  }
+
   async searchProducts(params: WalmartSearchParams): Promise<WalmartSearchResponse> {
     const timestamp = Date.now().toString();
     const signature = this.generateSignature(this.consumerId, timestamp, this.keyVersion);
@@ -84,6 +97,32 @@ export class WalmartAPI {
     if (!response.ok) {
       const errorText = await response.text();
       throw new Error(`Walmart API error: ${response.status} ${response.statusText} - ${errorText}`);
+    }
+
+    return response.json();
+  }
+
+  /**
+   * Item detail lookup.
+   *
+   * Search rows omit the fields that prove a markdown: item detail adds
+   * `strikeThroughPrice` (Walmart's own struck-through "was" price) plus the
+   * per-item clearance/flash/daily flags. One request per item id; bulk lookup
+   * is not exposed by this API version.
+   */
+  async getItem(itemId: number | string): Promise<WalmartItemResponse> {
+    const timestamp = Date.now().toString();
+    const signature = this.generateSignature(this.consumerId, timestamp, this.keyVersion);
+
+    const response = await fetch(`${WALMART_ITEMS_API}/${encodeURIComponent(String(itemId))}`, {
+      method: 'GET',
+      headers: this.signedHeaders(timestamp, signature),
+      cache: 'no-store',
+    });
+
+    if (!response.ok) {
+      const errorText = await response.text();
+      throw new Error(`Walmart item API error: ${response.status} ${response.statusText} - ${errorText}`);
     }
 
     return response.json();

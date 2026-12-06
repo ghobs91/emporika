@@ -17,6 +17,8 @@ interface CategoryProducts {
   error: string | null;
 }
 
+const TRENDING_CARDS_PER_ROW = 12;
+
 export default function TrendingFeed() {
   const categories = getAllCategories().filter(cat => cat.id !== 'all');
   const [selectedProduct, setSelectedProduct] = useState<UnifiedProduct | null>(null);
@@ -119,13 +121,13 @@ export default function TrendingFeed() {
             </div>
           ) : catData.isLoading ? (
             <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-6 gap-3">
-              {[...Array(6)].map((_, i) => (
+              {[...Array(TRENDING_CARDS_PER_ROW)].map((_, i) => (
                 <div key={i} className="animate-pulse bg-white dark:bg-[#242424] border border-gray-200 dark:border-gray-800 rounded-3xl h-72" />
               ))}
             </div>
           ) : catData.items.length > 0 ? (
-            <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-4">
-              {catData.items.slice(0, 6).map((product) => (
+            <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-6 gap-4">
+              {catData.items.slice(0, TRENDING_CARDS_PER_ROW).map((product) => (
                 <ProductCard
                   key={product.id}
                   product={product}

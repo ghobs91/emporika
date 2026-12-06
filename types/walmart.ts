@@ -1,4 +1,6 @@
 export interface WalmartProduct {
+  /** Merchant-declared brand name, e.g. "Sony", "onn". */
+  brandName?: string;
   itemId: number;
   parentItemId: number;
   name: string;
@@ -29,6 +31,20 @@ export interface WalmartProduct {
   isTwoDayShippingEligible?: boolean;
   availableOnline?: boolean;
   twoThreeDayShippingRate?: number;
+  /** Merchant's own struck-through "was" price. Only on item detail responses. */
+  strikeThroughPrice?: number;
+  // Walmart's markdown declarations. `extraSavings`/`annualEvent` are catalog-
+  // wide seasonal programs (93%/78% of live results), not per-item promotions.
+  clearance?: boolean;
+  flashDeal?: boolean;
+  limitedTimeDeal?: boolean;
+  isDailyDeal?: boolean;
+  preOrder?: boolean;
+  /** Catalog-wide seasonal pricing flags (93%/78% of live results). Not sale signals. */
+  extraSavings?: boolean;
+  annualEvent?: boolean;
+  conditionName?: string;
+  sellerInfo?: string;
 }
 
 export interface WalmartSearchResponse {
@@ -54,3 +70,6 @@ export interface WalmartSearchParams {
 export interface WalmartTrendingResponse {
   items: WalmartProduct[];
 }
+
+/** `/items/{itemId}` returns the item object at the top level. */
+export type WalmartItemResponse = WalmartProduct;

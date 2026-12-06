@@ -43,6 +43,9 @@ const KEYS = [
   'COSTCO_COOKIES',
   'SHOPIFY_AGENT_PROFILE',
   'SHOPIFY_CLIENT_ID',
+  'ETSY_API_KEY',
+  'ETSY_KEYSTRING',
+  'ETSY_SHARED_SECRET',
 ] as const;
 
 /** Somewhere the Target index definitely is not. */

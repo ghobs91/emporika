@@ -4,6 +4,11 @@
 // from the SearchPlan. Does NOT use LLM for ranking — this is pure
 // deterministic code.
 
+import {
+  bestTitleRelevance,
+  extractQueryRelevance,
+  type QueryRelevance,
+} from './relevance';
 import type {
   CanonicalProduct,
   NormalizedOffer,
@@ -261,11 +266,27 @@ function scoreOffer(
 
 // ── Product scoring ────────────────────────────────────────────────────
 
+/**
+ * How much weight query relevance may claim, as a share of the plan's own
+ * total weight. Half is enough to put an exact model match ahead of a cheaper
+ * relative or accessory, while leaving the plan's price/condition preferences
+ * decisive between products that match the query equally well.
+ */
+const RELEVANCE_WEIGHT_SHARE = 0.5;
+
 function scoreProduct(
   product: CanonicalProduct,
   plan: SearchPlan,
-  preferences?: ShopperPreferences
-): { productScore: number; breakdown: CriterionScore[]; bestOffer?: RankedOffer; alternates: RankedOffer[] } {
+  preferences?: ShopperPreferences,
+  relevance?: QueryRelevance,
+  relevanceWeight = 0
+): {
+  productScore: number;
+  relevanceScore: number;
+  breakdown: CriterionScore[];
+  bestOffer?: RankedOffer;
+  alternates: RankedOffer[];
+} {
   // Score each offer
   const scoredOffers: RankedOffer[] = product.offers.map(offer => {
     const { score, breakdown } = scoreOffer(offer, plan, preferences);
@@ -309,6 +330,29 @@ function scoreProduct(
     ? (bestOffer.scoreBreakdown ?? []).map(b => ({ ...b }))
     : [];
 
+  // Query relevance is scored on the product's titles, not the plan's
+  // criteria: the planner has no way to express "this is the model I typed",
+  // and the LLM must never be able to override it.
+  let relevanceScore = 1;
+  if (relevance && relevance.contentTokens.length > 0 && relevanceWeight > 0) {
+    const titleRelevance = bestTitleRelevance(product.offers, relevance);
+    relevanceScore = titleRelevance.score;
+    productBreakdown.push({
+      criterion: 'queryRelevance',
+      rawValue: Number(relevanceScore.toFixed(3)),
+      weightedContribution: relevanceScore * relevanceWeight,
+      reason: titleRelevance.exactModel
+        ? `Exact model match (${titleRelevance.matchedTokens.join(', ')})`
+        : titleRelevance.matchedTokens.length > 0
+          ? `Matched ${titleRelevance.matchedTokens.join(', ')}${
+              titleRelevance.missingTokens.length > 0
+                ? `; missing ${titleRelevance.missingTokens.join(', ')}`
+                : ''
+            }`
+          : 'Matches none of the query terms',
+    });
+  }
+
   // Add source coverage as a bonus
   const coverageScore = Math.min(1, product.sourceProviders.length / 6);
   productBreakdown.push({
@@ -319,7 +363,9 @@ function scoreProduct(
   });
 
   return {
-    productScore: productScore + coverageScore * 0.02,
+    productScore:
+      productScore + relevanceScore * relevanceWeight + coverageScore * 0.02,
+    relevanceScore,
     breakdown: productBreakdown,
     bestOffer,
     alternates: scoredOffers.slice(1),
@@ -340,8 +386,20 @@ export function rankProducts(
   plan: SearchPlan,
   preferences?: ShopperPreferences
 ): RankedProduct[] {
+  const relevance = extractQueryRelevance(plan.canonicalIntent);
+  const planWeight = plan.ranking.reduce((sum, criterion) => sum + criterion.weight, 0);
+  const relevanceWeight = relevance.contentTokens.length > 0
+    ? planWeight * RELEVANCE_WEIGHT_SHARE
+    : 0;
+
   const scored = products.map(product => {
-    const { productScore, breakdown, bestOffer, alternates } = scoreProduct(product, plan, preferences);
+    const { productScore, relevanceScore, breakdown, bestOffer, alternates } = scoreProduct(
+      product,
+      plan,
+      preferences,
+      relevance,
+      relevanceWeight
+    );
 
     // Product-level reasons and tradeoffs
     const reasonsToChoose: string[] = [];
@@ -369,6 +427,7 @@ export function rankProducts(
       product,
       rank: 0, // Set after sorting
       productScore,
+      relevanceScore,
       bestOffer,
       alternateOffers: alternates,
       scoreBreakdown: breakdown,

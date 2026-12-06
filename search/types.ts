@@ -237,6 +237,19 @@ export interface ShopperPreferences {
   allowedConditions?: Array<'new' | 'used' | 'refurbished' | 'open_box'>;
   maxResults?: number;
   strictness?: 'strict' | 'balanced';
+  /**
+   * Minimum number of results to reserve for each retailer that returned a
+   * matching product.
+   *
+   * Ranking is price-led, so a marketplace with a deep catalogue of cheap
+   * listings can fill the whole result window while a retailer whose products
+   * are a few cents dearer never appears at all — measured: Best Buy supplied
+   * 27 matching products for "gaming headset microphone" and none of them made
+   * the first 48. Reserving slots keeps a federated search federated: each
+   * retailer's best match is promoted into the window, and the remaining slots
+   * stay in rank order. 0 (the default) leaves ranking untouched.
+   */
+  providerCoverage?: number;
 }
 
 // ── Canonical product (cross-retailer entity-resolved) ─────────────────
@@ -362,6 +375,13 @@ export interface RankedProduct {
   product: CanonicalProduct;
   rank: number;
   productScore: number;
+  /**
+   * 0..1 relevance of the product to the shopper's query (see
+   * `search/relevance.ts`). 1 when the query carries no identity signal.
+   * The UI sorts on it before the shopper's chosen ordering so an exact model
+   * match cannot be buried under a high-review-count relative.
+   */
+  relevanceScore?: number;
   bestOffer?: RankedOffer;
   alternateOffers: RankedOffer[];
   /** Omitted from API responses to keep payloads lean — internal to ranking. */

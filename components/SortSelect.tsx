@@ -2,9 +2,10 @@
 
 import { ChevronDown } from 'lucide-react';
 
-export type SortOption = 'most-popular' | 'price-asc' | 'price-desc' | 'rating-desc';
+export type SortOption = 'relevance' | 'most-popular' | 'price-asc' | 'price-desc' | 'rating-desc';
 
 const OPTIONS: { value: SortOption; label: string }[] = [
+  { value: 'relevance', label: 'Best Match' },
   { value: 'most-popular', label: 'Most Popular' },
   { value: 'price-asc', label: 'Price: Low to High' },
   { value: 'price-desc', label: 'Price: High to Low' },

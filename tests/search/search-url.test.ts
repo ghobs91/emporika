@@ -27,7 +27,7 @@ const DEFAULT_STATE: SearchUrlState = {
   query: '',
   filters: {},
   sources: [...RETAILER_SOURCES],
-  sort: 'most-popular',
+  sort: 'relevance',
 };
 
 describe('parseSearchParams', () => {
@@ -37,7 +37,7 @@ describe('parseSearchParams', () => {
     expect(state.query).toBe('mac mini');
     expect(state.filters).toEqual({ availableOnline: true, maxPrice: 990 });
     expect(state.sources).toEqual(ENABLED_SOURCES);
-    expect(state.sort).toBe('most-popular');
+    expect(state.sort).toBe('relevance');
   });
 
   it('decodes "+" as a space, like any query string', () => {
@@ -76,7 +76,7 @@ describe('parseSearchParams', () => {
     );
 
     expect(state.filters).toEqual({});
-    expect(state.sort).toBe('most-popular');
+    expect(state.sort).toBe('relevance');
   });
 
   it('falls back to every retailer when `sources` is unknown or empty', () => {

@@ -3,14 +3,100 @@ import { BestBuyProduct, BestBuyTrendingProduct } from './bestbuy';
 import { TargetProduct, TargetFeaturedDealsProduct } from './target';
 import { EbayItemSummary } from './ebay';
 import { CostcoProduct } from './costco';
+import type { EtsyShopListingWithAssociations } from './etsy';
+import type { AmazonItem, AmazonOfferListing } from './amazon';
 
 export type RetailerSource =
-  | 'walmart' | 'bestbuy' | 'target' | 'ebay' | 'costco' | 'shopify'
+  | 'walmart' | 'bestbuy' | 'target' | 'ebay' | 'costco' | 'shopify' | 'etsy' | 'amazon'
   // Collected in the user's browser via the extension — see search/browser-providers.ts
-  | 'backmarket';
+  | 'backmarket'
+  // Deals-forward syndication feed, not a searchable retailer. Items carry the
+  // Slickdeals thread as `productUrl` and are labelled as syndicated content —
+  // see search/deals/sources/slickdeals.ts.
+  | 'slickdeals';
 
 /** Normalized product condition, used for the condition facet. */
 export type ProductCondition = 'new' | 'used' | 'refurbished' | 'open_box';
+
+/**
+ * How the retailer told us an item is discounted.
+ *
+ * Every value means the *merchant* declared the markdown: an item-level flag,
+ * a dedicated deals endpoint, or a "was" price the merchant publishes. A sale
+ * is never recorded because we compared two prices the merchant never linked —
+ * that difference is a list price, not a promotion.
+ */
+export type SaleEvidence =
+  /** The retailer's API marks this item as discounted (e.g. `onSale`, `clearance`). */
+  | 'merchant-flag'
+  /** The item came from the retailer's dedicated deals feed. */
+  | 'merchant-endpoint'
+  /** The retailer publishes a comparison price (compare-at, strikethrough, MSRP). */
+  | 'merchant-compare-at'
+  /**
+   * A deal-editorial partner published the price and vetted the deal, but the
+   * merchant did not declare anything to us directly.
+   */
+  | 'syndication-feed';
+
+/** The shape of the promotion, in the merchant's own vocabulary. */
+export type SaleKind =
+  | 'freebie'
+  | 'clearance'
+  | 'flash-deal'
+  | 'daily-deal'
+  | 'limited-time'
+  | 'on-sale'
+  | 'deal-feed'
+  | 'compare-at';
+
+/**
+ * A markdown the merchant itself declares, with its provenance.
+ *
+ * Deals feeds require this — an item with only an `originalPrice` was not
+ * necessarily on sale, it merely had a higher list price at some point.
+ */
+export interface SaleSignal {
+  kind: SaleKind;
+  /** The merchant's own label for the promotion, when it publishes one. */
+  label?: string;
+  /**
+   * The comparison price the merchant itself presents. Absent when the merchant
+   * flags a markdown without publishing one: the promotion is still real, it
+   * just carries no arithmetic we could show.
+   */
+  wasPrice?: number;
+  /** Retailer that declared the markdown. */
+  declaredBy: RetailerSource;
+  evidence: SaleEvidence;
+  /** ISO timestamp the merchant says the promotion ends, when it says so. */
+  endsAt?: string;
+  /**
+   * Promo/coupon code the source states outright. Only set when the source
+   * publishes the code — guessing one would send shoppers to a dead checkout.
+   */
+  couponCode?: string;
+  /**
+   * ISO timestamp the promotion was published. Only set when the source states
+   * it (a deal post's date, a deal feed's `dealStartDate`); never guessed from
+   * when our own process first happened to see the item.
+   */
+  postedAt?: string;
+  /**
+   * Demand evidence attached to the promotion by the source, when it publishes
+   * any. Absent for retailers that only tell us a price.
+   */
+  heat?: SaleHeat;
+}
+
+/**
+ * Popularity of the *promotion* (not the product): community votes on the deal
+ * post that surfaced it, and its comment count.
+ */
+export interface SaleHeat {
+  votes?: number;
+  comments?: number;
+}
 
 // Unified product interface that works across all retailers
 export interface ShippingInfo {
@@ -39,6 +125,11 @@ export interface UnifiedProduct {
    */
   price?: number;
   originalPrice?: number;
+  /**
+   * Set only when the merchant explicitly declares a markdown. Absent means
+   * "not known to be on sale", never "full price".
+   */
+  sale?: SaleSignal;
   image: string;
   productUrl: string;
   source: RetailerSource;
@@ -86,6 +177,68 @@ export function leafCategory(path?: string): string | undefined {
   return parts.length > 0 ? parts[parts.length - 1] : undefined;
 }
 
+/**
+ * Walmart's own markdown declarations, most specific first.
+ *
+ * `extraSavings` and `annualEvent` are deliberately excluded: in live responses
+ * they are set on 93% and 78% of the catalog, so they mark a seasonal pricing
+ * program rather than a promotion a shopper would call a deal.
+ */
+function walmartSaleSignal(product: WalmartProduct): SaleSignal | undefined {
+  const price = product.salePrice;
+  const strike =
+    product.strikeThroughPrice !== undefined && product.strikeThroughPrice > price
+      ? product.strikeThroughPrice
+      : undefined;
+  const msrp = product.msrp !== undefined && product.msrp > price ? product.msrp : undefined;
+
+  const flags: Array<[boolean | undefined, SaleKind, string]> = [
+    [product.clearance, 'clearance', 'Clearance'],
+    [product.flashDeal, 'flash-deal', 'Flash deal'],
+    [product.limitedTimeDeal, 'limited-time', 'Limited time'],
+    [product.isDailyDeal, 'daily-deal', 'Daily deal'],
+  ];
+  const flag = flags.find(([value]) => value === true);
+
+  if (flag) {
+    return {
+      kind: flag[1],
+      label: flag[2],
+      wasPrice: strike ?? msrp,
+      declaredBy: 'walmart',
+      evidence: 'merchant-flag',
+    };
+  }
+
+  // A strikethrough price is Walmart's own "was" price — the clearest
+  // comparison the retailer publishes.
+  if (strike !== undefined) {
+    return {
+      kind: 'compare-at',
+      label: 'Rollback',
+      wasPrice: strike,
+      declaredBy: 'walmart',
+      evidence: 'merchant-compare-at',
+    };
+  }
+
+  // Walmart's list price when it is above the sale price. This is how Walmart
+  // itself marks a markdown on the product page; it is still a merchant
+  // comparison, not one we computed, and the deals feed caps how far a
+  // comparison price may be trusted.
+  if (msrp !== undefined) {
+    return {
+      kind: 'compare-at',
+      label: 'Was price',
+      wasPrice: msrp,
+      declaredBy: 'walmart',
+      evidence: 'merchant-compare-at',
+    };
+  }
+
+  return undefined;
+}
+
 export function normalizeWalmartProduct(product: WalmartProduct): UnifiedProduct {
   // Extract clean product URL from tracking URL
   // Tracking URLs look like: https://goto.walmart.com/c/568844/9383?veh=aff&sourceid=...&u=https%3A%2F%2Fwww.walmart.com%2Fip%2F516833054
@@ -128,6 +281,9 @@ export function normalizeWalmartProduct(product: WalmartProduct): UnifiedProduct
     name: product.name,
     price: product.salePrice,
     originalPrice: product.msrp > product.salePrice ? product.msrp : undefined,
+    sale: walmartSaleSignal(product),
+    brand: product.brandName,
+    sellerName: product.sellerInfo,
     image: product.largeImage || product.mediumImage || product.thumbnailImage,
     productUrl: productUrl,
     source: 'walmart',
@@ -165,11 +321,25 @@ export function normalizeBestBuyProduct(product: BestBuyProduct): UnifiedProduct
     }
   }
   
+  const onSale = product.onSale === true;
+
   return {
     id: `bestbuy-${product.sku}`,
     name: product.name,
     price: product.salePrice,
     originalPrice: product.regularPrice > product.salePrice ? product.regularPrice : undefined,
+    // Best Buy's `onSale` flag is the merchant's own declaration; the regular
+    // price travels with it as the comparison price the merchant publishes.
+    sale: onSale
+      ? {
+          kind: 'on-sale',
+          label: 'On sale',
+          wasPrice:
+            product.regularPrice > product.salePrice ? product.regularPrice : undefined,
+          declaredBy: 'bestbuy',
+          evidence: 'merchant-flag',
+        }
+      : undefined,
     image: product.largeFrontImage || product.image || product.mediumImage || product.thumbnailImage || '',
     productUrl: product.url,
     source: 'bestbuy',
@@ -318,11 +488,24 @@ export function normalizeEbayProduct(product: EbayItemSummary): UnifiedProduct {
       ? Math.min(...shippingCosts)
       : undefined;
 
+  const hasMarkdown = originalPrice !== undefined && originalPrice > price;
+
   return {
     id: `ebay-${product.itemId}`,
     name: product.title,
     price: price,
-    originalPrice: originalPrice && originalPrice > price ? originalPrice : undefined,
+    originalPrice: hasMarkdown ? originalPrice : undefined,
+    // `marketingPrice` is eBay's own seller-discount block (original price plus
+    // the discount eBay computed), so the markdown is declared by the merchant.
+    sale: hasMarkdown
+      ? {
+          kind: 'on-sale',
+          label: 'Seller discount',
+          wasPrice: originalPrice,
+          declaredBy: 'ebay',
+          evidence: 'merchant-flag',
+        }
+      : undefined,
     image: imageUrl,
     productUrl: product.itemAffiliateWebUrl || product.itemWebUrl || `https://www.ebay.com/itm/${product.legacyItemId || product.itemId}`,
     source: 'ebay',
@@ -407,6 +590,198 @@ export function normalizeCostcoProduct(product: CostcoProduct): UnifiedProduct {
   };
 }
 
+/**
+ * ── Etsy ───────────────────────────────────────────────────────────────
+ *
+ * Etsy publishes no condition field. The only honest signal is `when_made`:
+ * Etsy defines vintage as 20+ years old, and the API enumerates eras
+ * (`1990s`, `before_2007`, …) rather than a boolean. Eras map to `used`;
+ * everything else (including handmade and made-to-order) is new.
+ */
+export function etsyListingCondition(listing: { when_made?: string }): ProductCondition {
+  const era = listing.when_made;
+  if (!era) return 'new';
+  if (era === 'made_to_order') return 'new';
+  // Decade values and `before_*` values are the vintage side of the enum.
+  if (/s$/.test(era) || era.startsWith('before_')) return 'used';
+  return 'new';
+}
+
+/** Etsy descriptions are shop-written HTML; strip markup for card display. */
+export function etsyPlainText(html?: string): string | undefined {
+  if (!html) return undefined;
+  const text = html
+    .replace(/<(script|style)[\s\S]*?<\/\1>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/gi, "'")
+    .replace(/\s+/g, ' ')
+    .trim();
+  return text.length > 0 ? text : undefined;
+}
+
+/** `amount / divisor`, or undefined when Etsy sent nothing usable. */
+export function etsyMoneyToNumber(money?: { amount?: number; divisor?: number }): number | undefined {
+  if (!money || typeof money.amount !== 'number' || typeof money.divisor !== 'number') return undefined;
+  if (!Number.isFinite(money.amount) || !Number.isFinite(money.divisor) || money.divisor <= 0) return undefined;
+  return money.amount / money.divisor;
+}
+
+export function normalizeEtsyProduct(listing: EtsyShopListingWithAssociations): UnifiedProduct {
+  const images = [...(listing.images ?? [])].sort((a, b) => (a.rank ?? 0) - (b.rank ?? 0));
+  const image = images[0]?.url_570xN ?? images[0]?.url_fullxfull ?? '';
+  const quantity = listing.quantity;
+
+  return {
+    id: `etsy-${listing.listing_id}`,
+    name: listing.title,
+    price: etsyMoneyToNumber(listing.price),
+    // Etsy has no list/MSRP price. Digital downloads and supplies run through
+    // the same fields; the card only needs the listing to be complete.
+    image,
+    productUrl: listing.url,
+    source: 'etsy',
+    // Etsy has no brand field. The shop is the seller, not a brand, and using
+    // it as one produced false brand vetoes elsewhere (see the Shopify adapter),
+    // so the shop name travels on the provider candidate's `seller` only.
+    category: undefined,
+    condition: etsyListingCondition(listing),
+    customerRating: undefined, // listing reviews are a separate endpoint, not search data
+    reviewCount: undefined,
+    shortDescription: etsyPlainText(listing.description),
+    freeShipping: undefined, // shipping needs /listings/batch/shipping — not fetched
+    availableOnline:
+      (listing.state ? listing.state === 'active' : true) &&
+      (quantity === undefined || quantity > 0),
+  };
+}
+
+/**
+ * ── Amazon ─────────────────────────────────────────────────────────────
+ */
+
+/**
+ * The listing a shopper would actually get: the Buy Box winner when Amazon
+ * names one, otherwise the cheapest offer it returned.
+ *
+ * `Listings[0]` is not a contract — Amazon orders the array by its own
+ * relevance, so taking the head can show a used copy at a higher price than the
+ * new one sitting behind it.
+ */
+export function amazonBestListing(item: AmazonItem): AmazonOfferListing | undefined {
+  const listings = item.Offers?.Listings ?? [];
+  if (listings.length === 0) return undefined;
+
+  const buyBox = listings.find((listing) => listing.IsBuyBoxWinner === true);
+  if (buyBox) return buyBox;
+
+  const priced = listings.filter(
+    (listing) => typeof listing.Price?.Amount === 'number' && Number.isFinite(listing.Price.Amount)
+  );
+  if (priced.length === 0) return listings[0];
+
+  return priced.reduce((cheapest, listing) =>
+    (listing.Price?.Amount as number) < (cheapest.Price?.Amount as number) ? listing : cheapest
+  );
+}
+
+/**
+ * PA-API's condition enum is New / Used / Refurbished / Collectible. The last
+ * one has no slot in our facet and is never a new item, so it maps to `used`.
+ */
+export function amazonListingCondition(condition?: string): ProductCondition | undefined {
+  switch (condition) {
+    case 'New':
+      return 'new';
+    case 'Used':
+    case 'Collectible':
+      return 'used';
+    case 'Refurbished':
+      return 'refurbished';
+    default:
+      return undefined;
+  }
+}
+
+/** Amazon's `SavingBasis` is the list price it publishes next to the offer. */
+function amazonSaleSignal(
+  listing: AmazonOfferListing | undefined,
+  price: number | undefined
+): SaleSignal | undefined {
+  const basis = listing?.SavingBasis?.Amount;
+  if (price === undefined || basis === undefined || !Number.isFinite(basis) || basis <= price) {
+    return undefined;
+  }
+  return {
+    kind: 'compare-at',
+    label: 'List price',
+    wasPrice: basis,
+    declaredBy: 'amazon',
+    evidence: 'merchant-compare-at',
+  };
+}
+
+function amazonShipping(listing: AmazonOfferListing | undefined): {
+  freeShipping?: boolean;
+  shippingCost?: number;
+} {
+  if (!listing) return {};
+  if (listing.DeliveryInfo?.IsFreeShippingEligible === true) {
+    return { freeShipping: true, shippingCost: 0 };
+  }
+  const charge = listing.DeliveryInfo?.ShippingCharges?.[0]?.Amount;
+  if (typeof charge === 'number' && Number.isFinite(charge)) {
+    return { freeShipping: charge === 0, shippingCost: charge };
+  }
+  return {};
+}
+
+export function normalizeAmazonProduct(item: AmazonItem): UnifiedProduct {
+  const listing = amazonBestListing(item);
+  const price = listing?.Price?.Amount;
+  const priceValue =
+    typeof price === 'number' && Number.isFinite(price) && price > 0 ? price : undefined;
+
+  const features = item.ItemInfo?.Features?.DisplayValues ?? [];
+  const shipping = amazonShipping(listing);
+
+  return {
+    id: `amazon-${item.ASIN}`,
+    name: item.ItemInfo?.Title?.DisplayValue ?? item.ASIN,
+    price: priceValue,
+    originalPrice:
+      listing?.SavingBasis?.Amount !== undefined &&
+      priceValue !== undefined &&
+      listing.SavingBasis.Amount > priceValue
+        ? listing.SavingBasis.Amount
+        : undefined,
+    sale: amazonSaleSignal(listing, priceValue),
+    image: item.Images?.Primary?.Large?.URL ?? item.Images?.Primary?.Medium?.URL ?? '',
+    productUrl: item.DetailPageURL ?? `https://www.amazon.com/dp/${item.ASIN}`,
+    source: 'amazon',
+    brand:
+      item.ItemInfo?.ByLineInfo?.Brand?.DisplayValue ??
+      item.ItemInfo?.ByLineInfo?.Manufacturer?.DisplayValue,
+    category: item.BrowseNodeInfo?.BrowseNodes?.[0]?.DisplayName,
+    condition: amazonListingCondition(listing?.Condition),
+    customerRating: item.CustomerReviews?.StarRating?.Value,
+    reviewCount: item.CustomerReviews?.Count,
+    shortDescription: features.length > 0 ? features.join(' • ') : undefined,
+    freeShipping: shipping.freeShipping,
+    shippingCost: shipping.shippingCost,
+    // `Availability.Type` is 'Now' when the offer is buyable. Any other value is
+    // not documented as "out of stock", so it stays unknown rather than false.
+    availableOnline:
+      listing?.Availability?.Type === undefined
+        ? undefined
+        : listing.Availability.Type === 'Now',
+  };
+}
+
 export interface UnifiedSearchResponse {
   query: string;
   totalResults: number;
@@ -433,6 +808,14 @@ export interface UnifiedSearchResponse {
       error?: string;
     };
     shopify?: {
+      count: number;
+      error?: string;
+    };
+    etsy?: {
+      count: number;
+      error?: string;
+    };
+    amazon?: {
       count: number;
       error?: string;
     };

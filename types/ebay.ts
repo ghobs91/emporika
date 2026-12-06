@@ -106,3 +106,54 @@ export interface EbayOAuthResponse {
   expires_in: number;
   token_type: string;
 }
+
+// ── Buy Deals API ──────────────────────────────────────────────────────
+// https://developer.ebay.com/api-docs/buy/deal/resources/deal_item/methods/getDealItems
+// Shapes mirror the published OAS (buy_deal_v1_oas3).
+
+export interface EbayDealItem {
+  title: string;
+  /** Monetary amount, string-valued as eBay publishes it. */
+  price?: EbayConvertedAmount;
+  /** The seller's original price plus the discount eBay computed from it. */
+  marketingPrice?: EbayMarketingPrice;
+  image?: EbayImage;
+  additionalImages?: EbayImage[];
+  /** Present for single-SKU deal items. */
+  itemId?: string;
+  /** Parent item ID, present for multi-SKU (variation) deal items. */
+  itemGroupId?: string;
+  itemGroupType?: string;
+  legacyItemId?: string;
+  itemWebUrl?: string;
+  itemAffiliateWebUrl?: string;
+  dealWebUrl?: string;
+  dealAffiliateWebUrl?: string;
+  categoryId?: string;
+  categoryAncestorIds?: string[];
+  commissionable?: boolean;
+  /** ISO timestamp after which the deal ends. */
+  dealEndDate?: string;
+  dealStartDate?: string;
+  energyEfficiencyClass?: string;
+  qualifiedPrograms?: string[];
+  shippingOptions?: EbayShippingOption[];
+  unitPrice?: EbayConvertedAmount;
+  unitPricingMeasure?: string;
+}
+
+export interface EbayDealItemSearchResponse {
+  href?: string;
+  total?: number;
+  limit?: number;
+  offset?: number;
+  next?: string;
+  prev?: string;
+  dealItems?: EbayDealItem[];
+  warnings?: Array<{
+    category: string;
+    domain: string;
+    errorId: number;
+    message: string;
+  }>;
+}

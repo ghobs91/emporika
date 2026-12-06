@@ -26,6 +26,21 @@ import {
 import { ebayAPI } from '@/lib/ebay';
 import { costcoAPI } from '@/lib/costco';
 import { searchShopifyProducts } from '@/lib/shopify';
+import { etsyAPI, isEtsyConfigured, isEtsyAuthError } from '@/lib/etsy';
+import {
+  amazonAPI,
+  isAmazonAuthError,
+  isAmazonConfigured,
+  isAmazonThrottled,
+  MAX_ITEM_COUNT,
+} from '@/lib/amazon';
+import {
+  amazonBestListing,
+  amazonListingCondition,
+  etsyListingCondition,
+  etsyMoneyToNumber,
+  etsyPlainText,
+} from '@/types/unified';
 
 // ── Helpers ────────────────────────────────────────────────────────────
 
@@ -189,9 +204,12 @@ const bestbuyAdapter: RetailerSearchProvider = {
     if (request.maxPrice) unsupported.push('maxPrice');
 
     try {
+      // `searchProducts` scopes the query to Best Buy's matching catalogue
+      // category internally: its relevance order is phrase-blind, so an
+      // unscoped "playstation 5 console" answers with PS4 games.
       const response = await bestBuyAPI.searchProducts({
         query: request.query,
-        pageSize: Math.min(request.resultLimit, 30),
+        pageSize: Math.min(Math.max(request.resultLimit, 30), 100),
       });
 
       const products: ProviderProductCandidate[] = (response.products || []).map(item => ({
@@ -668,7 +686,7 @@ const shopifyAdapter: RetailerSearchProvider = {
       if (request.destination) applied.push('destination');
       if (request.minPrice || request.maxPrice) applied.push('price');
 
-      const products: ProviderProductCandidate[] = (response?.products || []).map(product => {
+      const mapped: ProviderProductCandidate[] = (response?.products || []).map(product => {
         const firstVariant = product.variants?.[0];
         const priceRaw = firstVariant?.price?.amount ?? product.price_range?.min?.amount ?? 0;
 
@@ -727,11 +745,42 @@ const shopifyAdapter: RetailerSearchProvider = {
         };
       });
 
+      // Shopify's Global Catalog is multi-currency: `ships_to: US` still returns
+      // ZAR/INR/PHP/PKR/TZS/EUR listings, and we do not carry an FX table, so a
+      // raw amount would rank and render as if it were the shopper's currency
+      // (a R3,494.40 printer shown as "$3,494.40"). Keep the currency the
+      // destination actually quotes in — the modal currency of the page — and
+      // report the rest instead of inventing a rate.
+      const currencyCounts = new Map<string, number>();
+      for (const candidate of mapped) {
+        const code = candidate.price?.currency;
+        if (code) currencyCounts.set(code, (currencyCounts.get(code) ?? 0) + 1);
+      }
+
+      let products = mapped;
+      const warnings: string[] = [];
+      if (currencyCounts.size > 1) {
+        const [modalCurrency] = [...currencyCounts.entries()].sort((a, b) => b[1] - a[1])[0];
+        const dropped = new Map<string, number>();
+        products = mapped.filter(candidate => {
+          const code = candidate.price?.currency ?? modalCurrency;
+          if (code === modalCurrency) return true;
+          dropped.set(code, (dropped.get(code) ?? 0) + 1);
+          return false;
+        });
+        const skipped = [...dropped.values()].reduce((sum, n) => sum + n, 0);
+        if (skipped > 0) {
+          warnings.push(
+            `${skipped} offer${skipped === 1 ? '' : 's'} skipped: priced in ${[...dropped.keys()].sort().join(', ')} (no FX conversion)`
+          );
+        }
+      }
+
       return {
         providerId: 'shopify',
         query: request.query,
         products,
-        warnings: [],
+        warnings,
         partial: false,
         metadata: {
           receivedAt: nowISO(),
@@ -778,6 +827,401 @@ function extractUPID(shopifyId: string): string {
   return match ? match[1] : shopifyId;
 }
 
+// ── Etsy adapter ───────────────────────────────────────────────────────
+//
+// Etsy is one of the few retailers whose public API both works from a server
+// and enforces price natively, so `minPrice`/`maxPrice` are reported as applied
+// instead of as unsupported. Two upstream calls per search: the keyword search
+// and a single batch hydration for images/shop (see lib/etsy.ts).
+
+const etsyAdapter: RetailerSearchProvider = {
+  id: 'etsy',
+  capabilities: getCapabilities('etsy'),
+
+  async search(request: ProviderSearchRequest): Promise<ProviderSearchResult> {
+    const start = performance.now();
+    const unsupported: string[] = [];
+    const applied: string[] = ['keyword'];
+
+    if (request.categoryHints) unsupported.push('categoryHints');
+    if (request.preferredBrands) unsupported.push('preferredBrands');
+    if (request.excludedBrands) unsupported.push('excludedBrands');
+    if (request.availabilityRequired) unsupported.push('availabilityRequired');
+    if (request.destination) unsupported.push('destination');
+
+    const emptyResult = (warning?: string): ProviderSearchResult => ({
+      providerId: 'etsy',
+      query: request.query,
+      products: [],
+      warnings: warning ? [warning] : [],
+      partial: false,
+      metadata: {
+        receivedAt: nowISO(),
+        latencyMs: Math.round(performance.now() - start),
+        resultCount: 0,
+        appliedFilters: [],
+        unsupportedFilters: unsupported,
+      },
+    });
+
+    if (!isEtsyConfigured()) {
+      // `missing_credentials` renders as "needs configuring", never as
+      // "Etsy has nothing that matches".
+      return {
+        ...emptyResult('Etsy API key is not configured'),
+        unavailable: {
+          kind: 'missing_credentials',
+          detail: 'Etsy needs an API key (ETSY_API_KEY) before it can be searched.',
+        },
+      };
+    }
+
+    try {
+      const response = await etsyAPI.search({
+        keywords: request.query,
+        limit: Math.min(request.resultLimit, getCapabilities('etsy').maxResultsPerQuery),
+        minPrice: request.minPrice?.amount,
+        maxPrice: request.maxPrice?.amount,
+      });
+
+      if (request.minPrice || request.maxPrice) applied.push('price');
+
+      const products: ProviderProductCandidate[] = response.listings.map((listing) => {
+        const images = [...(listing.images ?? [])]
+          .sort((a, b) => (a.rank ?? 0) - (b.rank ?? 0))
+          .map((image) => image.url_570xN ?? image.url_fullxfull)
+          .filter((url): url is string => typeof url === 'string');
+
+        const price = etsyMoneyToNumber(listing.price);
+        const quantity = listing.quantity;
+
+        return {
+          providerId: 'etsy' as ProviderId,
+          providerProductId: String(listing.listing_id),
+          title: listing.title,
+          description: etsyPlainText(listing.description),
+          // Etsy exposes no brand field. The shop is the seller, not a brand;
+          // using it as `brand` caused false brand vetoes for Shopify, so it
+          // stays on `seller` and the brand field stays honestly empty.
+          brand: undefined,
+          categoryPath: undefined,
+          imageUrls: images,
+          productUrl: listing.url,
+          price: price !== undefined
+            ? toMoney(price, listing.price?.currency_code ?? 'USD')
+            : undefined,
+          condition: etsyListingCondition(listing),
+          // Etsy reports units, not a stock flag. Absent quantity stays
+          // 'unknown' rather than being read as sold out.
+          availability:
+            quantity === undefined ? 'unknown' : quantity > 0 ? 'in_stock' : 'out_of_stock',
+          seller: listing.shop?.shop_name
+            ? {
+                id: listing.shop.shop_id !== undefined ? String(listing.shop.shop_id) : undefined,
+                name: listing.shop.shop_name,
+                type: 'marketplace_seller',
+                domain: 'etsy.com',
+              }
+            : undefined,
+          rawFieldAvailability: {
+            name: true,
+            price: price !== undefined,
+            image: images.length > 0,
+            url: true,
+            brand: false,
+            // Listing reviews live on a separate endpoint we never call.
+            rating: false,
+            reviews: false,
+            description: !!listing.description,
+            // Shipping needs /listings/batch/shipping — deliberately not fetched.
+            shipping: false,
+            availability: quantity !== undefined,
+          },
+          sourceSearches: [request.query],
+        };
+      });
+
+      return {
+        providerId: 'etsy',
+        query: request.query,
+        products,
+        warnings: response.hydrationError
+          ? [`Etsy images unavailable: ${response.hydrationError}`]
+          : [],
+        partial: response.hydrationError !== undefined,
+        metadata: {
+          receivedAt: nowISO(),
+          latencyMs: Math.round(performance.now() - start),
+          resultCount: products.length,
+          appliedFilters: applied,
+          unsupportedFilters: unsupported,
+        },
+      };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unknown error';
+
+      // A bad/missing key is a configuration problem, not a bot wall, so it must
+      // not be reported as "Etsy blocks automated requests".
+      if (isEtsyAuthError(error)) {
+        return {
+          ...emptyResult(message),
+          unavailable: {
+            kind: 'missing_credentials',
+            detail: 'Etsy rejected the configured API key.',
+          },
+        };
+      }
+
+      return {
+        providerId: 'etsy',
+        query: request.query,
+        products: [],
+        warnings: [message],
+        partial: true,
+        unavailable: classifyProviderError(error),
+        metadata: {
+          receivedAt: nowISO(),
+          latencyMs: Math.round(performance.now() - start),
+          resultCount: 0,
+          appliedFilters: [],
+          unsupportedFilters: unsupported,
+        },
+      };
+    }
+  },
+};
+
+// ── Amazon adapter ─────────────────────────────────────────────────────
+//
+// The Product Advertising API is the one retailer here with a hard cap of ten
+// items per call, so `resultLimit` is clamped rather than paged: a second page
+// costs a second signed request against a ~1 req/s account quota, and the
+// orchestrator would rather have one honest page than a throttled failure.
+
+/** `BrowseNodes[0]` is the leaf; walk `Ancestor` up to build the path. */
+function amazonCategoryPath(item: { BrowseNodeInfo?: { BrowseNodes?: Array<{ DisplayName?: string; Ancestor?: unknown }> } }): string[] | undefined {
+  const leaf = item.BrowseNodeInfo?.BrowseNodes?.[0];
+  if (!leaf) return undefined;
+  const names: string[] = [];
+  let node: { DisplayName?: string; Ancestor?: unknown } | undefined = leaf;
+  // Amazon nests at most a handful deep; the guard is for malformed cycles.
+  for (let depth = 0; node && depth < 10; depth += 1) {
+    if (node.DisplayName) names.unshift(node.DisplayName);
+    node = node.Ancestor as { DisplayName?: string; Ancestor?: unknown } | undefined;
+  }
+  return names.length > 0 ? names : undefined;
+}
+
+const amazonAdapter: RetailerSearchProvider = {
+  id: 'amazon',
+  capabilities: getCapabilities('amazon'),
+
+  async search(request: ProviderSearchRequest): Promise<ProviderSearchResult> {
+    const start = performance.now();
+    const unsupported: string[] = [];
+    const applied: string[] = ['keyword'];
+
+    if (request.categoryHints) unsupported.push('categoryHints');
+    if (request.preferredBrands) unsupported.push('preferredBrands');
+    if (request.excludedBrands) unsupported.push('excludedBrands');
+    if (request.availabilityRequired) unsupported.push('availabilityRequired');
+    if (request.destination) unsupported.push('destination');
+
+    const emptyResult = (warning?: string): ProviderSearchResult => ({
+      providerId: 'amazon',
+      query: request.query,
+      products: [],
+      warnings: warning ? [warning] : [],
+      partial: false,
+      metadata: {
+        receivedAt: nowISO(),
+        latencyMs: Math.round(performance.now() - start),
+        resultCount: 0,
+        appliedFilters: [],
+        unsupportedFilters: unsupported,
+      },
+    });
+
+    if (!isAmazonConfigured()) {
+      return {
+        ...emptyResult('Amazon API credentials are not configured'),
+        unavailable: {
+          kind: 'missing_credentials',
+          detail:
+            'Amazon needs Associates API credentials (AMAZON_ACCESS_KEY, ' +
+            'AMAZON_SECRET_KEY, AMAZON_PARTNER_TAG) before it can be searched.',
+        },
+      };
+    }
+
+    try {
+      const response = await amazonAPI.searchItems({
+        keywords: request.query,
+        itemCount: Math.min(request.resultLimit, MAX_ITEM_COUNT),
+        minPrice: request.minPrice?.amount,
+        maxPrice: request.maxPrice?.amount,
+        currency: request.minPrice?.currency ?? request.maxPrice?.currency ?? 'USD',
+      });
+
+      if (request.minPrice || request.maxPrice) applied.push('price');
+
+      const products: ProviderProductCandidate[] = response.items.map((item) => {
+        const listing = amazonBestListing(item);
+        const amount = listing?.Price?.Amount;
+        const currency = listing?.Price?.Currency ?? 'USD';
+        const features = item.ItemInfo?.Features?.DisplayValues ?? [];
+        const shippingCharge = listing?.DeliveryInfo?.IsFreeShippingEligible
+          ? 0
+          : listing?.DeliveryInfo?.ShippingCharges?.[0]?.Amount;
+        const images = [
+          item.Images?.Primary?.Large?.URL,
+          item.Images?.Primary?.Medium?.URL,
+          item.Images?.Primary?.Small?.URL,
+        ].filter((url): url is string => typeof url === 'string');
+        const condition = amazonListingCondition(listing?.Condition);
+        const availabilityType = listing?.Availability?.Type;
+        const merchant = listing?.MerchantInfo;
+
+        return {
+          providerId: 'amazon' as ProviderId,
+          providerProductId: item.ASIN,
+          canonicalProductHints: {
+            upc: item.ItemInfo?.ExternalIds?.UPCs?.map((id) => id.DisplayValue).filter(
+              (value): value is string => typeof value === 'string'
+            ),
+            ean: item.ItemInfo?.ExternalIds?.EANs?.map((id) => id.DisplayValue).filter(
+              (value): value is string => typeof value === 'string'
+            ),
+            mpn: item.ItemInfo?.ManufactureInfo?.ItemPartNumber?.DisplayValue
+              ? [item.ItemInfo.ManufactureInfo.ItemPartNumber.DisplayValue]
+              : undefined,
+            model: item.ItemInfo?.ManufactureInfo?.Model?.DisplayValue,
+            brand:
+              item.ItemInfo?.ByLineInfo?.Brand?.DisplayValue ??
+              item.ItemInfo?.ByLineInfo?.Manufacturer?.DisplayValue,
+          },
+          title: item.ItemInfo?.Title?.DisplayValue ?? item.ASIN,
+          // Amazon publishes bullet points, not a description paragraph. They
+          // are joined rather than truncated so no seller copy is invented.
+          description: features.length > 0 ? features.join(' • ') : undefined,
+          brand:
+            item.ItemInfo?.ByLineInfo?.Brand?.DisplayValue ??
+            item.ItemInfo?.ByLineInfo?.Manufacturer?.DisplayValue,
+          categoryPath: amazonCategoryPath(item),
+          imageUrls: images,
+          productUrl: item.DetailPageURL ?? `https://www.amazon.com/dp/${item.ASIN}`,
+          price:
+            typeof amount === 'number' && Number.isFinite(amount) && amount > 0
+              ? toMoney(amount, currency)
+              : undefined,
+          listPrice:
+            typeof listing?.SavingBasis?.Amount === 'number' &&
+            typeof amount === 'number' &&
+            listing.SavingBasis.Amount > amount
+              ? toMoney(listing.SavingBasis.Amount, listing.SavingBasis.Currency ?? currency)
+              : undefined,
+          condition: condition ?? 'unknown',
+          // 'Now' is the only documented buyable value. Anything else stays
+          // 'unknown' — claiming out_of_stock would hide real offers.
+          availability: availabilityType === 'Now' ? 'in_stock' : 'unknown',
+          rating: item.CustomerReviews?.StarRating?.Value,
+          reviewCount: item.CustomerReviews?.Count,
+          fulfillment:
+            typeof shippingCharge === 'number' && Number.isFinite(shippingCharge)
+              ? {
+                  shippingSupported: true,
+                  shippingCost: toMoney(shippingCharge, currency),
+                }
+              : undefined,
+          seller: merchant?.Name
+            ? {
+                id: merchant.Id,
+                name: merchant.Name,
+                type: merchant.Name === 'Amazon.com' ? 'retailer' : 'marketplace_seller',
+                domain: 'amazon.com',
+              }
+            : undefined,
+          rawFieldAvailability: {
+            name: !!item.ItemInfo?.Title?.DisplayValue,
+            price: typeof amount === 'number',
+            image: images.length > 0,
+            url: true,
+            brand: !!item.ItemInfo?.ByLineInfo?.Brand?.DisplayValue,
+            rating: typeof item.CustomerReviews?.StarRating?.Value === 'number',
+            reviews: typeof item.CustomerReviews?.Count === 'number',
+            description: features.length > 0,
+            shipping: typeof shippingCharge === 'number',
+            availability: availabilityType !== undefined,
+          },
+          sourceSearches: [request.query],
+        };
+      });
+
+      // PA-API can answer 200 with partial errors alongside results; surfacing
+      // them keeps a silently short page from looking like a small catalog.
+      const warnings = response.errors.map(
+        (error) => `Amazon: ${error.Code ?? 'Error'}${error.Message ? ` - ${error.Message}` : ''}`
+      );
+
+      return {
+        providerId: 'amazon',
+        query: request.query,
+        products,
+        warnings,
+        partial: warnings.length > 0,
+        metadata: {
+          receivedAt: nowISO(),
+          latencyMs: Math.round(performance.now() - start),
+          resultCount: products.length,
+          appliedFilters: applied,
+          unsupportedFilters: unsupported,
+        },
+      };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unknown error';
+
+      // Rate limiting is not a bot wall and not a bad key — it is Amazon asking
+      // us to slow down, and saying so is the difference between a shopper
+      // retrying and a shopper thinking Amazon has nothing.
+      if (isAmazonThrottled(error)) {
+        return {
+          ...emptyResult(message),
+          unavailable: {
+            kind: 'network_error',
+            detail: 'Amazon rate-limited this search. Try again in a moment.',
+          },
+        };
+      }
+
+      if (isAmazonAuthError(error)) {
+        return {
+          ...emptyResult(message),
+          unavailable: {
+            kind: 'missing_credentials',
+            detail: 'Amazon rejected the configured Associates API credentials.',
+          },
+        };
+      }
+
+      return {
+        providerId: 'amazon',
+        query: request.query,
+        products: [],
+        warnings: [message],
+        partial: true,
+        unavailable: classifyProviderError(error),
+        metadata: {
+          receivedAt: nowISO(),
+          latencyMs: Math.round(performance.now() - start),
+          resultCount: 0,
+          appliedFilters: [],
+          unsupportedFilters: unsupported,
+        },
+      };
+    }
+  },
+};
+
 // ── Provider registry ──────────────────────────────────────────────────
 
 /**
@@ -785,9 +1229,10 @@ function extractUPID(shopifyId: string): string {
  * collected in the user's browser and arrives as pre-supplied results (see
  * `search/browser-providers.ts`). Target and Costco keep their server adapters
  * (used as a fallback and by /api/deals and /api/explore) even though the
- * browser is now their primary path.
+ * browser is now their primary path. Slickdeals is excluded too: it is a deals
+ * RSS feed consumed by /api/deals, and has no product-search adapter at all.
  */
-export type ServerProviderId = Exclude<ProviderId, BrowserOnlyProviderId>;
+export type ServerProviderId = Exclude<ProviderId, BrowserOnlyProviderId | 'slickdeals'>;
 
 /** All provider adapters in a lookup map. */
 export const providerAdapters: Record<ServerProviderId, RetailerSearchProvider> = {
@@ -797,7 +1242,18 @@ export const providerAdapters: Record<ServerProviderId, RetailerSearchProvider> 
   ebay: ebayAdapter,
   costco: costcoAdapter,
   shopify: shopifyAdapter,
+  etsy: etsyAdapter,
+  amazon: amazonAdapter,
 };
+
+/**
+ * True when an id names a provider with a server-side search adapter.
+ * Slickdeals is a deals-only RSS source, so it is excluded here even though it
+ * shares the `ProviderId` union with real retailers.
+ */
+export function isServerProviderId(id: ProviderId): id is ServerProviderId {
+  return Object.prototype.hasOwnProperty.call(providerAdapters, id);
+}
 
 /** Get a provider adapter by ID. */
 export function getProvider(id: ServerProviderId): RetailerSearchProvider {
@@ -842,6 +1298,14 @@ export function getAvailableProviders(
   }
   if (process.env.COSTCO_COOKIES) {
     available.push('costco');
+  }
+  // Etsy is a plain credentialed API: having the key is the whole condition.
+  if (isEtsyConfigured()) {
+    available.push('etsy');
+  }
+  // Amazon is likewise credential-only: no key set means no search.
+  if (isAmazonConfigured()) {
+    available.push('amazon');
   }
   // Shopify always available (uses agent profile without auth)
   if (process.env.SHOPIFY_AGENT_PROFILE || process.env.SHOPIFY_CLIENT_ID) {

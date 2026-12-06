@@ -150,6 +150,69 @@ export const PROVIDER_CAPABILITIES: Record<ProviderId, ProviderCapabilities> = {
       'Condition, price, and shipping filters supported',
     ],
   },
+  /**
+   * Etsy Open API v3 — the first provider that natively enforces price.
+   * `min_price`/`max_price` are search parameters, so they are applied by Etsy
+   * and reported as applied rather than as `unsupportedFilters`.
+   * No brand filter, no rating/review data, and shipping is a separate
+   * endpoint we do not call, so those stay unsupported.
+   */
+  etsy: {
+    providerId: 'etsy',
+    supportsKeywordSearch: true,
+    supportsCategorySearch: true,
+    supportsBrandFilters: false,
+    supportsPriceFilters: true,
+    supportsAvailabilityFilters: false,
+    supportsDestinationFiltering: false,
+    supportsVariantLookup: false,
+    supportsProductDetailLookup: false,
+    supportsGTINLookup: false,
+    supportsShippingData: false,
+    supportsPickupData: false,
+    supportsReturnPolicyData: false,
+    maxQueriesPerRequest: 5,
+    maxResultsPerQuery: 100,
+    maxConcurrentRequests: 1,
+    supportedCountries: ['US'],
+    notes: [
+      'Official Open API v3 — one request header (`x-api-key`), no bot challenge',
+      'Price filters are native (`min_price`/`max_price`), not post-filtered',
+      'Two upstream calls per search: /listings/active, then /listings/batch for images and shop',
+      'No brand, rating, shipping or condition field — condition is inferred from when_made',
+    ],
+  },
+
+  amazon: {
+    providerId: 'amazon',
+    supportsKeywordSearch: true,
+    supportsCategorySearch: false,
+    supportsBrandFilters: false,
+    supportsPriceFilters: true,
+    supportsAvailabilityFilters: false,
+    supportsDestinationFiltering: false,
+    supportsVariantLookup: false,
+    supportsProductDetailLookup: false,
+    supportsGTINLookup: false,
+    supportsShippingData: true,
+    supportsPickupData: false,
+    supportsReturnPolicyData: false,
+    maxQueriesPerRequest: 3,
+    // PA-API caps ItemCount at 10 per call — pages are the only way past it.
+    maxResultsPerQuery: 10,
+    // New Associates accounts get ~1 request/second; the orchestrator must not
+    // fan out, or every extra query after the first returns TooManyRequests.
+    maxConcurrentRequests: 1,
+    supportedCountries: ['US'],
+    notes: [
+      'Official Product Advertising API 5.0 — SigV4-signed POST, no bot challenge',
+      'Price filters are native (MinPrice/MaxPrice), not post-filtered',
+      'Returns at most 10 items per request, so result depth is page-bound',
+      'Requires an approved Associates account with 3 qualifying sales in 180 days',
+      'Prices are Associate-visible list prices; Amazon does not expose coupons or Prime-only pricing',
+    ],
+  },
+
   backmarket: {
     providerId: 'backmarket',
     supportsKeywordSearch: true,
@@ -175,6 +238,33 @@ export const PROVIDER_CAPABILITIES: Record<ProviderId, ProviderCapabilities> = {
     ],
   },
 
+  slickdeals: {
+    providerId: 'slickdeals',
+    // Not a retailer: a deals-forward syndication feed consumed only by the
+    // /deals page. Declared here so the capability map stays exhaustive, and so
+    // anything that asks can see it cannot answer a product search.
+    supportsKeywordSearch: false,
+    supportsCategorySearch: false,
+    supportsBrandFilters: false,
+    supportsPriceFilters: false,
+    supportsAvailabilityFilters: false,
+    supportsDestinationFiltering: false,
+    supportsVariantLookup: false,
+    supportsProductDetailLookup: false,
+    supportsGTINLookup: false,
+    supportsShippingData: false,
+    supportsPickupData: false,
+    supportsReturnPolicyData: false,
+    maxQueriesPerRequest: 0,
+    maxResultsPerQuery: 25,
+    maxConcurrentRequests: 1,
+    supportedCountries: ['US'],
+    notes: [
+      'RSS syndication feed of community-vetted deals — not searchable',
+      'Titles carry the price; most posts publish no comparison price',
+      'Every card links back to the Slickdeals thread for attribution',
+    ],
+  },
 };
 
 /** Get capabilities for a provider, throwing if unknown. */

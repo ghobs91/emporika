@@ -3,12 +3,16 @@ import { walmartAPI } from '@/lib/walmart';
 import { bestBuyAPI } from '@/lib/bestbuy';
 import { ebayAPI } from '@/lib/ebay';
 import { costcoAPI } from '@/lib/costco';
+import { etsyAPI } from '@/lib/etsy';
+import { amazonAPI } from '@/lib/amazon';
 import { searchShopifyProducts, convertShopifyToUnified } from '@/lib/shopify';
 import {
   normalizeWalmartProduct,
   normalizeBestBuyProduct,
   normalizeEbayProduct,
   normalizeCostcoProduct,
+  normalizeEtsyProduct,
+  normalizeAmazonProduct,
   UnifiedProduct,
   RetailerSource,
 } from '@/types/unified';
@@ -29,7 +33,7 @@ export const runtime = 'nodejs';
 export const maxDuration = 60;
 
 // Target is disabled — see search/providers/availability.ts.
-const ALL_SOURCES: RetailerSource[] = ['walmart', 'bestbuy', 'ebay', 'costco', 'shopify'];
+const ALL_SOURCES: RetailerSource[] = ['walmart', 'bestbuy', 'ebay', 'costco', 'shopify', 'etsy', 'amazon'];
 const VALID_CATEGORIES: ProductCategory[] = ['electronics', 'home', 'fashion', 'sports', 'toys', 'all'];
 const MAX_RESULTS = 60;
 const QUERIES_PER_SOURCE = 2;
@@ -116,6 +120,26 @@ async function fetchFromSource({ source, queries, merchantDomain }: SourceParams
         result.status === 'fulfilled'
           ? (result.value.response?.docs || []).map(normalizeCostcoProduct)
           : []
+      );
+    }
+    case 'etsy': {
+      const results = await Promise.allSettled(
+        queries.map((query) => withTimeout(etsyAPI.search({ keywords: query, limit: 24 }), 15000))
+      );
+      return results.flatMap((result) =>
+        result.status === 'fulfilled'
+          ? result.value.listings.map(normalizeEtsyProduct)
+          : []
+      );
+    }
+    case 'amazon': {
+      const results = await Promise.allSettled(
+        queries.map((query) =>
+          withTimeout(amazonAPI.searchItems({ keywords: query, itemCount: 10 }), 15000)
+        )
+      );
+      return results.flatMap((result) =>
+        result.status === 'fulfilled' ? result.value.items.map(normalizeAmazonProduct) : []
       );
     }
     case 'shopify': {

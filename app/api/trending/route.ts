@@ -1,154 +1,258 @@
 import { NextResponse } from 'next/server';
-import { bestBuyAPI } from '@/lib/bestbuy';
 import { walmartAPI } from '@/lib/walmart';
 import { searchShopifyProducts, convertShopifyToUnified, extractUPID } from '@/lib/shopify';
-import { normalizeBestBuyTrendingProduct, normalizeWalmartProduct, UnifiedProduct } from '@/types/unified';
+import {
+  fetchShopifyProductPool,
+  rankShopifyPoolByPopularity,
+  type ShopifyProductPool,
+} from '@/search/shopify-pool';
+import { normalizeWalmartProduct, UnifiedProduct } from '@/types/unified';
 import { ProductCategory } from '@/types/categories';
-import { groupProductsByCategory } from '@/lib/categorize-product';
-import { BestBuyTrendingResponse } from '@/types/bestbuy';
+import { categorizeText, groupProductsByCategory } from '@/lib/categorize-product';
+import {
+  CATEGORY_ROW_LIMIT,
+  fetchBestBuyCategoryRecommendations,
+  mergeCategoryHeads,
+} from '@/search/bestbuy-recommendations';
 import { WalmartSearchResponse } from '@/types/walmart';
-import type { ShopifySearchResponse } from '@/types/shopify';
 
 // Set runtime config for serverless function
 export const runtime = 'nodejs';
 export const maxDuration = 60; // 60 seconds max
 
+/**
+ * Walmart departments asked for the carousels.
+ *
+ * The route used to pick *one random* bestseller query per request, so three
+ * of the five categories had no Walmart presence at all and the row's content
+ * changed at random. Each query below is filed under the department it was
+ * requested for (a Walmart bestseller search answers with that department's
+ * shelf), which also stops the keyword categoriser from filing a toy
+ * collectible under fashion.
+ */
+const WALMART_CATEGORY_QUERIES: { category: ProductCategory; query: string }[] = [
+  { category: 'electronics', query: 'headphones' },
+  { category: 'electronics', query: 'smart tv' },
+  { category: 'electronics', query: 'laptop' },
+  { category: 'home', query: 'kitchen' },
+  { category: 'home', query: 'air fryer' },
+  { category: 'home', query: 'vacuum' },
+  { category: 'fashion', query: 'shoes' },
+  { category: 'fashion', query: 'jacket' },
+  { category: 'fashion', query: 'dress' },
+  { category: 'sports', query: 'fitness' },
+  { category: 'sports', query: 'bike' },
+  { category: 'sports', query: 'tent' },
+  { category: 'toys', query: 'lego' },
+  { category: 'toys', query: 'toys' },
+  { category: 'toys', query: 'dolls' },
+];
+
+/** Bestsellers per Walmart query. Two per department keeps the row varied. */
+const WALMART_ITEMS_PER_QUERY = 15;
+/** Ranked Shopify items kept per department (row is 48 deep, 3 sources). */
+const SHOPIFY_HEAD_LIMIT = 60;
+/** Below this, the on-category filter is too thin to trust over the raw pool. */
+const SHOPIFY_MIN_ON_CATEGORY = 12;
+
+/** Shopify Global Catalog searches, one per storefront department. */
+/**
+ * Shopify categories are keyword queries: the Global Catalog has no
+ * browse-by-category mode (an empty query needs explicit `filters.shops`) and
+ * no popularity ordering, so a department with a thin shelf gets a second
+ * query rather than a bigger page (a page is capped at 50).
+ */
+const SHOPIFY_CATEGORY_QUERIES: { category: ProductCategory; query: string }[] = [
+  { category: 'electronics', query: 'headphones' },
+  { category: 'electronics', query: 'smart home' },
+  { category: 'home', query: 'home decor' },
+  { category: 'home', query: 'kitchen' },
+  { category: 'fashion', query: 'shoes' },
+  { category: 'sports', query: 'fitness' },
+  { category: 'sports', query: 'gym' },
+  { category: 'toys', query: 'toys' },
+  { category: 'toys', query: 'lego' },
+];
+
+/** Products filed under a department by the query that requested them. */
+type CategoryHeads = Partial<Record<ProductCategory, UnifiedProduct[]>>;
+
+function addHead(heads: CategoryHeads, category: ProductCategory, products: UnifiedProduct[]): void {
+  if (products.length === 0) return;
+  (heads[category] ??= []).push(...products);
+}
+
 export async function GET() {
   try {
     console.log('=== Trending API called - fetching all retailer trending products ===');
-    
-    // Build API calls array - one call per retailer to get all trending products
+
     // Add timeout wrapper to prevent hanging
     const timeoutPromise = <T,>(promise: Promise<T>, ms: number): Promise<T> => {
       return Promise.race([
         promise,
-        new Promise<T>((_, reject) => 
+        new Promise<T>((_, reject) =>
           setTimeout(() => reject(new Error(`Timeout after ${ms}ms`)), ms)
         )
       ]);
     };
 
-    const apiCalls: Promise<BestBuyTrendingResponse | WalmartSearchResponse>[] = [];
-    const apiSources: string[] = [];
-    
-    // Walmart - use bestseller search with popular queries for variety (with timeout)
-    const walmartQueries = ['headphones', 'kitchen', 'toys', 'fitness', 'tablet', 'shoes'];
-    const randomWalmartQuery = walmartQueries[Math.floor(Math.random() * walmartQueries.length)];
-    console.log(`Adding Walmart bestsellers with query: ${randomWalmartQuery}`);
-    apiCalls.push(timeoutPromise(walmartAPI.searchProducts({ 
-      query: randomWalmartQuery, 
-      numItems: 25,
-      sort: 'bestseller'
-    }), 15000));
-    apiSources.push('walmart');
-    
-    // Best Buy - get all trending products (with timeout)
-    console.log('Adding Best Buy trending products');
-    apiCalls.push(timeoutPromise(bestBuyAPI.getTrendingProducts(), 15000));
-    apiSources.push('bestbuy');
-    
+    // Best Buy — both recommendation endpoints, asked per Best Buy category
+    // that maps onto an app category (search/bestbuy-recommendations.ts).
+    // These requests are serialized and rate-limit-retried inside lib/bestbuy,
+    // so this promise runs alongside the other retailers without bursting.
+    const bestBuyPromise = fetchBestBuyCategoryRecommendations().catch((error) => {
+      console.error('Best Buy category recommendations failed:', error);
+      return null;
+    });
+
     // Target is deliberately disabled — see search/providers/availability.ts.
     // Its Redsky host answers server requests with an HTTP 435 PerimeterX
     // challenge, so calling it here only added a 15s timeout and an empty row.
 
-    console.log(`Total API calls to make: ${apiCalls.length}, sources: ${apiSources.join(', ')}`);
-    
-    // Shopify Global Catalog — searches for each trending product category
-    const shopifyCategoryQueries: { category: ProductCategory; query: string }[] = [
-      { category: 'electronics', query: 'headphones' },
-      { category: 'home', query: 'home decor' },
-      { category: 'fashion', query: 'shoes' },
-      { category: 'sports', query: 'fitness' },
-      { category: 'toys', query: 'toys' },
-    ];
-    const shopifyCalls = shopifyCategoryQueries.map(({ query }) =>
+    const walmartCalls = WALMART_CATEGORY_QUERIES.map(({ query }) =>
       timeoutPromise(
-        searchShopifyProducts({
+        walmartAPI.searchProducts({
+          query,
+          numItems: WALMART_ITEMS_PER_QUERY,
+          sort: 'bestseller',
+        }),
+        15000
+      )
+    );
+    console.log(
+      `Adding Walmart bestsellers: ${WALMART_CATEGORY_QUERIES.map((c) => c.query).join(', ')}`
+    );
+
+    // The Global Catalog has no popularity ordering, so each category is a
+    // keyword query and depth comes from paging its cursor (server caps a page
+    // at 50). The pool is then ranked by review count before it becomes a head.
+    const shopifyCalls = SHOPIFY_CATEGORY_QUERIES.map(({ query }) =>
+      timeoutPromise(
+        fetchShopifyProductPool(searchShopifyProducts, {
           query,
           filters: {
             ships_to: { country: 'US' },
             available: true,
             rating: { variant: { min: 4.5, min_count: 50 } },
           },
-          pagination: { limit: 50 },
           context: { address_country: 'US' },
         }),
-        20000
+        25000
       )
     );
-    console.log(`Adding Shopify Global Catalog searches: ${shopifyCategoryQueries.map(c => c.query).join(', ')}`);
-    
-    // Fetch from all retailers in parallel (Shopify runs in parallel alongside)
-    const [results, ...shopifyResultsArr] = await Promise.all([
-      Promise.allSettled(apiCalls),
-      ...shopifyCalls.map((p) => p.then((v) => ({ status: 'fulfilled' as const, value: v })).catch((reason) => ({ status: 'rejected' as const, reason }))),
-    ]);
-    
-    const allProducts: UnifiedProduct[] = [];
+    console.log(
+      `Adding Shopify Global Catalog searches: ${SHOPIFY_CATEGORY_QUERIES.map((c) => c.query).join(', ')}`
+    );
 
-    // Process results from each retailer
-    results.forEach((result, index) => {
-      const source = apiSources[index];
-      
-      if (result.status === 'fulfilled') {
-        try {
-          if (source === 'bestbuy') {
-            const bestBuyResponse = result.value as BestBuyTrendingResponse;
-            const bestBuyItems = (bestBuyResponse.results || []).map(normalizeBestBuyTrendingProduct);
-            console.log(`✓ Best Buy returned ${bestBuyItems.length} items`);
-            allProducts.push(...bestBuyItems);
-          } else if (source === 'walmart') {
-            const walmartResponse = result.value as WalmartSearchResponse;
-            const walmartItems = (walmartResponse.items || []).map(normalizeWalmartProduct);
-            console.log(`✓ Walmart returned ${walmartItems.length} items`);
-            allProducts.push(...walmartItems);
-          }
-        } catch (error) {
-          console.error(`✗ Error processing ${source} response:`, error);
-          if (error instanceof Error) {
-            console.error(`  Error message: ${error.message}`);
-            console.error(`  Error stack: ${error.stack}`);
-          }
-        }
-      } else {
-        console.error(`✗ ${source} API call failed:`, result.reason);
-        if (result.reason instanceof Error) {
-          console.error(`  Reason: ${result.reason.message}`);
-        }
+    // Fetch from every retailer in parallel. `Promise.allSettled` per retailer
+    // so one dead query costs only its own items.
+    const [walmartResults, bestBuyFeeds, shopifyResults] = await Promise.all([
+      Promise.allSettled(walmartCalls),
+      bestBuyPromise,
+      Promise.allSettled(shopifyCalls),
+    ]);
+
+    const allProducts: UnifiedProduct[] = [];
+    const shopifyHeads: CategoryHeads = {};
+
+    // ── Walmart ─────────────────────────────────────────────────────────
+    let walmartTotal = 0;
+    walmartResults.forEach((result, index) => {
+      const { query } = WALMART_CATEGORY_QUERIES[index];
+      if (result.status === 'rejected') {
+        console.error(`✗ Walmart "${query}" API call failed:`, result.reason);
+        return;
+      }
+      try {
+        const items = ((result.value as WalmartSearchResponse).items || []).map(
+          normalizeWalmartProduct
+        );
+        // Walmart's bestseller shelf is coarse: a "shoes" or "headphones"
+        // query comes back with the same general bestseller mix, so filing the
+        // response under the department that asked for it put headphones in
+        // the fashion row (observed 2026-12-03). These items therefore join
+        // the keyword-categorised base instead of a forced head.
+        allProducts.push(...items);
+        walmartTotal += items.length;
+      } catch (error) {
+        console.error(`✗ Error processing Walmart "${query}" response:`, error);
       }
     });
+    console.log(`✓ Walmart returned ${walmartTotal} bestsellers across ${WALMART_CATEGORY_QUERIES.length} queries`);
 
-    // Process Shopify Global Catalog results — dedupe by UPID across category searches
+    // ── Best Buy ────────────────────────────────────────────────────────
+    if (bestBuyFeeds) {
+      console.log(`✓ Best Buy recommendation feeds returned ${bestBuyFeeds.count} products`, {
+        electronics: bestBuyFeeds.byCategory.electronics.length,
+        home: bestBuyFeeds.byCategory.home.length,
+        sports: bestBuyFeeds.byCategory.sports.length,
+        toys: bestBuyFeeds.byCategory.toys.length,
+        feedsSkipped: bestBuyFeeds.statuses.filter((s) => s.skipped).length,
+        failedFeeds: bestBuyFeeds.statuses.filter((s) => s.error).length,
+      });
+    } else {
+      console.error('✗ Best Buy recommendation feeds unavailable');
+    }
+
+    // ── Shopify Global Catalog ──────────────────────────────────────────
+    // Dedupe by UPID across category searches; each search's items are filed
+    // under the department that asked for them.
     const shopifySeen = new Set<string>();
     let shopifyTotal = 0;
-    for (let i = 0; i < shopifyResultsArr.length; i++) {
-      const sr = shopifyResultsArr[i];
-      const expectedCategory = shopifyCategoryQueries[i].category;
-      if (sr.status === 'fulfilled' && sr.value) {
-        const resp = sr.value as ShopifySearchResponse | null;
-        const products = resp?.products || [];
-        const filtered = products.filter((p) => {
-          const upid = extractUPID(p.id);
+    shopifyResults.forEach((result, index) => {
+      const { category, query } = SHOPIFY_CATEGORY_QUERIES[index];
+      if (result.status === 'rejected') {
+        console.error(
+          `✗ Shopify (${query}) search failed:`,
+          result.reason instanceof Error ? result.reason.message : result.reason
+        );
+        return;
+      }
+
+      const pool = result.value as ShopifyProductPool;
+      // Keyword queries drift ("home decor" returns a t-shirt), and ranking by
+      // review count would put that drift at the front of the row, so keep only
+      // candidates the shared categoriser agrees belong to this department.
+      // Fewer than SHOPIFY_MIN_ON_CATEGORY survivors means the shelf is thin —
+      // fall back to the ungated pool rather than shipping an empty row.
+      const onCategory = pool.products.filter(
+        (product) =>
+          categorizeText(
+            product.title,
+            // Titles on Shopify are brand-heavy ("Crusher® Evo"), so the
+            // description is needed for the categoriser to see the product at
+            // all. A short snippet is enough and keeps the pass cheap.
+            product.description?.plain?.slice(0, 400)
+          ) === category
+      );
+      const gated = onCategory.length >= SHOPIFY_MIN_ON_CATEGORY;
+      const ranked = rankShopifyPoolByPopularity(
+        gated ? onCategory : pool.products,
+        SHOPIFY_HEAD_LIMIT
+      ).filter(
+        (product) => {
+          const upid = extractUPID(product.id);
           if (!upid || shopifySeen.has(upid)) return false;
           shopifySeen.add(upid);
           return true;
-        });
-        const unifiedShopify = convertShopifyToUnified(filtered);
-        allProducts.push(...unifiedShopify);
-        shopifyTotal += unifiedShopify.length;
-        console.log(`✓ Shopify (${expectedCategory}) returned ${unifiedShopify.length} highly-rated products`);
-      } else {
-        const reason = sr.status === 'rejected' ? sr.reason : 'No results';
-        console.error(`✗ Shopify (${expectedCategory}) search failed:`,
-          reason instanceof Error ? reason.message : reason);
-      }
-    }
-    console.log(`Shopify total: ${shopifyTotal} highly-rated products across ${shopifyCategoryQueries.length} categories`);
+        }
+      );
+      const unified = convertShopifyToUnified(ranked);
+      allProducts.push(...unified);
+      addHead(shopifyHeads, category, unified);
+      shopifyTotal += unified.length;
+      console.log(
+        `✓ Shopify (${category}) ranked ${unified.length} of ${pool.products.length} candidates ` +
+          `(${onCategory.length} on-category${gated ? '' : ', gate bypassed'} | ` +
+          `${pool.pages}p of ${pool.totalCount} matches, more=${pool.hasMore})`
+      );
+    });
+    console.log(`Shopify total: ${shopifyTotal} highly-rated products across ${SHOPIFY_CATEGORY_QUERIES.length} categories`);
 
     console.log(`Total items fetched: ${allProducts.length}`);
 
     // If no products were fetched, return empty categories to avoid frontend hanging
-    if (allProducts.length === 0) {
+    if (allProducts.length === 0 && !bestBuyFeeds?.count) {
       console.warn('No products fetched from any retailer');
       const emptyCategories: Record<ProductCategory, UnifiedProduct[]> = {
         electronics: [],
@@ -158,15 +262,15 @@ export async function GET() {
         toys: [],
         all: [],
       };
-      return NextResponse.json({ 
+      return NextResponse.json({
         categorizedProducts: emptyCategories,
       });
     }
 
-    // Group products by category using the categorize-product utility
+    // Keyword categorisation provides the long tail behind the retailer rows.
     const categorizedProducts = groupProductsByCategory(allProducts);
-    
-    console.log('Products grouped by category:', {
+
+    console.log('Products grouped by keyword:', {
       electronics: categorizedProducts.electronics.length,
       home: categorizedProducts.home.length,
       fashion: categorizedProducts.fashion.length,
@@ -175,56 +279,55 @@ export async function GET() {
       all: categorizedProducts.all.length,
     });
 
-    // Interleave products by source within each category.
-    // Shuffle within each source bucket for variety across reloads,
-    // then round-robin interleave WITHOUT a post-shuffle so the first
-    // N visible slots are guaranteed to contain one from each retailer
-    // that has items in that category.
-    Object.keys(categorizedProducts).forEach((category) => {
-      const items = categorizedProducts[category as ProductCategory];
+    // Each retailer's own popularity ranking is filed under the department it
+    // was requested for, then interleaved a rank at a time so the head of a
+    // row shows several retailers and product types instead of one block of
+    // Best Buy TVs (see mergeCategoryHeads).
+    const withHeads = mergeCategoryHeads(categorizedProducts, [
+      bestBuyFeeds?.byCategory ?? {},
+      shopifyHeads,
+    ]);
 
-      // Group by source
-      const sourceBuckets: Record<string, UnifiedProduct[]> = {};
-      for (const item of items) {
-        const src = item.source;
-        if (!sourceBuckets[src]) {
-          sourceBuckets[src] = [];
-        }
-        sourceBuckets[src].push(item);
-      }
-
-      // Shuffle within each source bucket so reloads show different items
-      for (const src of Object.keys(sourceBuckets)) {
-        const bucket = sourceBuckets[src];
-        for (let i = bucket.length - 1; i > 0; i--) {
-          const j = Math.floor(Math.random() * (i + 1));
-          const tmp = bucket[i];
-          bucket[i] = bucket[j];
-          bucket[j] = tmp;
-        }
-      }
-
-      // Round-robin interleave across sources — no post-shuffle
-      const sourceKeys = Object.keys(sourceBuckets);
-      const maxLen = Math.max(...sourceKeys.map((s) => sourceBuckets[s].length));
-      const interleaved: UnifiedProduct[] = [];
-      for (let i = 0; i < maxLen; i++) {
-        for (const src of sourceKeys) {
-          if (i < sourceBuckets[src].length) {
-            interleaved.push(sourceBuckets[src][i]);
-          }
-        }
-      }
-
-      categorizedProducts[category as ProductCategory] = interleaved;
+    console.log('Carousel rows after merging retailer heads:', {
+      electronics: withHeads.electronics.length,
+      home: withHeads.home.length,
+      fashion: withHeads.fashion.length,
+      sports: withHeads.sports.length,
+      toys: withHeads.toys.length,
+      all: withHeads.all.length,
+      limit: CATEGORY_ROW_LIMIT,
     });
 
-    return NextResponse.json({ 
-      categorizedProducts,
+    const headCounts = (heads: CategoryHeads) => ({
+      electronics: heads.electronics?.length ?? 0,
+      home: heads.home?.length ?? 0,
+      fashion: heads.fashion?.length ?? 0,
+      sports: heads.sports?.length ?? 0,
+      toys: heads.toys?.length ?? 0,
+    });
+
+    return NextResponse.json({
+      categorizedProducts: withHeads,
+      // Observability: which retailer supplied how many ranked items per row.
+      heads: {
+        shopify: headCounts(shopifyHeads),
+      },
+      bestBuy: bestBuyFeeds
+        ? {
+            count: bestBuyFeeds.count,
+            byCategory: {
+              electronics: bestBuyFeeds.byCategory.electronics.length,
+              home: bestBuyFeeds.byCategory.home.length,
+              sports: bestBuyFeeds.byCategory.sports.length,
+              toys: bestBuyFeeds.byCategory.toys.length,
+            },
+            statuses: bestBuyFeeds.statuses,
+          }
+        : { count: 0, statuses: [] },
     });
   } catch (error) {
     console.error('Trending items error:', error);
-    
+
     // Return empty categories instead of error to prevent frontend from hanging
     const emptyCategories: Record<ProductCategory, UnifiedProduct[]> = {
       electronics: [],
@@ -234,11 +337,11 @@ export async function GET() {
       toys: [],
       all: [],
     };
-    
+
     return NextResponse.json(
-      { 
+      {
         categorizedProducts: emptyCategories,
-        error: 'Failed to fetch trending items' 
+        error: 'Failed to fetch trending items'
       },
       { status: 200 } // Return 200 to allow frontend to handle gracefully
     );

@@ -20,8 +20,14 @@ export function getRetailerInfo(source: RetailerSource): RetailerInfo {
       return { label: 'Costco', favicon: '/costco-favicon.png' };
     case 'shopify':
       return { label: 'Shopify', favicon: '/shopify-logo.svg' };
+    case 'etsy':
+      return { label: 'Etsy', favicon: '/etsy-favicon.png' };
+    case 'amazon':
+      return { label: 'Amazon', favicon: '/amazon-favicon.png' };
     case 'backmarket':
       return { label: 'Back Market', favicon: '/backmarket-favicon.svg' };
+    case 'slickdeals':
+      return { label: 'Slickdeals', favicon: '/slickdeals-favicon.svg' };
     default:
       return { label: source, favicon: '' };
   }

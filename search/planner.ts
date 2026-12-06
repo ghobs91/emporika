@@ -48,7 +48,7 @@ const EXTENDED_FEATURE_HINTS = [
 ];
 
 /** Well-known brands detected for brand-scoped variants + preferences. */
-const KNOWN_BRANDS = [
+export const KNOWN_BRANDS = [
   'apple', 'samsung', 'sony', 'lg', 'dell', 'hp', 'lenovo', 'asus', 'acer',
   'microsoft', 'google', 'pixel', 'nike', 'adidas', 'puma', 'reebok',
   'new balance', 'skechers', 'vans', 'converse', 'under armour', 'levis',

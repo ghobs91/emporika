@@ -24,10 +24,19 @@ export const RETAILER_SOURCES = [
   'ebay',
   'costco',
   'shopify',
+  'etsy',
+  'amazon',
   'backmarket',
 ] as const satisfies readonly RetailerSource[];
 
+/**
+ * Result orderings. `relevance` is the default and the label shoppers expect
+ * from a shopping search ("Best Match" at Best Buy/Walmart): it is the
+ * server's own ranking, which includes query-relevance tiers, and re-sorts
+ * nothing on the client.
+ */
 export const SORT_OPTIONS = [
+  'relevance',
   'most-popular',
   'price-asc',
   'price-desc',
@@ -35,6 +44,13 @@ export const SORT_OPTIONS = [
 ] as const;
 
 export type SearchSortOption = (typeof SORT_OPTIONS)[number];
+
+/**
+ * Default ordering. `relevance` (shown as "Best Match") is the server's
+ * deterministic ranking, so the first page shows the products the query
+ * actually names rather than the most-reviewed relative.
+ */
+export const DEFAULT_SORT: SearchSortOption = 'relevance';
 
 const sourceSchema = z.enum(RETAILER_SOURCES);
 const sortSchema = z.enum(SORT_OPTIONS);
@@ -173,7 +189,7 @@ export function parseSearchParams(params: URLSearchParams): SearchUrlState {
     query: (get('query') ?? '').trim(),
     filters,
     sources: parseSources(get('sources')),
-    sort: parseEnum(get('sort'), sortSchema) ?? 'most-popular',
+    sort: parseEnum(get('sort'), sortSchema) ?? DEFAULT_SORT,
   };
 }
 
@@ -217,7 +233,7 @@ export function buildSearchParams(state: SearchUrlState): URLSearchParams {
 
   // Retailers are written in canonical order, and only when narrowed.
   const sources = withoutDisabledProviders(state.sources)
-    .filter((source): source is RetailerSource =>
+    .filter((source): source is (typeof RETAILER_SOURCES)[number] =>
       (RETAILER_SOURCES as readonly RetailerSource[]).includes(source)
     )
     .sort(
@@ -230,7 +246,7 @@ export function buildSearchParams(state: SearchUrlState): URLSearchParams {
     params.set(SEARCH_URL_KEYS.sources, sources.join(','));
   }
 
-  if (state.sort !== 'most-popular') {
+  if (state.sort !== DEFAULT_SORT) {
     params.set(SEARCH_URL_KEYS.sort, state.sort);
   }
 

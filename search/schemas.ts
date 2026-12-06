@@ -8,7 +8,7 @@ import { browserResultsSchema } from './browser-providers';
 
 const PROVIDER_IDS = [
   'walmart', 'bestbuy', 'target', 'ebay', 'costco', 'shopify',
-  'backmarket',
+  'etsy', 'amazon', 'backmarket',
 ] as const;
 
 const providerIdSchema = z.enum(PROVIDER_IDS);
@@ -113,6 +113,7 @@ export const shopperPreferencesSchema = z.object({
   allowedConditions: z.array(conditionSchema).optional(),
   maxResults: z.number().int().min(1).max(120).optional(),
   strictness: z.enum(['strict', 'balanced']).optional(),
+  providerCoverage: z.number().int().min(0).max(10).optional(),
 });
 
 // ── Search API request schema ──────────────────────────────────────────

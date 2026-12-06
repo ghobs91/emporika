@@ -102,28 +102,33 @@ function bestCategory(scores: Record<ProductCategory, number>): {
  * to room" and "64 GB of storage" would otherwise outscore its own "tablet"
  * signal and land in Home & Kitchen.
  */
-export function categorizeProduct(product: UnifiedProduct): ProductCategory {
-  const fromName = bestCategory(scoreCategories(product.name));
+export function categorizeText(name: string, shortDescription?: string): ProductCategory {
+  const fromName = bestCategory(scoreCategories(name));
   const resolved =
     fromName.score > 0
       ? fromName
       : bestCategory(
-          scoreCategories(
-            [product.name, product.shortDescription].filter(Boolean).join(' ')
-          )
+          scoreCategories([name, shortDescription].filter(Boolean).join(' '))
         );
+  return resolved.score > 0 ? resolved.category : 'all';
+}
+
+export function categorizeProduct(product: UnifiedProduct): ProductCategory {
+  // Kept separate from `categorizeText` only for the development log below.
+  const category = categorizeText(product.name, product.shortDescription);
 
   // Log categorization for debugging (only in development)
   if (process.env.NODE_ENV === 'development') {
+    const fromName = bestCategory(scoreCategories(product.name));
+    const score = Math.max(fromName.score, 0);
     console.log(
-      `Categorized "${product.name}" as ${resolved.category} (score: ${resolved.score}${
-        resolved.score > 0 && fromName.score === 0 ? ', from description' : ''
+      `Categorized "${product.name}" as ${category} (score: ${score}${
+        score > 0 && fromName.score === 0 ? ', from description' : ''
       })`
     );
   }
 
-  // If no clear category match, return 'all'
-  return resolved.score > 0 ? resolved.category : 'all';
+  return category;
 }
 
 /**

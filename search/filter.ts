@@ -4,6 +4,12 @@
 // products. Returns filtered results along with explanations of what was
 // filtered and why.
 
+import {
+  bestTitleRelevance,
+  extractQueryRelevance,
+  relevanceVerdict,
+  type QueryRelevance,
+} from './relevance';
 import type {
   CanonicalProduct,
   NormalizedOffer,
@@ -23,14 +29,32 @@ export interface FilterResult {
  * Apply hard filters to a canonical product, checking its best offers.
  * In balanced mode, uncertain evidence is kept but flagged.
  * In strict mode, any unverifiable required attribute causes exclusion.
+ *
+ * Query relevance is the first gate, not a soft preference: a listing for a
+ * different model (or for that model's ink) is not a worse answer to "HP
+ * Smart Tank 5001" — it is not an answer. See `search/relevance.ts` for why
+ * the gate only fires on queries that name a specific model.
  */
 export function applyHardFilters(
   product: CanonicalProduct,
   plan: SearchPlan,
-  preferences?: ShopperPreferences
+  preferences?: ShopperPreferences,
+  relevance: QueryRelevance = extractQueryRelevance(plan.canonicalIntent)
 ): FilterResult {
   const strictness: FilterStrictness = preferences?.strictness || 'balanced';
   const filters = plan.hardFilters;
+
+  // ── Query relevance ─────────────────────────────────────────────────
+
+  if (relevance.contentTokens.length > 0) {
+    const verdict = relevanceVerdict(
+      relevance,
+      bestTitleRelevance(product.offers, relevance)
+    );
+    if (verdict.drop) {
+      return { passed: false, reason: verdict.reason };
+    }
+  }
 
   // ── Price filters ───────────────────────────────────────────────────
 
