@@ -66,15 +66,17 @@ const LOOKUP_CONCURRENCY = 8;
 /**
  * Wall-clock budget for the whole source, below the feed-wide source timeout.
  *
- * Measured 2026-12-02: a normal run is ~13s, but one run of the same code took
- * over 30s and lost Walmart entirely to the source timeout. A slow Walmart API
- * should cost us the slow tail, not the whole retailer, so every phase checks
- * this deadline and returns what it has.
+ * Measured 2026-12-06 on a cold build: 8 searches at concurrency 3 take ~7s and
+ * 24 item lookups add ~9s, so the source alone ran ~16s locally — the dominant
+ * tail of the deals feed and the reason `/api/deals` hit Netlify's 30s function
+ * gateway and returned 502. The search phase is the source; detail lookups are
+ * only confirmations and may be cut short, so this deadline lands after search
+ * and inside the lookups.
  */
-const BUDGET_MS = 22_000;
+const BUDGET_MS = 10_000;
 /** A single search or lookup that hangs must not eat the budget. */
-const SEARCH_TIMEOUT_MS = 12_000;
-const LOOKUP_TIMEOUT_MS = 6_000;
+const SEARCH_TIMEOUT_MS = 8_000;
+const LOOKUP_TIMEOUT_MS = 4_000;
 
 /** Reject after `ms` so one hung request cannot hold a concurrency slot. */
 function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
@@ -182,7 +184,7 @@ export async function fetchWalmartDealCandidates(now = new Date()): Promise<Deal
     .slice(0, MAX_ITEM_LOOKUPS);
 
   const detailed = new Map<number, WalmartProduct>();
-  await mapWithConcurrency(needsDetail, LOOKUP_CONCURRENCY, async (item) => {
+  const lookups = mapWithConcurrency(needsDetail, LOOKUP_CONCURRENCY, async (item) => {
     // Lookups are confirmations, not the source: when the budget is spent we
     // fall back to the search row, whose own flags may already prove the deal.
     if (outOfTime()) return;
@@ -197,6 +199,18 @@ export async function fetchWalmartDealCandidates(now = new Date()): Promise<Deal
       // Keep the search row: its own flags may still prove the markdown.
     }
   });
+
+  // `outOfTime()` only gates *starting* work, so a lookup that began at the
+  // deadline could still hold the source for its full timeout — which is how a
+  // 10s budget produced a 13s source and, on the deployed function, a 502.
+  // Racing the lookup phase against the remaining budget makes the deadline
+  // binding: unanswered lookups keep running but their results are ignored.
+  await Promise.race([
+    lookups,
+    new Promise<void>((resolve) =>
+      setTimeout(resolve, Math.max(remaining(), 0))
+    ),
+  ]);
 
   const candidates = [];
   for (const item of pool) {

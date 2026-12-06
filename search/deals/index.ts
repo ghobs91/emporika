@@ -29,8 +29,18 @@ export interface DealFeedResult {
   sources: DealSourceResult[];
 }
 
-/** Per-merchant deadline. Keeps one slow retailer from holding the page. */
-export const DEAL_SOURCE_TIMEOUT_MS = 30_000;
+/**
+ * Per-merchant deadline. Keeps one slow retailer from holding the page.
+ *
+ * This is a *platform* budget, not a comfort setting: Netlify kills a
+ * synchronous function with a 502 at 30s, and that kill happens before any
+ * timeout inside this module can fire — so a slow source previously took the
+ * whole route down instead of degrading. Local cold builds measure ~10s
+ * (Walmart dominates at ~7s of search plus detail lookups, eBay ~7s), and the
+ * deployed function adds cold start and slower egress, so the source cap stays
+ * far below the gateway limit.
+ */
+export const DEAL_SOURCE_TIMEOUT_MS = 15_000;
 
 const SOURCES: Array<{
   source: RetailerSource;
@@ -53,8 +63,16 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
 }
 
 export async function fetchDealFeed(): Promise<DealFeedResult> {
+  const startedAt = Date.now();
   const settled = await Promise.allSettled(
-    SOURCES.map(({ load }) => withTimeout(load(), DEAL_SOURCE_TIMEOUT_MS))
+    SOURCES.map(async ({ source, load }) => {
+      const t0 = Date.now();
+      try {
+        return await withTimeout(load(), DEAL_SOURCE_TIMEOUT_MS);
+      } finally {
+        console.info('[deals] source %s took %dms', source, Date.now() - t0);
+      }
+    })
   );
 
   const sources: DealSourceResult[] = settled.map((result, index) => {
@@ -68,6 +86,7 @@ export async function fetchDealFeed(): Promise<DealFeedResult> {
     };
   });
 
+  console.info('[deals] feed fetched in %dms', Date.now() - startedAt);
   return {
     candidates: sources.flatMap((result) => result.candidates),
     sources,
