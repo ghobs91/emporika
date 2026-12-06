@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { fetchDealFeed } from '@/search/deals';
+import { fetchDealFeed, type DealFeedResult } from '@/search/deals';
 import { selectDeals } from '@/search/deals/select';
 import { buildLanes, toLaneInput, type DealLanes } from '@/search/deals/lanes';
 import { buildFacets, EMPTY_FACETS, type DealFacets } from '@/search/deals/facets';
@@ -43,6 +43,30 @@ export const dynamic = 'force-dynamic';
 
 const CACHE_TTL_MS = 5 * 60 * 1000;
 
+/**
+ * Wall-clock budgets for this route.
+ *
+ * Netlify terminates a synchronous function at the gateway (observed: 502 after
+ * 30.1s) and that kill lands *outside* every timeout in this codebase, so a slow
+ * build was reported to the shopper as a transport error instead of a degraded
+ * feed. These deadlines make the route finish on its own terms: the feed is
+ * bounded first, then history — which is a nice-to-have — is bounded separately
+ * so a slow snapshot store can never hold the response.
+ */
+const FEED_BUDGET_MS = 13_000;
+const HISTORY_BUDGET_MS = 2_500;
+
+/** Resolve with `fallback()` after `ms`, so a stalled await cannot own the request. */
+function withDeadline<T>(promise: Promise<T>, ms: number, fallback: () => T): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return Promise.race([
+    promise,
+    new Promise<T>((resolve) => {
+      timer = setTimeout(() => resolve(fallback()), ms);
+    }),
+  ]).finally(() => clearTimeout(timer));
+}
+
 /** One deal as served to clients: the product plus why it qualified. */
 export interface DealItem {
   product: UnifiedProduct;
@@ -78,14 +102,38 @@ let cache: { at: number; payload: DealsPayload } | null = null;
 
 export async function GET() {
   if (cache && Date.now() - cache.at < CACHE_TTL_MS) {
-    return NextResponse.json({ ...cache.payload, cached: true });
+    return NextResponse.json(
+      { ...cache.payload, cached: true },
+      { headers: { 'Server-Timing': 'cache;desc="hit"' } }
+    );
   }
 
+  const timings: string[] = [];
+
   try {
-    const feed = await fetchDealFeed();
+    let feedExceededBudget = false;
+    const feedStartedAt = Date.now();
+    const feed = await withDeadline<DealFeedResult>(fetchDealFeed(), FEED_BUDGET_MS, () => {
+      feedExceededBudget = true;
+      return { candidates: [], sources: [] };
+    });
+    timings.push(`feed;dur=${Date.now() - feedStartedAt}`);
+
+    const selectStartedAt = Date.now();
     const selected = selectDeals(feed.candidates);
+    timings.push(`select;dur=${Date.now() - selectStartedAt}`);
+
     const now = new Date();
-    const { history, warning: historyWarning } = await recordDealObservations(selected, now);
+    const historyStartedAt = Date.now();
+    const { history, warning: historyWarning } = await withDeadline(
+      recordDealObservations(selected, now),
+      HISTORY_BUDGET_MS,
+      () => ({
+        history: new Map<string, DealHistory>(),
+        warning: 'Deal history unavailable: the snapshot store exceeded its budget',
+      })
+    );
+    timings.push(`history;dur=${Date.now() - historyStartedAt}`);
 
     const payload: DealsPayload = {
       deals: selected.map((candidate) => ({
@@ -116,11 +164,26 @@ export async function GET() {
           .map((result) => result.warning)
           .filter((warning): warning is string => Boolean(warning)),
         ...(historyWarning ? [historyWarning] : []),
+        ...(feedExceededBudget
+          ? ['The deals feed exceeded its build budget, so this response is partial']
+          : []),
       ],
     };
 
+    // A partial feed is cached only for as long as it takes the next request to
+    // try again: caching an empty shelf for five minutes would outlive the fault.
+    if (feedExceededBudget) {
+      return NextResponse.json(
+        { ...payload, cached: false },
+        { headers: { 'Server-Timing': timings.join(', ') } }
+      );
+    }
+
     cache = { at: Date.now(), payload };
-    return NextResponse.json({ ...payload, cached: false });
+    return NextResponse.json(
+      { ...payload, cached: false },
+      { headers: { 'Server-Timing': timings.join(', ') } }
+    );
   } catch (error) {
     console.error('Deals API error:', error);
     return NextResponse.json(

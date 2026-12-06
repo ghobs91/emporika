@@ -57,7 +57,7 @@ export const WALMART_DEAL_QUERIES = [
   'the pioneer woman',
 ] as const;
 
-const QUERIES_PER_RUN = 8;
+const QUERIES_PER_RUN = 6;
 const SEARCH_CONCURRENCY = 3;
 const ITEMS_PER_QUERY = 25;
 /** Item-detail requests per refresh; each one is a signed API call. */
@@ -73,7 +73,7 @@ const LOOKUP_CONCURRENCY = 8;
  * only confirmations and may be cut short, so this deadline lands after search
  * and inside the lookups.
  */
-const BUDGET_MS = 10_000;
+const BUDGET_MS = 9_000;
 /** A single search or lookup that hangs must not eat the budget. */
 const SEARCH_TIMEOUT_MS = 8_000;
 const LOOKUP_TIMEOUT_MS = 4_000;
