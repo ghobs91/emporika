@@ -7,6 +7,8 @@ import { ArrowLeft, BadgePercent, ShoppingBag } from 'lucide-react';
 import DealCard from '@/components/DealCard';
 import { UnifiedProduct } from '@/types/unified';
 import { PRODUCT_CATEGORIES, ProductCategory } from '@/types/categories';
+import type { DealHistory } from '@/lib/deal-snapshots';
+import { PRICE_BUCKETS, type DealFacets } from '@/search/deals/facets';
 
 /** One deal as served by /api/deals (see `DealItem` in the route). */
 interface DealItem {
@@ -14,6 +16,47 @@ interface DealItem {
   category: ProductCategory;
   savings: number;
   discountPct: number;
+  /** Our own observation history; absent when the snapshot store is unavailable. */
+  history?: DealHistory;
+}
+
+/** Time-shaped view of the same deals: product ids into `deals`, set by the API. */
+interface DealLanes {
+  newToday: string[];
+  endingSoon: string[];
+  popular: string[];
+}
+
+/** Per-merchant outcome reported by /api/deals (degraded sources stay visible). */
+interface DealSourceReport {
+  source: string;
+  count: number;
+  warning?: string;
+  error?: string;
+}
+
+/** One selectable filter; facets come from the API, never computed here. */
+type DealFacetId = 'under25' | 'under50' | 'under100' | 'clearance' | 'coupons' | 'freebies';
+
+const EMPTY_FACETS: DealFacets = {
+  price: { under25: [], under50: [], under100: [] },
+  clearance: [],
+  coupons: [],
+  freebies: [],
+};
+
+/** Filter chips in display order, cheapest ceiling first. */
+const FACET_CHIPS: ReadonlyArray<{ id: DealFacetId; label: string }> = [
+  ...PRICE_BUCKETS.map((bucket) => ({ id: bucket.id as DealFacetId, label: bucket.label })),
+  { id: 'clearance', label: 'Clearance' },
+  { id: 'coupons', label: 'Coupon codes' },
+  { id: 'freebies', label: 'Freebies' },
+];
+
+function facetIds(facets: DealFacets, id: DealFacetId): string[] {
+  return id === 'under25' || id === 'under50' || id === 'under100'
+    ? facets.price[id]
+    : facets[id];
 }
 
 /** Categories that get their own section, in display order. */
@@ -53,6 +96,11 @@ export default function DealsClient() {
   const [deals, setDeals] = useState<DealItem[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [warnings, setWarnings] = useState<string[]>([]);
+  const [sources, setSources] = useState<DealSourceReport[]>([]);
+  const [lanes, setLanes] = useState<DealLanes>({ newToday: [], endingSoon: [], popular: [] });
+  const [facets, setFacets] = useState<DealFacets>(EMPTY_FACETS);
+  const [facet, setFacet] = useState<DealFacetId | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -63,6 +111,12 @@ export default function DealsClient() {
         const data = await response.json();
         if (cancelled) return;
         setDeals((data.deals ?? []) as DealItem[]);
+        setWarnings((data.warnings ?? []) as string[]);
+        setSources((data.sources ?? []) as DealSourceReport[]);
+        setLanes(
+          (data.lanes ?? { newToday: [], endingSoon: [], popular: [] }) as DealLanes
+        );
+        setFacets((data.facets ?? EMPTY_FACETS) as DealFacets);
         setError(data.error ?? null);
       } catch (err) {
         console.error('Failed to load deals:', err);
@@ -80,6 +134,14 @@ export default function DealsClient() {
     };
   }, []);
 
+  // A facet narrows the feed; it never fetches more. The API decides membership
+  // so the page cannot disagree with itself about what "under $25" means.
+  const filteredDeals = useMemo(() => {
+    if (!facet) return deals;
+    const ids = new Set(facetIds(facets, facet));
+    return deals.filter((deal) => ids.has(deal.product.id));
+  }, [deals, facets, facet]);
+
   // Group into sections. Uncategorized deals (categorizeProduct → 'all') land in
   // a trailing "More deals" section instead of being dropped.
   const sections = useMemo(() => {
@@ -87,10 +149,39 @@ export default function DealsClient() {
     return wanted
       .map((cat) => ({
         category: cat,
-        deals: deals.filter((deal) => deal.category === cat),
+        deals: filteredDeals.filter((deal) => deal.category === cat),
       }))
       .filter((section) => section.deals.length > 0);
-  }, [deals, category]);
+  }, [filteredDeals, category]);
+
+  // Rails resolve lane ids back into the deals already on the page, so a rail
+  // can never introduce a card the feed did not select.
+  const rails = useMemo(() => {
+    const byId = new Map(deals.map((deal) => [deal.product.id, deal]));
+    const resolve = (ids: string[]) =>
+      ids.map((id) => byId.get(id)).filter((deal): deal is DealItem => Boolean(deal));
+
+    return [
+      {
+        key: 'popular',
+        title: 'Most popular',
+        blurb: 'Voted up by the community that found them',
+        deals: resolve(lanes.popular),
+      },
+      {
+        key: 'endingSoon',
+        title: 'Ending soon',
+        blurb: 'Merchant-published end times in the next 48 hours',
+        deals: resolve(lanes.endingSoon),
+      },
+      {
+        key: 'newToday',
+        title: 'New today',
+        blurb: 'Posted by the source, or first spotted by us, in the last 24 hours',
+        deals: resolve(lanes.newToday),
+      },
+    ].filter((rail) => rail.deals.length > 0);
+  }, [deals, lanes]);
 
   const visibleCount = sections.reduce((total, section) => total + section.deals.length, 0);
   const totalSavings = sections.reduce(
@@ -123,11 +214,35 @@ export default function DealsClient() {
             <BadgePercent size={24} className="text-red-500" />
           </h1>
           <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">
-            Genuine markdowns across every retailer we search
+            Markdowns the retailers declare — clearance, flash deals, and
+            published “was” prices
             {!isLoading && !error && visibleCount > 0
-              ? ` · ${visibleCount} deals · $${totalSavings.toFixed(0)} off in total`
+              ? ` · ${visibleCount} ${visibleCount === 1 ? 'deal' : 'deals'}${
+                  // Syndicated posts publish no "was" price, so a $0 total is
+                  // the norm for some filters — say nothing rather than "$0 off".
+                  totalSavings > 0 ? ` · $${totalSavings.toFixed(0)} off in total` : ''
+                }`
               : ''}
           </p>
+          {!isLoading && warnings.length > 0 && (
+            <ul className="mt-2 space-y-1">
+              {warnings.map((warning) => (
+                <li key={warning} className="text-xs text-amber-600 dark:text-amber-400">
+                  {warning}
+                </li>
+              ))}
+            </ul>
+          )}
+          {!isLoading &&
+            sources.some((source) => source.error) && (
+              <p className="mt-2 text-xs text-gray-400 dark:text-gray-500">
+                Missing from this page:{' '}
+                {sources
+                  .filter((source) => source.error)
+                  .map((source) => source.source)
+                  .join(', ')}
+              </p>
+            )}
         </div>
 
         <div className="flex gap-2 overflow-x-auto scrollbar-hide pb-2 mb-8">
@@ -155,6 +270,67 @@ export default function DealsClient() {
             </Link>
           ))}
         </div>
+
+        {(() => {
+          const available = FACET_CHIPS.filter((chip) => facetIds(facets, chip.id).length > 0);
+          if (available.length === 0) return null;
+          return (
+            <div className="flex items-center gap-2 overflow-x-auto scrollbar-hide pb-2 -mt-4 mb-8">
+              <span className="shrink-0 text-xs text-gray-400 dark:text-gray-500">Filter</span>
+              {available.map((chip) => {
+                const count = facetIds(facets, chip.id).length;
+                const active = facet === chip.id;
+                return (
+                  <button
+                    key={chip.id}
+                    type="button"
+                    onClick={() => setFacet(active ? null : chip.id)}
+                    aria-pressed={active}
+                    className={`shrink-0 px-3 py-1 rounded-full text-xs font-medium border transition-colors ${
+                      active
+                        ? 'bg-blue-500 border-blue-500 text-white'
+                        : 'bg-white dark:bg-[#242424] text-gray-600 dark:text-gray-300 border-gray-200 dark:border-gray-700 hover:border-gray-400 dark:hover:border-gray-500'
+                    }`}
+                  >
+                    {chip.label}
+                    <span className={active ? 'text-blue-100' : 'text-gray-400 dark:text-gray-500'}>
+                      {' '}
+                      {count}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          );
+        })()}
+
+        {!isLoading && !category && !facet && rails.length > 0 && (
+          <div className="mb-10 space-y-8">
+            {rails.map((rail) => (
+              <section key={rail.key} aria-labelledby={`rail-${rail.key}`}>
+                <div className="flex items-baseline justify-between mb-3">
+                  <h2
+                    id={`rail-${rail.key}`}
+                    className="text-lg md:text-xl font-semibold text-gray-900 dark:text-white"
+                  >
+                    {rail.title}
+                  </h2>
+                  <span className="text-xs text-gray-500 dark:text-gray-400">{rail.blurb}</span>
+                </div>
+                <div className="flex gap-4 overflow-x-auto scrollbar-hide pb-2">
+                  {rail.deals.map((deal) => (
+                    <DealCard
+                      key={deal.product.id}
+                      product={deal.product}
+                      history={deal.history}
+                      className="w-60 shrink-0"
+                    />
+                  ))}
+                </div>
+              </section>
+            ))}
+          </div>
+        )}
 
         {isLoading ? (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
@@ -187,7 +363,12 @@ export default function DealsClient() {
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
                 {section.deals.map((deal) => (
-                  <DealCard key={deal.product.id} product={deal.product} className="w-full" />
+                  <DealCard
+                    key={deal.product.id}
+                    product={deal.product}
+                    history={deal.history}
+                    className="w-full"
+                  />
                 ))}
               </div>
             </section>

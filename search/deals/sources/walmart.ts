@@ -1,0 +1,209 @@
+import { mapWithConcurrency } from '@/search/concurrency';
+import { walmartAPI } from '@/lib/walmart';
+import { normalizeWalmartProduct } from '@/types/unified';
+import type { WalmartProduct } from '@/types/walmart';
+import { rotate } from '../rotate';
+import { toDealCandidate } from '../select';
+import type { DealSourceResult } from '../types';
+
+/**
+ * Walmart deals — merchant-declared markdowns only.
+ *
+ * Walmart publishes its own promotional vocabulary per item: `clearance`,
+ * `flashDeal`, `limitedTimeDeal`, `isDailyDeal`, plus `strikeThroughPrice` and
+ * `msrp` on item detail. Those are the signals used here; nothing is inferred
+ * from our own price history.
+ *
+ * Two measurements from 2026-11-28 shaped the query list:
+ *
+ *   - Keyword queries ("clearance", "rollback") return the *tail* of Walmart's
+ *     marketplace: no-name sellers (PrettyCare, INSE, KANFUAQ) whose MSRP is
+ *     invented, priced 62–88% off. Recognisable products almost never appear.
+ *   - Brand and category queries ("sony", "kitchen", "instant pot") return
+ *     real merchandise with real rollbacks — Sony ULT WEAR $242→$150, Gourmia
+ *     slow cooker $50→$18, Farberware 12-piece $99→$29, Galaxy S25+ $1000→$624.
+ *     Walmart's affiliate API has no "on sale" filter (`specialOffer` is
+ *     accepted and silently ignored — verified across rollback, clearance and
+ *     rollback_and_clearance), so brand-targeted search is the way in.
+ *
+ * `extraSavings` / `annualEvent` are deliberately ignored: they are set on 93%
+ * and 78% of live results and mark a seasonal pricing program, not a deal.
+ */
+
+/**
+ * Aisle-phrased brand queries. Rotated by hour so the feed changes through the
+ * day without ever falling back to unbranded marketplace stock.
+ */
+export const WALMART_DEAL_QUERIES = [
+  'sony',
+  'samsung',
+  'ninja',
+  'dyson',
+  'instant pot',
+  'kitchen cookware',
+  'dewalt',
+  'apple airpods',
+  'jbl',
+  'bose',
+  'shark vacuum',
+  'lego',
+  'nintendo switch',
+  'xbox',
+  'keurig',
+  'cuisinart',
+  'roborock',
+  'onn electronics',
+  'ozark trail',
+  'the pioneer woman',
+] as const;
+
+const QUERIES_PER_RUN = 8;
+const SEARCH_CONCURRENCY = 3;
+const ITEMS_PER_QUERY = 25;
+/** Item-detail requests per refresh; each one is a signed API call. */
+const MAX_ITEM_LOOKUPS = 24;
+const LOOKUP_CONCURRENCY = 8;
+/**
+ * Wall-clock budget for the whole source, below the feed-wide source timeout.
+ *
+ * Measured 2026-12-02: a normal run is ~13s, but one run of the same code took
+ * over 30s and lost Walmart entirely to the source timeout. A slow Walmart API
+ * should cost us the slow tail, not the whole retailer, so every phase checks
+ * this deadline and returns what it has.
+ */
+const BUDGET_MS = 22_000;
+/** A single search or lookup that hangs must not eat the budget. */
+const SEARCH_TIMEOUT_MS = 12_000;
+const LOOKUP_TIMEOUT_MS = 6_000;
+
+/** Reject after `ms` so one hung request cannot hold a concurrency slot. */
+function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms);
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (error) => {
+        clearTimeout(timer);
+        reject(error);
+      }
+    );
+  });
+}
+
+/** Walmart's per-item promotion flags that stand on their own. */
+function hasPromotionFlag(item: WalmartProduct): boolean {
+  return (
+    item.clearance === true ||
+    item.flashDeal === true ||
+    item.limitedTimeDeal === true ||
+    item.isDailyDeal === true
+  );
+}
+
+/** The comparison price Walmart publishes for this row, if any. */
+function comparisonPrice(item: WalmartProduct): number | undefined {
+  if (typeof item.strikeThroughPrice === 'number' && item.strikeThroughPrice > item.salePrice) {
+    return item.strikeThroughPrice;
+  }
+  if (typeof item.msrp === 'number' && item.msrp > item.salePrice) {
+    return item.msrp;
+  }
+  return undefined;
+}
+
+/** Could this row be a declared markdown, pending detail confirmation? */
+function isPossibleMarkdown(item: WalmartProduct): boolean {
+  return hasPromotionFlag(item) || comparisonPrice(item) !== undefined;
+}
+
+/** Strongest-first, then deepest markdown, so lookups land on real deals. */
+function priority(a: WalmartProduct, b: WalmartProduct): number {
+  const flagDelta = Number(hasPromotionFlag(b)) - Number(hasPromotionFlag(a));
+  if (flagDelta !== 0) return flagDelta;
+  const savingsOf = (item: WalmartProduct) =>
+    (comparisonPrice(item) ?? item.salePrice) - item.salePrice;
+  return savingsOf(b) - savingsOf(a);
+}
+
+export async function fetchWalmartDealCandidates(now = new Date()): Promise<DealSourceResult> {
+  if (!process.env.WALMART_CONSUMER_ID) {
+    return {
+      source: 'walmart',
+      candidates: [],
+      error: 'Walmart API credentials are not configured',
+    };
+  }
+
+  const startedAt = Date.now();
+  const remaining = () => BUDGET_MS - (Date.now() - startedAt);
+  const outOfTime = () => remaining() <= 0;
+
+  const hour = Math.floor(now.getTime() / 3_600_000);
+  const queries = rotate(WALMART_DEAL_QUERIES, hour).slice(0, QUERIES_PER_RUN);
+
+  // Search first: collect the promoted-looking rows across queries.
+  const byItemId = new Map<number, WalmartProduct>();
+  let succeeded = 0;
+  const failures: unknown[] = [];
+  await mapWithConcurrency(queries, SEARCH_CONCURRENCY, async (query) => {
+    // Past the deadline we stop starting new searches and keep what we have.
+    if (outOfTime()) return;
+    try {
+      const response = await withTimeout(
+        walmartAPI.searchProducts({
+          query,
+          numItems: ITEMS_PER_QUERY,
+          sort: 'bestseller',
+        }),
+        SEARCH_TIMEOUT_MS,
+        `Walmart search "${query}"`
+      );
+      succeeded++;
+      for (const item of response.items ?? []) {
+        if (!byItemId.has(item.itemId)) byItemId.set(item.itemId, item);
+      }
+    } catch (error) {
+      failures.push(error);
+    }
+  });
+
+  // Every query failed — this is a real source failure, not an empty catalog.
+  if (succeeded === 0) {
+    const lastError = failures.at(-1);
+    throw lastError instanceof Error ? lastError : new Error('Walmart search failed');
+  }
+
+  const pool = [...byItemId.values()].filter(isPossibleMarkdown).sort(priority);
+  const needsDetail = pool
+    .filter((item) => item.strikeThroughPrice === undefined)
+    .slice(0, MAX_ITEM_LOOKUPS);
+
+  const detailed = new Map<number, WalmartProduct>();
+  await mapWithConcurrency(needsDetail, LOOKUP_CONCURRENCY, async (item) => {
+    // Lookups are confirmations, not the source: when the budget is spent we
+    // fall back to the search row, whose own flags may already prove the deal.
+    if (outOfTime()) return;
+    try {
+      const detail = await withTimeout(
+        walmartAPI.getItem(item.itemId),
+        Math.min(LOOKUP_TIMEOUT_MS, Math.max(remaining(), 1_000)),
+        `Walmart item ${item.itemId}`
+      );
+      detailed.set(item.itemId, { ...item, ...detail });
+    } catch {
+      // Keep the search row: its own flags may still prove the markdown.
+    }
+  });
+
+  const candidates = [];
+  for (const item of pool) {
+    const merged = detailed.get(item.itemId) ?? item;
+    const candidate = toDealCandidate(normalizeWalmartProduct(merged));
+    if (candidate) candidates.push(candidate);
+  }
+
+  return { source: 'walmart', candidates };
+}

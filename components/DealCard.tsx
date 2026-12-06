@@ -2,9 +2,11 @@
 
 import Image from 'next/image';
 import Link from 'next/link';
-import { Star } from 'lucide-react';
+import { ArrowDown, Clock, Star, ThumbsUp, Ticket, Timer } from 'lucide-react';
 import { UnifiedProduct } from '@/types/unified';
 import MerchantLogo from '@/components/MerchantLogo';
+import { relativeTime, saleComparisonPrice, saleLabel, timeLeft } from '@/lib/sale-label';
+import type { DealHistory } from '@/lib/deal-snapshots';
 import {
   getRetailerInfo,
   decodeHtmlEntities,
@@ -14,6 +16,8 @@ import {
 
 interface DealCardProps {
   product: UnifiedProduct;
+  /** What we have observed ourselves; never presented as a merchant claim. */
+  history?: DealHistory;
   /**
    * Sizing overrides. The default is the fixed-width carousel card; the
    * `/deals` page passes `w-full` so cards fill their grid cell.
@@ -26,14 +30,30 @@ interface DealCardProps {
  * Shows the dollar savings, retailer logo, rating + review count, and price.
  * The image and title open the product; the retailer row opens its explore page.
  */
-export default function DealCard({ product, className }: DealCardProps) {
+export default function DealCard({ product, history, className }: DealCardProps) {
   const { label: sourceLabel, favicon: sourceFavicon } = getRetailerInfo(product.source);
   // Target publishes no price, so `price` is optional; without one there is no
   // saving to compute.
+  const wasPrice = saleComparisonPrice(product);
   const savings =
-    product.originalPrice && typeof product.price === 'number' && product.originalPrice > product.price
-      ? product.originalPrice - product.price
+    wasPrice && typeof product.price === 'number' && wasPrice > product.price
+      ? wasPrice - product.price
       : 0;
+  const promotion = product.sale ? saleLabel(product.sale) : undefined;
+  // Freshness comes from the source when it publishes a time; otherwise we say
+  // "first seen", which is our own observation and is labelled as such.
+  const posted = relativeTime(product.sale?.postedAt);
+  const firstSeen = posted || !history ? undefined : relativeTime(history.firstSeenAt);
+  // Only claim a low when we watched the price fall, not on first sighting.
+  const newLow =
+    history?.isNewLow && history.lowPrice !== undefined && history.sightings > 1
+      ? `lowest yet $${history.lowPrice.toFixed(2)}`
+      : undefined;
+  const ends = timeLeft(product.sale?.endsAt);
+  const votes = product.sale?.heat?.votes ?? 0;
+  const coupon = product.sale?.couponCode;
+  // A freebie's price is zero by definition; "$0.00" reads like a bug.
+  const free = product.sale?.kind === 'freebie';
 
   const hasMerchant = product.source === 'shopify' && !!product.sellerName;
   const exploreHref = hasMerchant
@@ -49,7 +69,7 @@ export default function DealCard({ product, className }: DealCardProps) {
         target="_blank"
         rel="noopener noreferrer"
         className="relative block aspect-square bg-white dark:bg-[#1a1a1a]"
-        aria-label={`${decodeHtmlEntities(product.name)} — Save $${savings.toFixed(0)}`}
+        aria-label={`${decodeHtmlEntities(product.name)}${savings > 0 ? ` — Save $${savings.toFixed(0)}` : ''}${promotion ? ` — ${promotion}` : ''}`}
       >
         {product.image && (
           <Image
@@ -64,6 +84,11 @@ export default function DealCard({ product, className }: DealCardProps) {
         {savings > 0 && (
           <span className="absolute top-3 left-3 bg-red-600 text-white text-xs font-bold px-2.5 py-1 rounded-full shadow-sm">
             Save ${savings.toFixed(0)}
+          </span>
+        )}
+        {promotion && (
+          <span className="absolute top-3 right-3 bg-gray-900/85 text-white text-[11px] font-semibold px-2 py-0.5 rounded-full backdrop-blur-sm">
+            {promotion}
           </span>
         )}
       </Link>
@@ -126,14 +151,60 @@ export default function DealCard({ product, className }: DealCardProps) {
           </div>
         )}
 
+        {/* Freshness · heat · closing time */}
+        {(posted || firstSeen || newLow || ends || votes > 0 || coupon) && (
+          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] text-gray-500 dark:text-gray-400">
+            {posted && (
+              <span className="inline-flex items-center gap-1">
+                <Clock size={11} />
+                posted {posted}
+              </span>
+            )}
+            {firstSeen && (
+              <span className="inline-flex items-center gap-1">
+                <Clock size={11} />
+                first seen {firstSeen}
+              </span>
+            )}
+            {newLow && (
+              <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400">
+                <ArrowDown size={11} />
+                {newLow}
+              </span>
+            )}
+            {votes > 0 && (
+              <span className="inline-flex items-center gap-1">
+                <ThumbsUp size={11} />
+                {votes.toLocaleString()}
+              </span>
+            )}
+            {coupon && (
+              <span className="inline-flex items-center gap-1 rounded bg-blue-50 dark:bg-blue-500/10 px-1.5 py-0.5 font-medium text-blue-700 dark:text-blue-300">
+                <Ticket size={11} />
+                {coupon}
+              </span>
+            )}
+            {ends && (
+              <span className="inline-flex items-center gap-1 text-amber-600 dark:text-amber-400">
+                <Timer size={11} />
+                {ends}
+              </span>
+            )}
+          </div>
+        )}
+
         {/* Price */}
         <div className="mt-auto pt-2 flex items-baseline gap-2">
           <span className="text-xl font-bold text-gray-900 dark:text-white">
-            {typeof product.price === 'number' ? `$${product.price.toFixed(2)}` : '—'}
+            {free
+              ? 'Free'
+              : typeof product.price === 'number'
+                ? `$${product.price.toFixed(2)}`
+                : '—'}
           </span>
-          {savings > 0 && product.originalPrice && (
+          {savings > 0 && wasPrice && (
             <span className="text-sm text-gray-400 dark:text-gray-500 line-through">
-              ${product.originalPrice.toFixed(2)}
+              ${wasPrice.toFixed(2)}
             </span>
           )}
         </div>
