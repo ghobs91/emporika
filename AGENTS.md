@@ -93,6 +93,9 @@ There is no Makefile/justfile and no CI workflow in this repo.
 | `COSTCO_COOKIES` | Costco session cookies | required for Costco search |
 | `COSTCO_API_KEY` | Costco API key | read by `lib/costco.ts` |
 | `COSTCO_REFRESH_SECRET` | Costco cookie refresh auth | read by cookie routes |
+| `ETSY_API_KEY` | Etsy Open API v3 auth | required for Etsy search; value is `keystring:shared_secret` (`ETSY_KEYSTRING` + `ETSY_SHARED_SECRET` also accepted) |
+| `AMAZON_ACCESS_KEY` / `AMAZON_SECRET_KEY` / `AMAZON_PARTNER_TAG` | Amazon Product Advertising API 5.0 (SigV4) | all three required for Amazon search; needs an approved Associates account with PA-API access |
+| `AMAZON_HOST` / `AMAZON_REGION` / `AMAZON_MARKETPLACE` | Amazon marketplace overrides | optional; default `webservices.amazon.com` / `us-east-1` / `www.amazon.com` |
 | `CRON_SECRET` | Cron route auth | `/api/cron/refresh-costco` requires `Authorization: Bearer <CRON_SECRET>` when set |
 | `SHOPIFY_CLIENT_ID` / `SHOPIFY_CLIENT_SECRET` | Shopify MCP auth | server-side only |
 | `SHOPIFY_BUYER_TOKEN` | Buyer-linked JWT for personalized Shopify catalog + checkout auto-discounts | optional; server-side only; preferred over client credentials when set |
