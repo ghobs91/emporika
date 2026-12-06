@@ -784,6 +784,17 @@ export function convertShopifyToUnified(
         : product.title,
       price: priceRaw / 100,
       originalPrice,
+      // Shopify's `list_price` is the merchant's compare-at price, so a variant
+      // marked down against it is a merchant-declared sale.
+      sale: originalPrice !== undefined
+        ? {
+            kind: 'compare-at',
+            label: 'Sale',
+            wasPrice: originalPrice,
+            declaredBy: 'shopify',
+            evidence: 'merchant-compare-at',
+          }
+        : undefined,
       image: imageUrl,
       productUrl,
       checkoutUrl,

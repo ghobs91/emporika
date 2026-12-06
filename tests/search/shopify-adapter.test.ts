@@ -1,0 +1,132 @@
+// ── Shopify adapter ────────────────────────────────────────────────────
+//
+// Shopify's Global Catalog answers `ships_to: US` with merchant listings that
+// are quoted in the merchant's own currency: a 50-item page came back as 37 USD
+// plus ZAR/INR/PHP/PKR/TZS/EUR. We have no FX table, so those amounts would be
+// compared against dollars by the ranker and rendered by the UI with a "$"
+// prefix (a R3,494.40 printer showing as $3,494.40). The adapter therefore keeps
+// the currency the destination actually quotes in and reports the rest, rather
+// than guessing a rate.
+//
+// These tests pin that contract so the page cannot silently start mixing
+// currencies again.
+
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+
+const mocks = vi.hoisted(() => ({
+  searchShopifyProducts: vi.fn(),
+}));
+
+vi.mock('@/lib/shopify', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/shopify')>();
+  return { ...actual, searchShopifyProducts: mocks.searchShopifyProducts };
+});
+
+import { getProvider } from '@/search/providers/adapter';
+
+interface ListingSpec {
+  id: string;
+  title: string;
+  amount: number;
+  currency: string;
+}
+
+const listing = ({ id, title, amount, currency }: ListingSpec) => ({
+  id,
+  title,
+  variants: [
+    {
+      id: `${id}-v1`,
+      title: 'Default',
+      sku: `SKU-${id}`,
+      url: `https://example.com/${id}`,
+      price: { amount, currency },
+      availability: { available: true },
+      seller: { id: 'seller-1', name: 'Voltiva Store', domain: 'voltiva.example' },
+    },
+  ],
+  price_range: { min: { amount, currency }, max: { amount, currency } },
+  rating: { value: 4.5, count: 120 },
+  media: [],
+  categories: [{ value: 'Printers' }],
+});
+
+const search = async () => {
+  const response = await getProvider('shopify').search({
+    requestId: 'req-1',
+    query: 'HP - Smart Tank 5001',
+    destination: { country: 'US', postalCode: '10001' },
+    resultLimit: 50,
+  });
+  return response;
+};
+
+describe('shopify adapter currency containment', () => {
+  beforeEach(() => {
+    mocks.searchShopifyProducts.mockReset();
+  });
+
+  it('keeps the currency the destination quotes in and reports the rest', async () => {
+    mocks.searchShopifyProducts.mockResolvedValue({
+      products: [
+        listing({ id: 'p1', title: 'HP Smart Tank 5001', amount: 18_999, currency: 'USD' }),
+        listing({ id: 'p2', title: 'HP Smart Tank 5101', amount: 16_999, currency: 'USD' }),
+        listing({ id: 'p3', title: 'HP Smart Tank 500', amount: 349_440, currency: 'ZAR' }),
+        listing({ id: 'p4', title: 'HP Smart Tank 580', amount: 15_900, currency: 'EUR' }),
+      ],
+    });
+
+    const result = await search();
+
+    expect(result.products.map(p => p.providerProductId)).toEqual(['p1', 'p2']);
+    expect(result.products.every(p => p.price?.currency === 'USD')).toBe(true);
+    expect(result.warnings).toHaveLength(1);
+    expect(result.warnings[0]).toContain('2 offers skipped');
+    expect(result.warnings[0]).toContain('EUR, ZAR');
+  });
+
+  it('leaves a single-currency page untouched and silent', async () => {
+    mocks.searchShopifyProducts.mockResolvedValue({
+      products: [
+        listing({ id: 'p1', title: 'HP Smart Tank 5001', amount: 18_999, currency: 'USD' }),
+        listing({ id: 'p2', title: 'HP Smart Tank 5101', amount: 16_999, currency: 'USD' }),
+      ],
+    });
+
+    const result = await search();
+
+    expect(result.products).toHaveLength(2);
+    expect(result.warnings).toEqual([]);
+  });
+
+  it('follows the modal currency for a non-US destination', async () => {
+    mocks.searchShopifyProducts.mockResolvedValue({
+      products: [
+        listing({ id: 'c1', title: 'HP Smart Tank 5001', amount: 26_000, currency: 'CAD' }),
+        listing({ id: 'c2', title: 'HP Smart Tank 5101', amount: 23_000, currency: 'CAD' }),
+        listing({ id: 'u1', title: 'HP Smart Tank 570', amount: 18_900, currency: 'USD' }),
+      ],
+    });
+
+    const result = await getProvider('shopify').search({
+      requestId: 'req-2',
+      query: 'HP - Smart Tank 5001',
+      destination: { country: 'CA', postalCode: 'M5V 2T6' },
+      resultLimit: 50,
+    });
+
+    expect(result.products.map(p => p.providerProductId)).toEqual(['c1', 'c2']);
+    expect(result.products.every(p => p.price?.currency === 'CAD')).toBe(true);
+  });
+
+  it('keeps a page whose listings all share one non-USD currency', async () => {
+    mocks.searchShopifyProducts.mockResolvedValue({
+      products: [listing({ id: 'z1', title: 'HP Smart Tank 500', amount: 349_440, currency: 'ZAR' })],
+    });
+
+    const result = await search();
+
+    expect(result.products).toHaveLength(1);
+    expect(result.warnings).toEqual([]);
+  });
+});
