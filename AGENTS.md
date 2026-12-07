@@ -21,13 +21,14 @@ Emporika is a universal shopping search engine that federates product discovery 
 |------|---------|
 | `app/` | Next.js App Router pages and API routes (`app/page.tsx` = main search UI, `app/api/*/route.ts` = route handlers) |
 | `components/` | React UI components (SearchBar, ProductCard, filters, pagination, cart, trending, PWA) |
-| `search/` | Domain core: orchestrator, planner, schemas, normalize, entity-resolution, offer-normalize, filter, ranker, errors, telemetry, providers |
-| `lib/` | Retailer API clients (`bestbuy.ts`, `ebay.ts`, `target.ts`, `walmart.ts`, `costco.ts`, `shopify.ts`), `webllm/` adapters, Costco cookie cache/fetcher |
+| `search/` | Domain core: orchestrator, planner, schemas, normalize, entity-resolution, offer-normalize, filter, ranker, errors, telemetry, providers, plus the home-row pipeline (`product-type.ts`, `department.ts`, `diversity.ts`, `shopify-head.ts`, `bestbuy-recommendations.ts`) and personalisation (`recommendations/`) |
+| `lib/` | Retailer API clients (`bestbuy.ts`, `ebay.ts`, `target.ts`, `walmart.ts`, `costco.ts`, `shopify.ts`), `webllm/` adapters, Costco cookie cache/fetcher, `learning.ts` (on-device interest profile), `events/` (behavioural event log: server store + browser tracker + recent-seed ring) |
 | `hooks/` | `useIntelligentSearch.ts`, `useMerchantCheckout.ts`, `useTargetStore.ts` |
 | `context/` | `CartContext.tsx` (client-side cart state) |
 | `types/` | Retailer-specific type definitions (`unified.ts`, `cart.ts`, etc.) |
-| `tests/search/` | Vitest suites: `schemas`, `ranker`, `entity-resolution`, `provider-selection` |
-| `scripts/` | `diagnose-ebay.mjs` (eBay integration diagnostics) |
+| `tests/search/` | Vitest suites: `schemas`, `ranker`, `entity-resolution`, `provider-selection`, `product-type`, `department`, `diversity`, `covisitation`, `bandit`, `shopify-head` |
+| `data/` | Runtime state, git-ignored: `data/events/` (JSONL behavioural event log) |
+| `scripts/` | `diagnose-ebay.mjs` (eBay integration diagnostics), `gift-learning-check.cjs` (real-browser check of per-recipient gift learning, needs `node scripts/...` against `npm run dev -- --port 3001`) |
 | `public/` | Static assets, PWA icons, generated `sw.js` (git-ignored) |
 
 The `@/` import alias resolves to the repository root (see `tsconfig.json` `paths`).
@@ -42,7 +43,7 @@ Verified this session unless marked otherwise. All are npm scripts from `package
 | `npm run dev` | Dev server at `http://localhost:3000` | [inferred, not verified] |
 | `npm run build` | Production build | [inferred, not verified] |
 | `npm run start` | Serve production build | [inferred, not verified] |
-| `npm test` | Run Vitest once (107 tests, 13 files) | ✅ passed 2026-09-15 |
+| `npm test` | Run Vitest once (1,016 tests, 72 files) | ✅ passed 2026-12-06 |
 | `npm run test:watch` | Vitest watch mode | [inferred, not verified] |
 | `npm run test:ui` | Vitest UI (`@vitest/ui`) | [inferred, not verified] |
 | `npm run lint` | ESLint (flat config) | ❌ exits 1: 231 errors / 3,822 warnings (pre-existing; e.g. `no-explicit-any` in `types/unified.ts`) |
@@ -56,7 +57,22 @@ There is no Makefile/justfile and no CI workflow in this repo.
 2. **Plan** minimal changes; the search pipeline is deterministic — preserve that property.
 3. **Implement** with Zod validation at every boundary (`search/schemas.ts`).
 4. **Verify**: `npm test` then `npx tsc --noEmit`, and treat new ESLint errors as failures even though the repo currently has 231 pre-existing ones (do not add to them; do not fix them unless asked).
-5. **Report** what changed, what was verified, and any behavior changes.
+5. **Keep the running instance on port 3000 current**: the user's live app is `http://localhost:3000`. After every change, make sure a dev server is listening there (start `npm run dev -- --port 3000` in the background if nothing is, log to `/tmp/emporika-dev-3000.log`) and that it actually serves the new code — reload and check the rendered output, do not assume hot reload worked. Use a throwaway port (e.g. `--port 3001`) for experiments, but never leave the user's 3000 instance stale or stopped.
+6. **Report** what changed, what was verified, and any behavior changes.
+
+## Personalisation (home rows + search)
+
+The home rows are composed from per-row sources and then shaped, in this order:
+
+1. `search/product-type.ts` — one ordered taxonomy, most-specific rule first. A **carrier beats its contents** (`backpacks` before `laptops`, `phone-cases` before `phones`), so "Laptop Backpack" is fashion, not electronics.
+2. `search/department.ts` — the only place that decides which row an item belongs in. Department comes from the **name** (or a retailer category slug), never from a description: "padded 16-inch laptop compartment" describes compatibility, not identity. `lib/categorize-product.ts` stays lenient for *search* recall; row composition uses the strict rule.
+3. `search/shopify-head.ts` — the Shopify drift gate. Only on-category items are used; an empty on-category set drops the query. Never bypass the gate when the shelf is thin (that is when drift is worst).
+4. `search/recommendations/` — co-visitation model (`covisitation.ts`), its serving (`source.ts`), persistence (`store.ts`), and the Thompson-sampling bandit that picks which source leads each row (`bandit.ts` + `bandit-service.ts`). The bandit pins its choice per (session, row, UTC day); a lead that changes under the shopper attributes clicks to an arm that was never shown.
+5. `search/diversity.ts` — soft per-product-type cap, applied last. When supply forces it (>2 types cannot fill 12 cards) the balanced fill still wins; a single-shelf row is the bug being prevented.
+
+Behavioural events (`types/events.ts`, `lib/events/store.ts`, `app/api/events/route.ts`) are the training data for steps 4–5; `app/api/cron/rebuild-covisitation/route.ts` rebuilds the snapshot hourly. `lib/learning.ts` is a separate, on-device profile (brands, product types, price bands) with half-life decay, surfaced to the ranker as a small deterministic bonus never as a filter.
+
+Gift Genie learns **per recipient**, not per shopper: `lib/gift/ledger.ts` records every vote against seven dimensions (interest, brand, product type, product kind, price band, search intent, retailer) and `lib/gift/rank.ts` scores all seven back. `productKind` comes from the shared taxonomy in `search/product-type.ts`, which is the axis that generalises across searches (a dismissed TV teaches nothing about headphones, but it does count against the next television). Affinity is a weighted mean over the dimensions that have evidence, softened by a fixed prior (`weightAffinity`), so one narrow signal cannot own the score. Hiding a search/kind/interest needs repeated downvotes (`SUPPRESSION_MIN_DOWNVOTES`) — demotion happens on the first vote. `lib/gift/explore.ts` reserves a few grid slots for kinds the recipient has never voted on, pinned per recipient per UTC day. Everything stays in `localStorage`; the recipient is never sent to a server.
 
 ## Conventions
 
@@ -108,6 +124,10 @@ There is no Makefile/justfile and no CI workflow in this repo.
 | `NEXT_PUBLIC_BASE_URL` | Base URL for cron self-calls | optional |
 | `VERCEL_URL` | Auto-set by Vercel | used by cron route |
 | `SEARCH_MAX_PROVIDER_QUERIES` / `SEARCH_MAX_CONCURRENCY` / `SEARCH_MAX_ENRICHMENT_PRODUCTS` / `SEARCH_TIMEOUT_MS` / `PROVIDER_TOOL_TIMEOUT_MS` / `PLANNER_CLARIFICATION_THRESHOLD` | Search pipeline tuning | optional, with code defaults |
+| `EMPORIKA_EVENT_STORE` | Force an event-log driver (`file` / `blobs` / `memory`) | optional; default auto-detects (Blobs on Netlify, else writable `data/events`, else memory with a warning) |
+| `EMPORIKA_EVENT_DIR` | Override the JSONL event-log directory | optional; default `<repo>/data/events` |
+| `EMPORIKA_STATE_DRIVER` | Force a derived-state driver (`blobs` / `file` / `memory`) | optional; default auto-detects (Blobs on Netlify, memory under test, else `file`) |
+| `EMPORIKA_STATE_DIR` | Override the derived-state directory | optional; default `<repo>/data/state` |
 
 Defaults for models live in `lib/webllm/types.ts`; search-tuning defaults are read in `search/` (see `search/orchestrator.ts`).
 
@@ -132,4 +152,5 @@ Defaults for models live in `lib/webllm/types.ts`; search-tuning defaults are re
 - `.env.example` exists but its contents could not be read this session (privacy settings); its coverage of the table above is unverified.
 - The purpose and provenance of the tracked `WM_IO_my_rsa_key_pair` file are unknown; it appears to be an encrypted RSA private key and needs a human decision (rotate + remove from history, or delete).
 - No CI is configured; nothing currently gates `npm test`, `npx tsc --noEmit`, or lint on push.
+- Personalisation state (co-visitation snapshot, bandit arms, pinned row decisions) is durable in `data/state/emporika-recommendations.json` on a writable local filesystem, and in Netlify Blobs when `NETLIFY_BLOBS_CONTEXT` exists. On a host with an ephemeral or read-only filesystem (Vercel functions) it silently degrades to the **memory** driver, where a cron rebuild and the serving route only agree inside one process — set `EMPORIKA_STATE_DRIVER`/`EMPORIKA_STATE_DIR` (or use Netlify Blobs) before relying on learning there. Verified: a learned arm and a rebuilt co-visitation snapshot both survived a `next dev` restart locally.
 - Local Node version observed: v26.0.0; Netlify builds pin Node 20 (`netlify.toml`). The minimum supported local Node version is not documented.
