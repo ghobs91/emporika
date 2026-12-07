@@ -65,3 +65,7 @@ next-env.d.ts
 
 # local agent tool state
 /.serena/
+
+# behavioural event log + derived recommendation state (runtime data)
+/data/events/
+/data/state/
