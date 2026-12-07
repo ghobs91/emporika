@@ -9,6 +9,8 @@ import {
   extractQueryRelevance,
   type QueryRelevance,
 } from './relevance';
+import { classifyProductType } from './product-type';
+import { priceBand } from '@/lib/learning';
 import type {
   CanonicalProduct,
   NormalizedOffer,
@@ -274,6 +276,65 @@ function scoreOffer(
  */
 const RELEVANCE_WEIGHT_SHARE = 0.5;
 
+/**
+ * Learned-affinity nudge.
+ *
+ * `ShopperPreferences.preferredProductTypes` / `preferredPriceBands` come from
+ * the on-device profile (lib/learning.ts). The bonus is deliberately tiny and
+ * additive, for two reasons:
+ *
+ *   · the ranker must stay deterministic and query-led — this only separates
+ *     products the query already matched, and a wrong guess costs a fraction of
+ *     the relevance term;
+ *   · a single preference must not turn the results into a brand bubble, so the
+ *     term cannot rescue a product the plan's own criteria ranked low.
+ *
+ * Type matching uses the shared taxonomy, not raw category strings, so a
+ * shopper who keeps opening `headphones` gets the nudge for all headphones
+ * regardless of which retailer's category label they arrived under.
+ */
+function learnedAffinity(
+  product: CanonicalProduct,
+  preferences?: ShopperPreferences
+): { value: number; contribution: number; reason?: string } {
+  const types = preferences?.preferredProductTypes ?? [];
+  const bands = preferences?.preferredPriceBands ?? [];
+  if (types.length === 0 && bands.length === 0) return { value: 0, contribution: 0 };
+
+  let contribution = 0;
+  const reasons: string[] = [];
+
+  if (types.length > 0) {
+    const classified = classifyProductType({
+      name: product.title,
+      ...(product.description ? { description: product.description } : {}),
+      ...(product.category ? { category: product.category } : {}),
+    });
+    if (classified.type !== 'other' && types.includes(classified.type)) {
+      contribution += 0.02;
+      reasons.push(`You often look at ${classified.label.toLowerCase()}`);
+    }
+  }
+
+  if (bands.length > 0) {
+    const cheapest = product.offers
+      .map((offer) => offer.price?.amount)
+      .filter((amount): amount is number => typeof amount === 'number' && Number.isFinite(amount))
+      .sort((a, b) => a - b)[0];
+    const band = priceBand(cheapest);
+    if (band && bands.includes(band)) {
+      contribution += 0.01;
+      reasons.push(`In a price range you shop in`);
+    }
+  }
+
+  return {
+    value: Number(contribution.toFixed(3)),
+    contribution,
+    ...(reasons.length > 0 ? { reason: reasons.join('; ') } : {}),
+  };
+}
+
 function scoreProduct(
   product: CanonicalProduct,
   plan: SearchPlan,
@@ -362,9 +423,24 @@ function scoreProduct(
     reason: `Found at ${product.sourceProviders.length} of 6 sources`,
   });
 
+  // Learned affinity is reported only when it actually applies, so unaffected
+  // products carry no extra breakdown row.
+  const affinity = learnedAffinity(product, preferences);
+  if (affinity.contribution > 0 && affinity.reason) {
+    productBreakdown.push({
+      criterion: 'learnedAffinity',
+      rawValue: affinity.value,
+      weightedContribution: affinity.contribution,
+      reason: affinity.reason,
+    });
+  }
+
   return {
     productScore:
-      productScore + relevanceScore * relevanceWeight + coverageScore * 0.02,
+      productScore +
+      relevanceScore * relevanceWeight +
+      coverageScore * 0.02 +
+      affinity.contribution,
     relevanceScore,
     breakdown: productBreakdown,
     bestOffer,

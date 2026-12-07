@@ -250,6 +250,14 @@ export interface ShopperPreferences {
    * stay in rank order. 0 (the default) leaves ranking untouched.
    */
   providerCoverage?: number;
+  /**
+   * Learned product types (taxonomy ids from search/product-type.ts) and price
+   * bands, derived on-device by lib/learning.ts. They are a bounded additive
+   * nudge in the ranker, never a filter: an unfamiliar type is not hidden, it
+   * just does not get the bonus.
+   */
+  preferredProductTypes?: string[];
+  preferredPriceBands?: string[];
 }
 
 // ── Canonical product (cross-retailer entity-resolved) ─────────────────
