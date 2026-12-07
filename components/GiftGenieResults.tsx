@@ -2,32 +2,28 @@
 
 // ── Gift Genie results ──────────────────────────────────────────────────
 //
-// Presentation + the trend surface. All scoring already happened in
-// `lib/gift/rank`; this component only renders the outcome and explains it:
-// which layers were searched, which trend terms are active for this cohort,
-// what was filtered out, and why each card scored where it did.
+// Presentation only. All scoring already happened in `lib/gift/rank`; this
+// component renders the cards and the signals behind them (learned chips,
+// exploration, bundles, provider gaps) without a diagnostic panel.
 
 import { useMemo } from 'react';
-import { Bookmark, Sparkles, ThumbsDown, TrendingUp } from 'lucide-react';
+import { Lightbulb, Sparkles, ThumbsDown, ThumbsUp, TrendingUp } from 'lucide-react';
 import ProductCard from '@/components/ProductCard';
 import AddToGiftList from '@/components/AddToGiftList';
-import { RESULTS_GRID_CLASS } from '@/components/ProductGrid';
 import { rankedProductToUnified } from '@/lib/ranked-products';
 import type { GiftBrief } from '@/search/gift/types';
 import type { GiftSearchResponse } from '@/search/gift/request';
 import type { Bundle, RankedIdea, RankResult } from '@/lib/gift/rank';
 import type { LedgerAction } from '@/lib/gift/ledger';
-import { PRODUCT_TYPE_LABELS } from '@/lib/gift/product-type';
 import { getRetailerInfo } from '@/lib/retailer';
 import type { RetailerSource, UnifiedProduct } from '@/types/unified';
 
-const FAMILY_LABELS: Record<string, string> = {
-  age: 'age',
-  gender: 'gender',
-  combo: 'age + gender',
-  interest: 'interests',
-  brand: 'brands',
-};
+/**
+ * Gift cards carry less text than a search result but are read at a glance,
+ * so they get fewer, wider columns than `RESULTS_GRID_CLASS`.
+ */
+const GIFT_GRID_CLASS =
+  'grid grid-cols-1 gap-x-5 gap-y-8 sm:grid-cols-2 xl:grid-cols-3';
 
 export interface GiftRun {
   recipientId: string;
@@ -77,68 +73,15 @@ export default function GiftGenieResults({
 
   return (
     <div className="space-y-5">
-      <div className="rounded-2xl border border-gray-200 p-4 dark:border-[#2b2b2b]">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <p className="text-xs font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400">
-            Searched for
-          </p>
-          {trend && trend.source !== 'none' && (
-            <TrendPill trend={trend} trendingCount={trendingCount} />
-          )}
-        </div>
-
-        <ul className="mt-2 flex flex-wrap gap-2">
-          {brief.intents.map((entry) => (
-            <li
-              key={entry.intent.id}
-              className="rounded-full bg-gray-100 px-3 py-1 text-xs text-gray-700 dark:bg-[#242424] dark:text-gray-300"
-            >
-              <span className="font-medium">{entry.interestLabel}</span>
-              <span className="text-gray-400 dark:text-gray-500"> · {entry.intent.query}</span>
+      {brief.droppedInterests.length > 0 && (
+        <ul className="space-y-1">
+          {brief.droppedInterests.map((dropped) => (
+            <li key={dropped.id} className="text-xs text-amber-600 dark:text-amber-400">
+              {dropped.reason}
             </li>
           ))}
-          {run.semanticSearches > 0 && (
-            <li className="rounded-full bg-violet-50 px-3 py-1 text-xs text-violet-700 dark:bg-violet-950/40 dark:text-violet-300">
-              + {run.semanticSearches} semantic {run.semanticSearches === 1 ? 'match' : 'matches'}
-            </li>
-          )}
         </ul>
-
-        <p className="mt-2 text-xs text-gray-400 dark:text-gray-500">
-          Trend data: Walmart bestseller ordering, sampled {response.momentumSampledAt.slice(0, 10)}.
-        </p>
-        <p className="mt-1 text-xs text-gray-400 dark:text-gray-500">
-          Budget ceiling ${brief.budget.max.toFixed(0)} (
-          {brief.budget.source === 'recipient' ? 'your limit' : 'typical for this age'}) · layers:{' '}
-          {Object.entries(brief.coverage)
-            .filter(([, count]) => count > 0)
-            .map(([family]) => FAMILY_LABELS[family] ?? family)
-            .join(', ')}
-          {brief.excludedProviders.length > 0
-            ? ` · skipping ${brief.excludedProviders
-                .map((id) => getRetailerInfo(id as RetailerSource).label)
-                .join(', ')}`
-            : ''}
-        </p>
-
-        {brief.droppedInterests.length > 0 && (
-          <ul className="mt-2 space-y-1">
-            {brief.droppedInterests.map((dropped) => (
-              <li key={dropped.id} className="text-xs text-amber-600 dark:text-amber-400">
-                {dropped.reason}
-              </li>
-            ))}
-          </ul>
-        )}
-
-        <p className="mt-2 text-xs text-gray-400 dark:text-gray-500">
-          Ranked locally · {result.duplicatesRemoved} duplicate
-          {result.duplicatesRemoved === 1 ? '' : 's'} removed ·{' '}
-          {result.hidden.replacementParts} replacement part
-          {result.hidden.replacementParts === 1 ? '' : 's'} hidden · {result.hidden.ageExcluded}{' '}
-          age-inappropriate · {result.hidden.dismissed} dismissed earlier
-        </p>
-      </div>
+      )}
 
       {response.providersUnavailable.length > 0 && (
         <ul className="space-y-1">
@@ -159,12 +102,17 @@ export default function GiftGenieResults({
         </div>
       ) : (
         <>
-          <p className="text-xs text-gray-400 dark:text-gray-500">
-            {ideas.length} ideas from {response.intents.filter((i) => i.resultCount > 0).length}{' '}
-            searches in {(response.timingMs / 1000).toFixed(1)}s
-            {trendingCount > 0 ? ` · ${trendingCount} trend-boosted` : ''}
-          </p>
-          <div className={RESULTS_GRID_CLASS}>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-xs text-gray-400 dark:text-gray-500">
+              {ideas.length} ideas from {response.intents.filter((i) => i.resultCount > 0).length}{' '}
+              searches in {(response.timingMs / 1000).toFixed(1)}s
+              {trendingCount > 0 ? ` · ${trendingCount} trend-boosted` : ''}
+            </p>
+            {trend && trend.source !== 'none' && (
+              <TrendPill trend={trend} trendingCount={trendingCount} />
+            )}
+          </div>
+          <div className={GIFT_GRID_CLASS} data-testid="gift-ideas-grid">
             {ideas.map((idea) => (
               <IdeaCard
                 key={idea.product.product.canonicalId}
@@ -219,38 +167,63 @@ function IdeaCard({
   onInteract: (idea: RankedIdea, action: LedgerAction) => void;
 }) {
   const product = useMemo(() => rankedProductToUnified(idea.product), [idea.product]);
-  const showType = idea.productType !== 'main';
 
   return (
-    <div className="min-w-0">
+    <div className="min-w-0" data-kind={idea.productKind ?? 'other'} data-rank={idea.position}>
       <ProductCard
         product={product}
         rank={idea.position}
         ranked={idea.product}
         onClick={() => onOpen(product)}
       />
-      <p className="mt-2 text-[11px] leading-snug text-gray-500 dark:text-gray-400" title={idea.why}>
-        <span className="font-medium text-gray-600 dark:text-gray-300">{idea.intentLabel}</span> —{' '}
-        {idea.why}
-        {showType && (
-          <span className="ml-1.5 inline-flex items-center rounded-full bg-gray-100 px-1.5 py-0.5 text-[10px] font-semibold text-gray-600 dark:bg-[#2a2a2a] dark:text-gray-300">
-            {PRODUCT_TYPE_LABELS[idea.productType]}
-          </span>
-        )}
-        {idea.trend && idea.trend.score >= 0.35 && (
-          <span
-            className="ml-1.5 inline-flex items-center gap-0.5 rounded-full bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-700 dark:bg-amber-950/40 dark:text-amber-300"
-            title={`Semantic match ${Math.round(idea.trend.score * 100)}% with the trend term "${idea.trend.term}"`}
-          >
-            <TrendingUp size={9} /> {idea.trend.term}
-          </span>
-        )}
-      </p>
-      <p className="mt-1 text-[10px] text-gray-400 dark:text-gray-500" title={idea.budget.reason}>
-        {idea.budget.reason}
-        {idea.semantic !== null ? ` · ${Math.round(idea.semantic * 100)}% match` : ''}
-      </p>
-      <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1">
+      {idea.learned.length > 0 && (
+        <p
+          className="mt-1 flex flex-wrap items-center gap-1 text-[10px] text-violet-700 dark:text-violet-300"
+          title="Signals learned from your votes for this person"
+        >
+          <Sparkles size={9} />
+          {idea.learned.slice(0, 2).map((reason) => (
+            <span
+              key={reason}
+              className="rounded-full bg-violet-50 px-1.5 py-0.5 font-medium dark:bg-violet-950/40"
+            >
+              {reason}
+            </span>
+          ))}
+        </p>
+      )}
+      {idea.exploration && (
+        <p className="mt-1 flex items-center gap-1 text-[10px] font-medium text-emerald-700 dark:text-emerald-300">
+          <Lightbulb size={9} />
+          <span title={idea.exploration.reason}>Something new · {idea.exploration.kind.replace(/-/g, ' ')}</span>
+        </p>
+      )}
+      {/* The votes ARE the product: every click moves this person's model, so
+          they get a full-width row rather than a pair of 11px text links. */}
+      <div className="mt-3 grid grid-cols-2 gap-2">
+        <button
+          type="button"
+          onClick={() => onInteract(idea, 'saved')}
+          aria-pressed={saved}
+          className={`inline-flex min-h-10 items-center justify-center gap-1.5 whitespace-nowrap rounded-full border px-3 text-xs font-semibold transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-500 ${
+            saved
+              ? 'border-blue-600 bg-blue-600 text-white hover:bg-blue-700'
+              : 'border-gray-300 text-gray-700 hover:border-blue-500 hover:bg-blue-50 hover:text-blue-700 dark:border-[#3a3a3a] dark:text-gray-100 dark:hover:border-blue-500 dark:hover:bg-blue-950/40 dark:hover:text-blue-200'
+          }`}
+          title="More ideas like this one for this person"
+        >
+          <ThumbsUp size={14} strokeWidth={2.2} /> {saved ? 'Loved' : 'More like this'}
+        </button>
+        <button
+          type="button"
+          onClick={() => onInteract(idea, 'dismissed')}
+          className="inline-flex min-h-10 items-center justify-center gap-1.5 whitespace-nowrap rounded-full border border-gray-300 px-3 text-xs font-semibold text-gray-700 transition-colors hover:border-rose-400 hover:bg-rose-50 hover:text-rose-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-rose-500 dark:border-[#3a3a3a] dark:text-gray-100 dark:hover:border-rose-500 dark:hover:bg-rose-950/40 dark:hover:text-rose-200"
+          title="Fewer ideas like this one for this person"
+        >
+          <ThumbsDown size={14} strokeWidth={2.2} /> Not for them
+        </button>
+      </div>
+      <div className="mt-1.5">
         <AddToGiftList
           product={{
             canonicalId: product.id,
@@ -262,26 +235,6 @@ function IdeaCard({
             ...(product.image ? { imageUrl: product.image } : {}),
           }}
         />
-        <div className="flex shrink-0 items-center gap-2">
-          <button
-            type="button"
-            onClick={() => onInteract(idea, 'saved')}
-            className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium transition-colors ${
-              saved
-                ? 'bg-blue-600 text-white'
-                : 'text-gray-500 hover:bg-gray-100 hover:text-gray-800 dark:text-gray-400 dark:hover:bg-[#2a2a2a]'
-            }`}
-          >
-            <Bookmark size={11} /> {saved ? 'Saved' : 'Save'}
-          </button>
-          <button
-            type="button"
-            onClick={() => onInteract(idea, 'dismissed')}
-            className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium text-gray-500 transition-colors hover:bg-gray-100 hover:text-gray-800 dark:text-gray-400 dark:hover:bg-[#2a2a2a]"
-          >
-            <ThumbsDown size={11} /> Not for them
-          </button>
-        </div>
       </div>
     </div>
   );

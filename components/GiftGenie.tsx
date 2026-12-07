@@ -15,11 +15,11 @@ import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 
 import Link from 'next/link';
 import {
   Gift, Plus, Sparkles, Trash2, Pencil, Loader2, RefreshCw, AlertCircle,
-  BrainCircuit, Bookmark, Compass, ShieldCheck, SlidersHorizontal, TrendingUp,
+  Bookmark, Compass, ShieldCheck,
 } from 'lucide-react';
 import ProductModal from '@/components/ProductModal';
 import GiftRecipientWizard from '@/components/GiftRecipientWizard';
-import GiftGenieResults, { TrendAnswerCard, type GiftRun, type TrendSurface } from '@/components/GiftGenieResults';
+import GiftGenieResults, { type GiftRun, type TrendSurface } from '@/components/GiftGenieResults';
 import { useGiftRecipients, useHydrated } from '@/hooks/useGiftRecipients';
 import {
   AGE_BRACKET_LABELS,
@@ -37,16 +37,14 @@ import type { RetailerSource, UnifiedProduct } from '@/types/unified';
 import {
   getLedgerServerSnapshot,
   getLedgerSnapshot,
-  recordGiftInteraction,
+  recordGiftVote,
   signalsForIdea,
   subscribeLedger,
   type Ledger,
   type LedgerAction,
 } from '@/lib/gift/ledger';
 import {
-  activeModelSummary,
   getSemanticState,
-  loadSemanticModel,
   subscribeSemantic,
 } from '@/lib/gift/semantic';
 import { embedProducts, embedQuery, matchCorpus } from '@/lib/gift/semantic-search';
@@ -56,13 +54,11 @@ import {
   cohortChain,
   cohortLabel,
   loadTrends,
-  matchTrendsAndCatalog,
   resolvedCohort,
   termsForCohorts,
   trendAffinityForProducts,
   trendAffinityForQueries,
   type LoadedTrends,
-  type TrendAnswer,
 } from '@/lib/gift/trends';
 
 const MAX_INTENTS = 6;
@@ -74,6 +70,17 @@ interface Run extends GiftRun {
   ideaVectors: Map<string, Float32Array> | null;
   /** Trend context that produced this run's boost. */
   trendSurface: TrendSurface | null;
+  /**
+   * Trend scores captured when the run was created.
+   *
+   * They used to live only in the `requestIdeas` closure, so every re-rank
+   * after a vote dropped the trend component and the whole order shifted for a
+   * reason the shopper never asked for.
+   */
+  trendTerms: {
+    products: Map<string, { score: number; term: string; category: string }>;
+    intents: Map<string, { score: number; term: string; category: string }>;
+  };
 }
 
 export default function GiftGenie() {
@@ -84,8 +91,11 @@ export default function GiftGenie() {
 
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [editor, setEditor] = useState<{ mode: 'new' } | { mode: 'edit'; id: string } | null>(null);
-  const [context, setContext] = useState('');
-  const [allowParts, setAllowParts] = useState(false);
+  // Semantic/free-text and the replacement-parts filter are no longer surfaced:
+  // learned per-recipient signals now do the shaping. Kept as inert defaults so
+  // the request contract is unchanged.
+  const [context] = useState('');
+  const [allowParts] = useState(false);
   const [run, setRun] = useState<Run | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -93,8 +103,6 @@ export default function GiftGenie() {
   const [saved, setSaved] = useState<Set<string>>(new Set());
   const [dismissed, setDismissed] = useState<Set<string>>(new Set());
   const [trends, setTrends] = useState<LoadedTrends | null>(null);
-  const [trendQuestion, setTrendQuestion] = useState('');
-  const [trendAnswer, setTrendAnswer] = useState<{ question: string; answer: TrendAnswer } | null>(null);
 
   // Load the static trend manifest on boot (cached; offline falls back to the
   // last copy). Async setState keeps this out of the render path.
@@ -134,6 +142,8 @@ export default function GiftGenie() {
             .map((entry) => [entry.intent.id, entry.intent.productType!])
         ),
         exclusions: current.brief.exclusions,
+        trend: current.trendTerms.products,
+        intentTrend: current.trendTerms.intents,
       });
       setRun({ ...current, result });
     },
@@ -172,20 +182,6 @@ export default function GiftGenie() {
     },
     [trends]
   );
-
-  const askTrends = useCallback(async () => {
-    if (!selected) return;
-    const question = (trendQuestion || context).trim();
-    if (question.length < 3) {
-      setError('Ask a question first, e.g. "what jewelry is popular for women in their 30s".');
-      return;
-    }
-    const answer = await matchTrendsAndCatalog(question, {
-      gender: selected.gender,
-      ageBracket: ageBracketForAge(selected.age),
-    });
-    setTrendAnswer({ question, answer });
-  }, [context, selected, trendQuestion]);
 
   const requestIdeas = useCallback(
     async (recipient: GiftRecipient) => {
@@ -281,12 +277,14 @@ export default function GiftGenie() {
             bundles: [],
             hidden: { dismissed: 0, replacementParts: 0, ageExcluded: 0 },
             duplicatesRemoved: 0,
+            explored: 0,
           },
           semanticSearches,
           semanticMatching: matching,
           queryVector,
           ideaVectors,
           trendSurface: trendSurfaceFor(recipient, cohortTerms, productTrend),
+          trendTerms: { products: productTrend, intents: intentTrend },
         };
 
         setRun({
@@ -328,20 +326,15 @@ export default function GiftGenie() {
         recipientId: activeRun.recipientId,
         interests: idea.interestIds,
         productType: idea.productType,
+        ...(idea.productKind ? { productKind: idea.productKind } : {}),
         brands: idea.product.product.brand ? [idea.product.product.brand] : [],
         intentId: idea.intentId,
         retailer: idea.product.bestOffer?.offer.providerId,
+        ...(typeof idea.price === 'number' ? { price: idea.price } : {}),
       });
 
-      let nextLedger = ledger;
-      for (const signal of signals) {
-        nextLedger = recordGiftInteraction({
-          recipientId: activeRun.recipientId,
-          dimension: signal.dimension,
-          key: signal.key,
-          action,
-        });
-      }
+      // One fold, one write, one notify — a vote touches up to seven rows.
+      const nextLedger = recordGiftVote({ recipientId: activeRun.recipientId, action, signals });
 
       setSaved((current) => {
         const next = new Set(current);
@@ -358,7 +351,7 @@ export default function GiftGenie() {
 
       rerank(activeRun, { ledger: nextLedger });
     },
-    [activeRun, ledger, rerank]
+    [activeRun, rerank]
   );
 
   const handleSubmit = useCallback(
@@ -403,7 +396,7 @@ export default function GiftGenie() {
   const editing = editor?.mode === 'edit' ? recipients.find((r) => r.id === editor.id) : undefined;
 
   return (
-    <div className="max-w-6xl mx-auto px-4 sm:px-6 py-8 sm:py-10">
+    <div className="mx-auto max-w-[1400px] px-4 py-8 sm:px-6 sm:py-10">
       <header className="mb-6">
         <div className="flex items-center gap-3">
           <span className="flex h-11 w-11 items-center justify-center rounded-2xl bg-blue-100 text-blue-600 dark:bg-blue-900/40 dark:text-blue-300">
@@ -439,9 +432,14 @@ export default function GiftGenie() {
         </div>
       </header>
 
-      <div className="grid gap-6 lg:grid-cols-12">
+      <div className="grid gap-6 lg:grid-cols-[minmax(260px,300px)_minmax(0,1fr)] xl:gap-8">
         {/* ── Recipients ───────────────────────────────────────────── */}
-        <section className="lg:col-span-4" aria-label="Gift recipients">
+        {/* Pinned while the ideas column scrolls: switching recipient is the
+            most frequent action on this page. */}
+        <section
+          className="lg:sticky lg:top-6 lg:max-h-[calc(100dvh-3rem)] lg:self-start lg:overflow-y-auto lg:pr-1"
+          aria-label="Gift recipients"
+        >
           <div className="flex items-center justify-between mb-3">
             <h2 className="text-sm font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400">
               Shopping for
@@ -532,7 +530,7 @@ export default function GiftGenie() {
         </section>
 
         {/* ── Ideas / editor ───────────────────────────────────────── */}
-        <section className="lg:col-span-8" aria-label="Gift ideas">
+        <section className="min-w-0" aria-label="Gift ideas">
           {editor && (
             <GiftRecipientWizard
               key={editor.mode === 'edit' ? editor.id : 'new'}
@@ -582,93 +580,6 @@ export default function GiftGenie() {
                 </button>
               </div>
 
-              {/* Controls: semantic opt-in + free text + type filter */}
-              <div className="mb-4 space-y-3 rounded-2xl border border-gray-200 p-4 dark:border-[#2b2b2b]">
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => loadSemanticModel()}
-                    disabled={semantic.status === 'loading'}
-                    className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium transition-colors ${
-                      semantic.status === 'ready'
-                        ? 'border-emerald-400 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300'
-                        : 'border-gray-300 text-gray-600 hover:border-gray-400 dark:border-[#3a3a3a] dark:text-gray-300'
-                    }`}
-                  >
-                    <BrainCircuit size={14} />
-                    {semantic.status === 'ready'
-                      ? `Semantic search on · ${activeModelSummary().label} (${semantic.backend})`
-                      : semantic.status === 'loading'
-                        ? `Loading ${activeModelSummary().label}… ${Math.round(semantic.progress * 100)}%`
-                        : semantic.status === 'failed'
-                          ? 'Semantic search unavailable — using keywords'
-                          : `Enable semantic search · ${activeModelSummary().label} (~${activeModelSummary().sizeMB.toFixed(0)} MB, once)`}
-                  </button>
-
-                  <label className="inline-flex items-center gap-1.5 rounded-full border border-gray-200 px-3 py-1.5 text-xs text-gray-600 dark:border-[#3a3a3a] dark:text-gray-300">
-                    <input
-                      type="checkbox"
-                      checked={allowParts}
-                      onChange={(event) => {
-                        setAllowParts(event.target.checked);
-                        if (activeRun) rerank(activeRun, { allowParts: event.target.checked });
-                      }}
-                      className="accent-blue-600"
-                    />
-                    <SlidersHorizontal size={13} />
-                    Show replacement parts
-                  </label>
-                </div>
-
-                <label className="block">
-                  <span className="mb-1 block text-xs font-medium text-gray-600 dark:text-gray-300">
-                    Anything else about them? (optional — used for semantic matching only)
-                  </span>
-                  <input
-                    value={context}
-                    onChange={(event) => setContext(event.target.value)}
-                    placeholder="e.g. cozy baking afternoons, tiny apartment kitchen"
-                    className="w-full rounded-xl border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 outline-none focus:border-blue-500 dark:border-[#3a3a3a] dark:bg-[#1c1c1c] dark:text-white"
-                  />
-                </label>
-
-                <div className="flex flex-wrap items-center gap-2">
-                  <input
-                    value={trendQuestion}
-                    onChange={(event) => setTrendQuestion(event.target.value)}
-                    onKeyDown={(event) => {
-                      if (event.key === 'Enter') {
-                        event.preventDefault();
-                        void askTrends();
-                      }
-                    }}
-                    placeholder='Ask trends: "what jewelry is popular for women in their 30s?"'
-                    aria-label="Ask a trend question"
-                    className="min-w-0 flex-1 rounded-xl border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 outline-none focus:border-amber-500 dark:border-[#3a3a3a] dark:bg-[#1c1c1c] dark:text-white"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => void askTrends()}
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-amber-600 px-3 py-2 text-xs font-semibold text-white hover:bg-amber-700"
-                  >
-                    <TrendingUp size={13} /> Ask trends
-                  </button>
-                  {trends && (
-                    <span className="text-[11px] text-gray-400 dark:text-gray-500">
-                      manifest {trends.manifest.updatedAt.slice(0, 10)} ({trends.source}
-                      {trends.ageDays > 7 ? `, ${trends.ageDays}d old` : ''})
-                    </span>
-                  )}
-                </div>
-
-                {semantic.status === 'failed' && (
-                  <p className="text-xs text-amber-600 dark:text-amber-400">
-                    The local model could not load ({semantic.error}). Keyword matching is being
-                    used instead — nothing is sent to a server either way.
-                  </p>
-                )}
-              </div>
-
               {error && (
                 <p
                   role="alert"
@@ -676,20 +587,6 @@ export default function GiftGenie() {
                 >
                   <AlertCircle size={16} className="mt-0.5 shrink-0" /> {error}
                 </p>
-              )}
-
-              {trendAnswer && (
-                <div className="mb-4">
-                  <TrendAnswerCard
-                    question={trendAnswer.question}
-                    answer={trendAnswer.answer}
-                    onUseInSearch={() => {
-                      const terms = trendAnswer.answer.matches.map((match) => match.term);
-                      setContext((current) => [current, ...terms].filter(Boolean).join(', '));
-                      setTrendAnswer(null);
-                    }}
-                  />
-                </div>
               )}
 
               {!activeRun && !busy && (

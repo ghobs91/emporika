@@ -14,11 +14,36 @@
 //    for search. This is per recipient and gift-specific.
 
 import type { ProductType } from './product-type';
+import { priceBand } from '@/lib/learning';
 
 export const LEDGER_STORAGE_KEY = 'emporika-gift-ledger:v1';
 
 export type LedgerAction = 'clicked' | 'saved' | 'dismissed';
-export type LedgerDimension = 'interest' | 'brand' | 'productType' | 'intent' | 'retailer';
+
+/**
+ * What a vote is about. Every dimension is per recipient, because "not for
+ * Grandma" says nothing about "not for my nephew".
+ *
+ * `productKind` is the shared taxonomy from `search/product-type.ts` (candles,
+ * headphones, shoes, …) as opposed to `productType`, which is only the gift
+ * shape (main/consumable/accessory). Kind is the axis that generalises across
+ * searches: downvoting a Smart TV teaches nothing about headphones, but it does
+ * count against the next television from a different query.
+ * `priceBand` reuses the same bands as the shopper's own profile
+ * (`lib/learning.ts`), so "this person's gifts should feel substantial" is
+ * learned from votes rather than assumed.
+ */
+export const LEDGER_DIMENSIONS = [
+  'interest',
+  'brand',
+  'productType',
+  'productKind',
+  'priceBand',
+  'intent',
+  'retailer',
+] as const;
+
+export type LedgerDimension = (typeof LEDGER_DIMENSIONS)[number];
 
 /** Weight per interaction. Dismissal is deliberately the strongest. */
 export const ACTION_WEIGHT: Record<LedgerAction, number> = {
@@ -171,6 +196,74 @@ export function isSuppressed(score: number): boolean {
   return score <= -0.8;
 }
 
+/**
+ * How many votes a key has, split by direction and decayed.
+ *
+ * Decayed counts rather than raw ones: a vote from a year ago should not outvote
+ * one from this morning, and Thompson sampling on stale evidence would keep
+ * re-exploring a kind the shopper has long since settled on.
+ */
+export interface LedgerEvidence {
+  /** Decayed count of positive votes (clicked + saved). */
+  up: number;
+  /** Decayed count of negative votes. */
+  down: number;
+  /** `up - down`, rounded to 4dp — the raw number behind `affinity`'s tanh. */
+  net: number;
+  /** `up + down`: whether this key has been voted on at all. */
+  total: number;
+}
+
+export function evidence(
+  ledger: Ledger,
+  input: { recipientId: string; dimension: LedgerDimension; key: string },
+  now = Date.now()
+): LedgerEvidence {
+  const key = input.key.trim().toLowerCase();
+  let up = 0;
+  let down = 0;
+
+  for (const row of ledger.rows) {
+    if (row.recipientId !== input.recipientId) continue;
+    if (row.dimension !== input.dimension || row.key !== key) continue;
+    const decay = decayFactor(row.lastAt, now);
+    up += (row.counts.clicked + row.counts.saved) * decay;
+    down += row.counts.dismissed * decay;
+  }
+
+  const round = (value: number): number => Math.round(value * 10_000) / 10_000;
+  return { up: round(up), down: round(down), net: round(up - down), total: round(up + down) };
+}
+
+/**
+ * Undo one vote on one key (pure).
+ *
+ * Counts are decremented rather than recomputed, so undoing the second of two
+ * downvotes leaves the first one standing. A row that reaches zero on every
+ * action is dropped, which is what makes "undo" actually undo instead of
+ * leaving a silent row behind.
+ */
+export function revertSignal(
+  ledger: Ledger,
+  input: { recipientId: string; dimension: LedgerDimension; key: string; action: LedgerAction }
+): Ledger {
+  const key = input.key.trim().toLowerCase();
+  if (!key) return ledger;
+
+  const rows = ledger.rows.map((row) => ({ ...row, counts: { ...row.counts } }));
+  const index = rows.findIndex(
+    (row) => row.recipientId === input.recipientId && row.dimension === input.dimension && row.key === key
+  );
+  if (index < 0) return ledger;
+
+  const counts = rows[index].counts;
+  if (counts[input.action] <= 0) return ledger;
+  counts[input.action] -= 1;
+
+  const empty = counts.clicked === 0 && counts.saved === 0 && counts.dismissed === 0;
+  return { version: 1, rows: empty ? rows.filter((_, i) => i !== index) : rows };
+}
+
 // ── Storage adapter ────────────────────────────────────────────────────
 
 function emptyCounts(): Record<LedgerAction, number> {
@@ -194,6 +287,11 @@ function toRow(value: unknown): LedgerRow | null {
     return null;
   }
 
+  // An unknown dimension is a row nothing can score, so it is dropped rather
+  // than silently carried forward across versions.
+  if (!(LEDGER_DIMENSIONS as readonly string[]).includes(row.dimension)) return null;
+  const dimension = row.dimension as LedgerDimension;
+
   if (row.counts && typeof row.counts === 'object') {
     const counts = emptyCounts();
     for (const action of ['clicked', 'saved', 'dismissed'] as LedgerAction[]) {
@@ -202,7 +300,7 @@ function toRow(value: unknown): LedgerRow | null {
     }
     return {
       recipientId: row.recipientId,
-      dimension: row.dimension as LedgerDimension,
+      dimension,
       key: row.key,
       counts,
       lastAt: row.lastAt,
@@ -215,7 +313,7 @@ function toRow(value: unknown): LedgerRow | null {
     if (!(action in ACTION_WEIGHT)) return null;
     return {
       recipientId: row.recipientId,
-      dimension: row.dimension as LedgerDimension,
+      dimension,
       key: row.key,
       counts: { ...emptyCounts(), [action]: row.count },
       lastAt: row.lastAt,
@@ -234,7 +332,6 @@ export function sanitizeLedger(raw: unknown): Ledger {
     rows: rows.map(toRow).filter((row): row is LedgerRow => row !== null),
   };
 }
-
 let cachedRaw: string | null = null;
 let cachedLedger: Ledger = emptyLedger();
 const listeners = new Set<() => void>();
@@ -298,6 +395,52 @@ export function recordGiftInteraction(input: {
   return saveLedger(recordSignal(getLedgerSnapshot(), input));
 }
 
+/**
+ * Record one vote across every dimension it touches, in a single write.
+ *
+ * A vote touches up to seven rows. Calling `recordGiftInteraction` per row meant
+ * seven `localStorage` writes and seven subscription notifications per click —
+ * and because every notification re-renders the grid, voting felt sluggish on a
+ * phone. One fold, one write, one notify.
+ */
+export function recordGiftVote(input: {
+  recipientId: string;
+  action: LedgerAction;
+  signals: ReadonlyArray<{ dimension: LedgerDimension; key: string }>;
+  at?: number;
+}): Ledger {
+  const at = input.at ?? Date.now();
+  let next = getLedgerSnapshot();
+  for (const signal of input.signals) {
+    next = recordSignal(next, {
+      recipientId: input.recipientId,
+      dimension: signal.dimension,
+      key: signal.key,
+      action: input.action,
+      at,
+    });
+  }
+  return saveLedger(next);
+}
+
+/** Undo one vote across the same dimensions, in a single write. */
+export function revertGiftVote(input: {
+  recipientId: string;
+  action: LedgerAction;
+  signals: ReadonlyArray<{ dimension: LedgerDimension; key: string }>;
+}): Ledger {
+  let next = getLedgerSnapshot();
+  for (const signal of input.signals) {
+    next = revertSignal(next, {
+      recipientId: input.recipientId,
+      dimension: signal.dimension,
+      key: signal.key,
+      action: input.action,
+    });
+  }
+  return saveLedger(next);
+}
+
 export function clearLedger(recipientId?: string): Ledger {
   const current = getLedgerSnapshot();
   const next = recipientId
@@ -306,21 +449,28 @@ export function clearLedger(recipientId?: string): Ledger {
   return saveLedger(next);
 }
 
-/** Signals derived from one idea, for `recordGiftInteraction`. */
+/** Signals derived from one idea, for `recordGiftVote` / `revertGiftVote`. */
 export function signalsForIdea(input: {
   recipientId: string;
   interests: readonly string[];
   productType: ProductType;
+  /** Shared taxonomy kind (`search/product-type.ts`), e.g. `candles`. */
+  productKind?: string;
   brands: readonly string[];
   intentId: string;
   retailer?: string;
+  /** Absolute price, turned into a band with the profile's own bands. */
+  price?: number;
 }): Array<{ dimension: LedgerDimension; key: string }> {
   const signals: Array<{ dimension: LedgerDimension; key: string }> = [
     { dimension: 'productType', key: input.productType },
     { dimension: 'intent', key: input.intentId },
   ];
+  if (input.productKind) signals.push({ dimension: 'productKind', key: input.productKind });
   for (const interest of input.interests) signals.push({ dimension: 'interest', key: interest });
   for (const brand of input.brands) signals.push({ dimension: 'brand', key: brand });
   if (input.retailer) signals.push({ dimension: 'retailer', key: input.retailer });
+  const band = priceBand(input.price);
+  if (band) signals.push({ dimension: 'priceBand', key: band });
   return signals;
 }

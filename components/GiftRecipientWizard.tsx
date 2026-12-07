@@ -5,25 +5,17 @@
 // Five questions, one per screen, modelled on the onboarding on Shop's gift
 // shop: relation → age → category → interests → the optional extras.
 //
+// Visually it follows the same sheet: a violet full-screen card, one huge
+// question per screen, outlined pills instead of labelled fields, and a
+// single dark button that says what happens next.
+//
 // The wizard is only a faster way to fill `RecipientDraft`. It computes no
 // searches and sends nothing: the resulting profile is stored in this
 // browser exactly like one created by the old flat form, and the interest
 // chips are narrowed by `wizardInterests()` in `search/gift/wizard.ts`.
 
-import { useMemo, useState } from 'react';
-import {
-  ArrowLeft,
-  ArrowRight,
-  Baby,
-  Check,
-  Gift,
-  Heart,
-  HeartHandshake,
-  Sparkles,
-  Users,
-  X,
-  type LucideIcon,
-} from 'lucide-react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { Check, ChevronLeft, Sparkles, X } from 'lucide-react';
 import type { RecipientDraft } from '@/lib/gift-recipients';
 import { getRetailerInfo } from '@/lib/retailer';
 import { PROVIDER_IDS } from '@/search/gift/recipient-schema';
@@ -38,7 +30,6 @@ import {
   RELATION_LABELS,
   WIZARD_AGE_OPTIONS,
   WIZARD_STEPS,
-  WIZARD_STEP_LABELS,
   categoryOptions,
   exploreLabel,
   wizardInterests,
@@ -53,23 +44,15 @@ import type {
 } from '@/search/gift/types';
 import type { RetailerSource } from '@/types/unified';
 
-const RELATION_ICONS: Record<RecipientRelation, LucideIcon> = {
-  partner: Heart,
-  child: Baby,
-  friend: Users,
-  parent: HeartHandshake,
-  other: Gift,
-};
+const SHEET = 'bg-[#5c5fc8]';
 
-const cardBase =
-  'rounded-2xl border p-4 text-left transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500';
-const cardIdle =
-  'border-gray-200 hover:border-gray-400 dark:border-[#2b2b2b] dark:hover:border-gray-500';
-const cardActive =
-  'border-blue-500 bg-blue-50 dark:border-blue-500 dark:bg-blue-950/40';
+const pillBase =
+  'inline-flex shrink-0 items-center gap-2 rounded-full border px-5 py-2.5 text-[15px] font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-white/70';
+const pillIdle = 'border-white/55 bg-transparent text-white hover:border-white hover:bg-white/10';
+const pillActive = 'border-white bg-white text-[#3f43a0]';
 
-const inputClass =
-  'w-full rounded-xl border border-gray-300 bg-white px-3 py-2.5 text-sm text-gray-900 outline-none focus:border-blue-500 dark:border-[#3a3a3a] dark:bg-[#1c1c1c] dark:text-white';
+const fieldClass =
+  'w-full rounded-2xl border border-white/35 bg-white/10 px-4 py-3 text-sm text-white placeholder:text-white/45 outline-none transition-colors focus:border-white/80';
 
 export default function GiftRecipientWizard({
   initial,
@@ -95,6 +78,10 @@ export default function GiftRecipientWizard({
   const [excludedProviders, setExcludedProviders] = useState<string[]>(() => [
     ...(initial?.excludedProviders ?? []),
   ]);
+
+  const titleId = useId();
+  const sheetRef = useRef<HTMLDivElement>(null);
+  const nameRef = useRef<HTMLInputElement>(null);
 
   const step = WIZARD_STEPS[stepIndex];
   const trimmedName = name.trim();
@@ -151,368 +138,404 @@ export default function GiftRecipientWizard({
     setStepIndex((current) => current + 1);
   };
 
-  const goBack = () => setStepIndex((current) => Math.max(0, current - 1));
+  const goBack = useCallback(
+    () => setStepIndex((current) => Math.max(0, current - 1)),
+    []
+  );
 
   const toggleInterest = (id: InterestId) =>
     setInterests((current) =>
       current.includes(id) ? current.filter((entry) => entry !== id) : [...current, id]
     );
 
+  // The sheet owns the viewport while it is open: no scrolling behind it, and
+  // Escape backs out one step at a time before it closes.
+  useEffect(() => {
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = previousOverflow;
+    };
+  }, []);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.stopPropagation();
+      if (stepIndex > 0) goBack();
+      else onCancel();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [goBack, onCancel, stepIndex]);
+
+  // Step 1 asks for a nickname, so the answer starts focused — typing fills
+  // the sheet instead of hunting for a field.
+  useEffect(() => {
+    if (step === 'relation') nameRef.current?.focus();
+  }, [step]);
+
+  const lastStep = stepIndex === WIZARD_STEPS.length - 1;
+
   return (
-    <form
-      onSubmit={(event) => {
-        event.preventDefault();
-        goNext();
-      }}
-      className="mb-6 overflow-hidden rounded-2xl border border-gray-200 dark:border-[#2b2b2b]"
-    >
-      {/* Header: title + progress + close */}
-      <div className="border-b border-gray-200 px-5 py-4 dark:border-[#2b2b2b]">
-        <div className="flex items-center justify-between gap-3">
-          <div>
-            <p className="text-[11px] font-medium uppercase tracking-wide text-gray-400 dark:text-gray-500">
-              {initial ? `Editing ${initial.name}` : 'New gift recipient'}
-            </p>
-            <p className="text-sm font-semibold text-gray-900 dark:text-white">
-              Step {stepIndex + 1} of {WIZARD_STEPS.length} · {WIZARD_STEP_LABELS[step]}
-            </p>
+    <div className="fixed inset-0 z-50 flex items-stretch justify-center sm:items-center sm:p-6">
+      <button
+        type="button"
+        aria-label="Close gift recipient setup"
+        tabIndex={-1}
+        onClick={onCancel}
+        className="absolute inset-0 cursor-default bg-black/60 backdrop-blur-sm"
+      />
+
+      <div
+        ref={sheetRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        className={`relative flex h-full w-full max-w-[560px] flex-col overflow-hidden ${SHEET} text-white shadow-2xl sm:h-auto sm:max-h-[92dvh] sm:rounded-[2.25rem]`}
+      >
+        {/* Circular back / close, exactly where Shopify puts them */}
+        <div className="flex shrink-0 items-center justify-between px-5 pt-5 sm:px-7 sm:pt-7">
+          <button
+            type="button"
+            onClick={goBack}
+            aria-label="Previous question"
+            className={`flex h-11 w-11 items-center justify-center rounded-full border border-white/45 text-white transition-colors hover:bg-white/15 focus:outline-none focus-visible:ring-2 focus-visible:ring-white/70 ${
+              stepIndex === 0 ? 'invisible' : ''
+            }`}
+          >
+            <ChevronLeft size={20} />
+          </button>
+
+          <div className="flex gap-1.5" aria-hidden="true">
+            {WIZARD_STEPS.map((entry, index) => (
+              <span
+                key={entry}
+                className={`h-1.5 rounded-full transition-all duration-300 ${
+                  index === stepIndex
+                    ? 'w-6 bg-white'
+                    : index < stepIndex
+                      ? 'w-1.5 bg-white/70'
+                      : 'w-1.5 bg-white/30'
+                }`}
+              />
+            ))}
           </div>
+
           <button
             type="button"
             onClick={onCancel}
-            aria-label="Close wizard"
-            className="rounded-lg p-1 text-gray-400 hover:bg-gray-100 hover:text-gray-700 dark:hover:bg-[#2a2a2a]"
+            aria-label="Close gift recipient setup"
+            className="flex h-11 w-11 items-center justify-center rounded-full border border-white/45 text-white transition-colors hover:bg-white/15 focus:outline-none focus-visible:ring-2 focus-visible:ring-white/70"
           >
-            <X size={16} />
+            <X size={20} />
           </button>
         </div>
-        <div
-          className="mt-3 h-1.5 overflow-hidden rounded-full bg-gray-100 dark:bg-[#2a2a2a]"
-          role="progressbar"
-          aria-valuemin={1}
-          aria-valuemax={WIZARD_STEPS.length}
-          aria-valuenow={stepIndex + 1}
-          aria-label="Wizard progress"
+
+        {/* The question itself */}
+        <form
+          onSubmit={(event) => {
+            event.preventDefault();
+            goNext();
+          }}
+          className="flex min-h-0 flex-1 flex-col"
         >
-          <div
-            className="h-full rounded-full bg-blue-600 transition-[width] duration-300"
-            style={{ width: `${((stepIndex + 1) / WIZARD_STEPS.length) * 100}%` }}
-          />
-        </div>
-      </div>
+          <div className="min-h-0 flex-1 overflow-y-auto px-6 pb-10 pt-7 sm:px-9 sm:pt-9">
+            {step === 'relation' && (
+              <div className="text-center">
+                <h2
+                  id={titleId}
+                  className="text-[2rem] font-black leading-[1.08] tracking-tight sm:text-[2.75rem]"
+                >
+                  {'Who are you '}
+                  <br />
+                  shopping for?
+                </h2>
+                <p className="mt-4 text-[15px] text-white/75">
+                  We’ll find the right gift guides for them.
+                </p>
 
-      <div className="px-5 py-6">
-        {step === 'relation' && (
-          <div>
-            <h2 className="text-lg font-semibold text-gray-900 dark:text-white">
-              Shopping for someone special?
-            </h2>
-            <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">
-              Start with who they are. We’ll use that to pick the interests worth asking about.
-            </p>
+                <label className="mt-10 block">
+                  <span className="sr-only">What do you call them?</span>
+                  <input
+                    ref={nameRef}
+                    required
+                    value={name}
+                    onChange={(event) => setName(event.target.value)}
+                    placeholder="Add their nickname"
+                    autoComplete="off"
+                    maxLength={60}
+                    className="w-full border-b border-transparent bg-transparent pb-1 text-center text-2xl font-bold text-white caret-white outline-none placeholder:text-white/55 focus:border-white/40 sm:text-[1.75rem]"
+                  />
+                </label>
 
-            <div className="mt-4 grid gap-2 sm:grid-cols-3">              {(Object.keys(RELATION_LABELS) as RecipientRelation[]).map((id) => {
-                const Icon = RELATION_ICONS[id];
-                const active = relation === id;
-                return (
-                  <button
-                    key={id}
-                    type="button"
-                    aria-pressed={active}
-                    onClick={() => setRelation(id)}
-                    className={`${cardBase} ${active ? cardActive : cardIdle}`}
-                  >
-                    <span className="flex items-center gap-2">
-                      <Icon
-                        size={18}
-                        className={
-                          active ? 'text-blue-600 dark:text-blue-400' : 'text-gray-500 dark:text-gray-400'
-                        }
-                      />
-                      <span className="text-sm font-semibold text-gray-900 dark:text-white">
+                <div className="mt-9 flex flex-wrap justify-center gap-2.5">
+                  {(Object.keys(RELATION_LABELS) as RecipientRelation[]).map((id) => {
+                    const active = relation === id;
+                    return (
+                      <button
+                        key={id}
+                        type="button"
+                        aria-pressed={active}
+                        title={RELATION_HINTS[id]}
+                        onClick={() => setRelation(id)}
+                        className={`${pillBase} ${active ? pillActive : pillIdle}`}
+                      >
+                        {active && <Check size={15} />}
                         {RELATION_LABELS[id]}
-                      </span>
-                    </span>
-                    <span className="mt-1 block text-xs text-gray-500 dark:text-gray-400">
-                      {RELATION_HINTS[id]}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
+                      </button>
+                    );
+                  })}
+                </div>
 
-            {relation === null && (
-              <p className="mt-2 text-[11px] text-gray-400 dark:text-gray-500">
-                Pick one and add a name to continue.
-              </p>
+                {relation === null && trimmedName.length === 0 && (
+                  <p className="mt-6 text-xs text-white/55">
+                    Pick one and add a name to continue.
+                  </p>
+                )}
+              </div>
             )}
 
-            <label className="mt-5 block">
-              <span className="mb-1 block text-xs font-medium text-gray-600 dark:text-gray-300">
-                What do you call them?
-              </span>
-              <input
-                required
-                value={name}
-                onChange={(event) => setName(event.target.value)}
-                placeholder="e.g. Priya, Mom, my nephew Leo"
-                autoComplete="off"
-                maxLength={60}
-                className={inputClass}
-              />
-              <span className="mt-1 block text-[11px] text-gray-400 dark:text-gray-500">
-                Saved on this device only — it labels their gift profile.
-              </span>
-            </label>
-          </div>
-        )}
+            {step === 'age' && (
+              <div className="text-center">
+                <h2
+                  id={titleId}
+                  className="text-[2rem] font-black leading-[1.08] tracking-tight sm:text-[2.75rem]"
+                >
+                  {'How old is '}
+                  <br />
+                  {displayName}?
+                </h2>
+                <p className="mt-4 text-[15px] text-white/75">
+                  A range is enough — it decides what’s appropriate, not what you’ll see elsewhere.
+                </p>
 
-        {step === 'age' && (
-          <div>
-            <h2 className="text-lg font-semibold text-gray-900 dark:text-white">
-              How old is {displayName}?
-            </h2>
-            <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">
-              An age range is enough. It decides which gift ideas are appropriate, not what you’ll
-              see elsewhere.
-            </p>
+                <div className="mt-9 flex flex-wrap justify-center gap-2.5">
+                  {WIZARD_AGE_OPTIONS.map((option) => {
+                    const active = bracket === option.id;
+                    return (
+                      <button
+                        key={option.id}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => setBracket(option.id)}
+                        className={`${pillBase} ${active ? pillActive : pillIdle}`}
+                      >
+                        {active && <Check size={15} />}
+                        <span className="flex flex-col items-start leading-tight">
+                          {option.label}
+                          <span
+                            className={`text-[11px] font-medium ${active ? 'text-[#3f43a0]/70' : 'text-white/55'}`}
+                          >
+                            {option.detail}
+                          </span>
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
-            <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-3">
-              {WIZARD_AGE_OPTIONS.map((option) => {
-                const active = bracket === option.id;
-                return (
-                  <button
-                    key={option.id}
-                    type="button"
-                    aria-pressed={active}
-                    onClick={() => setBracket(option.id)}
-                    className={`${cardBase} ${active ? cardActive : cardIdle} px-3 py-2.5`}
-                  >
-                    <span className="block text-sm font-semibold text-gray-900 dark:text-white">
-                      {option.label}
-                    </span>
-                    <span className="block text-xs text-gray-500 dark:text-gray-400">
-                      {option.detail}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        )}
+            {step === 'category' && (
+              <div className="text-center">
+                <h2
+                  id={titleId}
+                  className="text-[2rem] font-black leading-[1.08] tracking-tight sm:text-[2.75rem]"
+                >
+                  {'Pick a category '}
+                  <br />
+                  for {displayName}.
+                </h2>
+                <p className="mt-4 text-[15px] text-white/75">Let’s narrow down the search.</p>
 
-        {step === 'category' && (
-          <div>
-            <h2 className="text-lg font-semibold text-gray-900 dark:text-white">
-              Pick a category for {displayName}.
-            </h2>
-            <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">
-              This narrows the gift ideas. “All” is a fine answer — it just searches the wider
-              range.
-            </p>
+                <div className="mt-10 flex flex-wrap justify-center gap-2.5">
+                  {categoryOptions(relation ?? 'other').map((option) => {
+                    const active = gender === option.gender;
+                    return (
+                      <button
+                        key={`${option.gender}-${option.label}`}
+                        type="button"
+                        aria-pressed={active}
+                        title={option.hint}
+                        onClick={() => setGender(option.gender)}
+                        className={`${pillBase} ${active ? pillActive : pillIdle}`}
+                      >
+                        {active && <Check size={15} />}
+                        {option.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
-            <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-4">
-              {categoryOptions(relation ?? 'other').map((option) => {
-                const active = gender === option.gender;
-                return (
-                  <button
-                    key={`${option.gender}-${option.label}`}
-                    type="button"
-                    aria-pressed={active}
-                    onClick={() => setGender(option.gender)}
-                    className={`${cardBase} ${active ? cardActive : cardIdle} px-3 py-2.5`}
-                  >
-                    <span className="block text-sm font-semibold text-gray-900 dark:text-white">
-                      {option.label}
-                    </span>
-                    <span className="block text-xs text-gray-500 dark:text-gray-400">
-                      {option.hint}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        )}
+            {step === 'interests' && (
+              <div className="text-center">
+                <h2
+                  id={titleId}
+                  className="text-[2rem] font-black leading-[1.08] tracking-tight sm:text-[2.75rem]"
+                >
+                  {`What’s ${displayName} `}
+                  <br />
+                  interested in?
+                </h2>
 
-        {step === 'interests' && (
-          <div>
-            <h2 className="text-lg font-semibold text-gray-900 dark:text-white">
-              What’s {displayName} interested in?
-            </h2>
-            <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">
-              {shortlist.length} ideas worth asking about for{' '}
-              {relation === 'child'
-                ? 'a child'
-                : relation
-                  ? `a ${RELATION_LABELS[relation].toLowerCase()}`
-                  : 'this person'}{' '}
-              this age. Pick any, or skip.
-            </p>
+                <div className="mt-7 space-y-5">
+                  {grouped.map(([group, list]) => (
+                    <div key={group}>
+                      <p className="mb-2 text-[10px] uppercase tracking-[0.12em] text-white/45">
+                        {INTEREST_GROUP_LABELS[group] ?? group}
+                      </p>
+                      <div className="flex flex-wrap justify-center gap-2">
+                        {list.map((interest) => {
+                          const active = selected.includes(interest.id);
+                          return (
+                            <button
+                              key={interest.id}
+                              type="button"
+                              aria-pressed={active}
+                              onClick={() => toggleInterest(interest.id)}
+                              title={interest.teaser}
+                              className={`inline-flex items-center gap-1.5 rounded-full border px-4 py-2 text-sm font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-white/70 ${
+                                active
+                                  ? 'border-white bg-white text-[#3f43a0]'
+                                  : 'border-white/55 text-white hover:border-white hover:bg-white/10'
+                              }`}
+                            >
+                              {active && <Check size={13} />}
+                              {interest.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
 
-            <div className="mt-4 space-y-3">
-              {grouped.map(([group, list]) => (
-                <div key={group}>
-                  <p className="mb-1.5 text-[11px] uppercase tracking-wide text-gray-400 dark:text-gray-500">
-                    {INTEREST_GROUP_LABELS[group] ?? group}
-                  </p>
-                  <div className="flex flex-wrap gap-1.5">
-                    {list.map((interest) => {
-                      const active = selected.includes(interest.id);
+            {step === 'extras' && (
+              <div className="text-center">
+                <h2
+                  id={titleId}
+                  className="text-[2rem] font-black leading-[1.08] tracking-tight sm:text-[2.75rem]"
+                >
+                  {'Anything else '}
+                  <br />
+                  about {displayName}?
+                </h2>
+                <p className="mt-4 text-[15px] text-white/75">
+                  Both optional. A budget caps every search; a retailer you leave out stays out.
+                </p>
+
+                <label className="mx-auto mt-9 block max-w-xs text-left">
+                  <span className="mb-1.5 block text-xs font-medium text-white/70">
+                    Budget ceiling (optional)
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <span className="text-sm text-white/60">$</span>
+                    <input
+                      type="number"
+                      min={1}
+                      step="1"
+                      value={budget}
+                      onChange={(event) => setBudget(event.target.value)}
+                      placeholder="No ceiling"
+                      className={fieldClass}
+                    />
+                  </div>
+                </label>
+
+                <fieldset className="mt-7">
+                  <legend className="mb-2.5 text-xs font-medium text-white/70">
+                    Leave out these retailers (optional)
+                  </legend>
+                  <div className="flex flex-wrap justify-center gap-2">
+                    {PROVIDER_IDS.map((id) => {
+                      const active = excludedProviders.includes(id);
                       return (
                         <button
-                          key={interest.id}
+                          key={id}
                           type="button"
                           aria-pressed={active}
-                          onClick={() => toggleInterest(interest.id)}
-                          title={interest.teaser}
-                          className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs transition-colors ${
+                          onClick={() =>
+                            setExcludedProviders((current) =>
+                              active
+                                ? current.filter((entry) => entry !== id)
+                                : [...current, id]
+                            )
+                          }
+                          className={`rounded-full border px-4 py-1.5 text-xs font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-white/70 ${
                             active
-                              ? 'border-blue-500 bg-blue-600 text-white'
-                              : 'border-gray-200 text-gray-600 hover:border-gray-400 dark:border-[#3a3a3a] dark:text-gray-300 dark:hover:border-gray-500'
+                              ? 'border-white/80 bg-white/15 text-white line-through'
+                              : 'border-white/45 text-white/85 hover:border-white hover:bg-white/10'
                           }`}
                         >
-                          {active && <Check size={11} />}
-                          {interest.label}
+                          {getRetailerInfo(id as RetailerSource).label}
                         </button>
                       );
                     })}
                   </div>
+                </fieldset>
+
+                <div className="mx-auto mt-7 max-w-sm rounded-2xl bg-white/10 px-4 py-3 text-xs text-white/80">
+                  <p className="font-semibold text-white">
+                    {relation ? `${RELATION_LABELS[relation]} · ` : ''}
+                    {AGE_BRACKET_LABELS[bracket]} · {GENDER_LABELS[gender]}
+                  </p>
+                  <p className="mt-1">
+                    {selected.length > 0
+                      ? `${selected.length} interest${selected.length === 1 ? '' : 's'}: ${shortlist
+                          .filter((interest) => selected.includes(interest.id))
+                          .map((interest) => interest.label)
+                          .join(', ')}`
+                      : 'No interests picked — searches will cover the whole category.'}
+                    {budget.trim() !== '' && Number.parseFloat(budget) > 0
+                      ? ` · under $${Math.round(Number.parseFloat(budget))}`
+                      : ''}
+                  </p>
                 </div>
-              ))}
-            </div>
-
-            {selected.length > 0 && (
-              <p className="mt-3 text-xs text-gray-500 dark:text-gray-400">
-                {selected.length} selected ·{' '}
-                {shortlist
-                  .filter((interest) => selected.includes(interest.id))
-                  .map((interest) => interest.label)
-                  .join(', ')}
-              </p>
+              </div>
             )}
           </div>
-        )}
 
-        {step === 'extras' && (
-          <div>
-            <h2 className="text-lg font-semibold text-gray-900 dark:text-white">
-              Anything else about {displayName}?
-            </h2>
-            <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">
-              Both optional. A budget caps every search; leaving a retailer out keeps it out of
-              their profile for good.
+          {/* One button, and it says what happens next */}
+          <div className="relative shrink-0 px-5 pb-6 pt-3 sm:px-7 sm:pb-7">
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-x-0 -top-10 h-10 bg-gradient-to-t from-[#5c5fc8] to-transparent"
+            />
+            <p className="mb-3 text-center text-xs text-white/55">
+              {step === 'interests'
+                ? `${shortlist.length} interests to explore`
+                : `Step ${stepIndex + 1} of ${WIZARD_STEPS.length}`}
             </p>
-
-            <label className="mt-4 block max-w-xs">
-              <span className="mb-1 block text-xs font-medium text-gray-600 dark:text-gray-300">
-                Budget ceiling (optional)
-              </span>
-              <div className="flex items-center gap-2">
-                <span className="text-sm text-gray-500 dark:text-gray-400">$</span>
-                <input
-                  type="number"
-                  min={1}
-                  step="1"
-                  value={budget}
-                  onChange={(event) => setBudget(event.target.value)}
-                  placeholder="No ceiling"
-                  className={inputClass}
-                />
-              </div>
-            </label>
-
-            <fieldset className="mt-5">
-              <legend className="mb-2 text-xs font-medium text-gray-600 dark:text-gray-300">
-                Leave out these retailers (optional)
-              </legend>
-              <div className="flex flex-wrap gap-1.5">
-                {PROVIDER_IDS.map((id) => {
-                  const active = excludedProviders.includes(id);
-                  return (
-                    <button
-                      key={id}
-                      type="button"
-                      aria-pressed={active}
-                      onClick={() =>
-                        setExcludedProviders((current) =>
-                          active
-                            ? current.filter((entry) => entry !== id)
-                            : [...current, id]
-                        )
-                      }
-                      className={`rounded-full border px-2.5 py-1 text-xs transition-colors ${
-                        active
-                          ? 'border-red-400 bg-red-50 text-red-700 line-through dark:border-red-800 dark:bg-red-950/40 dark:text-red-300'
-                          : 'border-gray-200 text-gray-600 hover:border-gray-400 dark:border-[#3a3a3a] dark:text-gray-300 dark:hover:border-gray-500'
-                      }`}
-                    >
-                      {getRetailerInfo(id as RetailerSource).label}
-                    </button>
-                  );
-                })}
-              </div>
-            </fieldset>
-
-            <div className="mt-5 rounded-xl bg-gray-50 px-4 py-3 text-xs text-gray-600 dark:bg-[#1c1c1c] dark:text-gray-300">
-              <p className="font-medium text-gray-900 dark:text-white">
-                {relation ? `${RELATION_LABELS[relation]} · ` : ''}
-                {AGE_BRACKET_LABELS[bracket]} · {GENDER_LABELS[gender]}
-              </p>
-              <p className="mt-1">
-                {selected.length > 0
-                  ? `Interests: ${shortlist
-                      .filter((interest) => selected.includes(interest.id))
-                      .map((interest) => interest.label)
-                      .join(', ')}`
-                  : 'No interests picked — searches will cover the whole category.'}
-                {budget.trim() !== '' && Number.parseFloat(budget) > 0
-                  ? ` · under $${Math.round(Number.parseFloat(budget))}`
-                  : ''}
-              </p>
-            </div>
-          </div>
-        )}
-      </div>
-
-      {/* Footer navigation */}
-      <div className="flex items-center justify-between gap-3 border-t border-gray-200 px-5 py-4 dark:border-[#2b2b2b]">
-        <button
-          type="button"
-          onClick={goBack}
-          disabled={stepIndex === 0}
-          className="inline-flex items-center gap-1.5 rounded-full px-3 py-2 text-sm font-medium text-gray-600 transition-colors hover:bg-gray-100 disabled:invisible dark:text-gray-300 dark:hover:bg-[#242424]"
-        >
-          <ArrowLeft size={15} /> Back
-        </button>
-
-        <div className="flex items-center gap-2">
-          {step === 'interests' && (
-            <button
-              type="button"
-              onClick={() => setStepIndex((current) => current + 1)}
-              className="rounded-full px-3 py-2 text-sm font-medium text-gray-500 hover:bg-gray-100 dark:text-gray-400 dark:hover:bg-[#242424]"
-            >
-              Skip
-            </button>
-          )}
-          <button
-            type="submit"
-            disabled={!canContinue}
-            className="inline-flex items-center gap-1.5 rounded-full bg-blue-600 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-blue-700 disabled:opacity-50"
-          >
-            {stepIndex === WIZARD_STEPS.length - 1 ? (
-              <>
-                <Sparkles size={15} /> {exploreLabel(trimmedName || 'them')}
-              </>
-            ) : (
-              <>
-                Next <ArrowRight size={15} />
-              </>
+            {step === 'interests' && (
+              <button
+                type="button"
+                onClick={() => setStepIndex((current) => current + 1)}
+                className="mb-2 w-full text-center text-xs font-medium text-white/60 underline-offset-2 hover:text-white hover:underline"
+              >
+                Skip interests
+              </button>
             )}
-          </button>
-        </div>
+            <button
+              type="submit"
+              disabled={!canContinue}
+              className="flex w-full items-center justify-center gap-2 rounded-full bg-[#141414] px-6 py-4 text-[15px] font-bold text-[#f6f1e7] transition-colors hover:bg-black focus:outline-none focus-visible:ring-2 focus-visible:ring-white/70 disabled:opacity-45"
+            >
+              {lastStep ? (
+                <>
+                  <Sparkles size={16} /> {exploreLabel(trimmedName || 'them')}
+                </>
+              ) : (
+                'Next'
+              )}
+            </button>
+          </div>
+        </form>
       </div>
-    </form>
+    </div>
   );
 }

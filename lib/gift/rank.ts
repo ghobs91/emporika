@@ -16,9 +16,17 @@
 
 import { budgetFit, type BudgetFit } from './budget';
 import { dedupeListings } from './dedupe';
-import { affinity, isSuppressed, type Ledger } from './ledger';
-import { classifyProductType, type ProductType } from './product-type';
+import { affinity, evidence, isSuppressed, type Ledger, type LedgerDimension } from './ledger';
+import { applyExploration, planExploration } from './explore';
+import {
+  PRODUCT_TYPE_LABELS,
+  classifyProductType,
+  type ProductType,
+} from './product-type';
 import { semanticScore } from './semantic';
+import { priceBand } from '@/lib/learning';
+import { OTHER_PRODUCT_TYPE, productTypeOf } from '@/search/product-type';
+import { diversifyByKey, evenShare } from '@/search/diversity';
 
 // ── Inputs ─────────────────────────────────────────────────────────────
 
@@ -80,6 +88,105 @@ export const RANK_WEIGHTS = {
 /** Neutral semantic score: neither rewarded nor punished when disabled. */
 const SEMANTIC_NEUTRAL = 0.5;
 
+/**
+ * How the learned affinity is composed.
+ *
+ * These sum to 1, and the blend is a *weighted mean over the dimensions that
+ * have evidence* — not over all seven. That distinction matters: dividing by
+ * seven meant a single downvote on "candles" landed at 0.26 of the intended
+ * effect, and the shopper could vote five times without the order changing.
+ *
+ * Weights follow how far a signal generalises: the kind of thing ("televisions")
+ * and the search ("gifts for a movie buff") transfer to products you have not
+ * seen; a brand transfers within itself; a retailer or price band is the weakest
+ * hint available and stays a tiebreak.
+ */
+export const AFFINITY_WEIGHTS: Record<LedgerDimension, number> = {
+  productKind: 0.26,
+  intent: 0.22,
+  interest: 0.2,
+  brand: 0.16,
+  productType: 0.08,
+  priceBand: 0.05,
+  retailer: 0.03,
+};
+
+/** Dimension where repeated downvotes hide the idea, not just demote it. */
+type SuppressingDimension = 'intent' | 'interest' | 'productKind';
+
+const SUPPRESSING_DIMENSIONS: ReadonlySet<LedgerDimension> = new Set<LedgerDimension>([
+  'intent',
+  'interest',
+  'productKind',
+]);
+
+/**
+ * Downvotes needed before a dimension may hide ideas.
+ *
+ * Three taps is the floor everywhere, and a whole interest takes four. Measured
+ * in the browser: two dismissals inside one wide search hid all 14 of its
+ * ideas, and three dismissals of coffee cards hid every coffee idea in the
+ * grid — over-hiding is worse than under-hiding, because a hidden card can
+ * never earn a counter-vote. The decayed score must also be past
+ * `isSuppressed`; the count alone is not enough.
+ *
+ * Demotion still happens on the first vote (via the affinity weight), so a
+ * single "not for them" always pushes that search down the grid.
+ */
+const SUPPRESSION_MIN_DOWNVOTES: Partial<Record<SuppressingDimension, number>> = {
+  intent: 3,
+  interest: 4,
+  productKind: 3,
+};
+
+/** Dimensions worth explaining to the shopper (gift shape says nothing). */
+const EXPLAINED_DIMENSIONS: ReadonlySet<LedgerDimension> = new Set<LedgerDimension>([
+  'productKind',
+  'intent',
+  'interest',
+  'brand',
+  'priceBand',
+  'retailer',
+]);
+
+/** Value at which a vote is worth explaining to the shopper. */
+const REASON_THRESHOLD = 0.25;
+
+/**
+ * Fixed mass in the affinity denominator, in the same units as
+ * `AFFINITY_WEIGHTS`.
+ *
+ * Normalising by the evidence that *exists* would give a single retailer vote
+ * the full score (its own 0.03/0.03 = 1), so one "not from Walmart" would wipe
+ * out every Walmart idea. A constant prior instead means: one kind vote reaches
+ * ~0.5, a retailer vote ~0.1, and all six dimensions together ~0.8.
+ */
+const PRIOR_WEIGHT = 0.25;
+
+/** Added to the denominator so kinds never score a flat ±1. */
+export function weightAffinity(weighted: number, weightSum: number): number {
+  if (weightSum <= 0) return 0;
+  return weighted / (PRIOR_WEIGHT + weightSum);
+}
+
+/** Price bands in the shopper's words — `under-25` is not a phrase a person uses. */
+export function priceBandLabel(band: string): string {
+  switch (band) {
+    case 'under-25':
+      return 'gifts under $25';
+    case '25-100':
+      return '$25–100 gifts';
+    case '100-250':
+      return '$100–250 gifts';
+    case '250-500':
+      return '$250–500 gifts';
+    case '500-plus':
+      return '$500+ gifts';
+    default:
+      return `${band.replace(/-/g, '–')} gifts`;
+  }
+}
+
 /** Multiplier applied by product type. Accessories are demoted, not hidden. */
 const TYPE_MULTIPLIER: Record<ProductType, number> = {
   main: 1,
@@ -87,6 +194,19 @@ const TYPE_MULTIPLIER: Record<ProductType, number> = {
   accessory: 0.86,
   replacement_part: 0.35,
 };
+
+/**
+ * Cards one kind may take before the balanced fill starts.
+ *
+ * The affinity bonus moves a liked kind's whole supply to the head, so without
+ * a bound three upvotes turned a 60-card grid into three kinds — the shopper's
+ * own votes became a filter they never asked for. Two is the same soft cap the
+ * home rows use (`DEFAULT_MAX_PER_TYPE`): a few of a good thing, then something
+ * else. Soft, because a thin pool must still fill the grid — the balanced fill
+ * takes from the kind with the fewest cards so far, so an upvoted kind keeps
+ * its advantage in *order*, never in volume.
+ */
+export const MAX_PER_KIND = 2;
 
 /** Server position → 0–1. Half weight by position 10, a fifth by position 50. */
 export function relevanceFromPosition(position: number): number {
@@ -102,6 +222,8 @@ export function interestFromIntentId(intentId: string): string | null {
 export interface RankedIdea extends IdeaInput {
   productType: ProductType;
   productTypeReason: string;
+  /** Shared taxonomy kind (`search/product-type.ts`), when it recognises the title. */
+  productKind?: string;
   interestIds: string[];
   price?: number;
   budget: BudgetFit;
@@ -109,8 +231,12 @@ export interface RankedIdea extends IdeaInput {
   semantic: number | null;
   /** −1..1 decayed affinity for this recipient. */
   affinity: number;
+  /** Why the affinity is what it is, in the shopper's words. */
+  learned: string[];
   /** Best matching trend term, when the manifest had one. */
   trend?: { score: number; term: string; category: string };
+  /** Set when the idea was promoted as a new kind for this recipient. */
+  exploration?: { kind: string; reason: string };
   score: number;
   /** Set when the idea is hidden from the main grid. */
   hiddenBy?: 'dismissed' | 'replacement_part' | 'age_excluded';
@@ -128,6 +254,8 @@ export interface RankResult {
   bundles: Bundle[];
   hidden: { dismissed: number; replacementParts: number; ageExcluded: number };
   duplicatesRemoved: number;
+  /** How many ideas were promoted as new kinds for this recipient. */
+  explored: number;
 }
 
 // ── Ranking ────────────────────────────────────────────────────────────
@@ -155,27 +283,76 @@ export function rankGiftIdeas(input: IdeaInput[], options: RankOptions): RankRes
       )
     );
 
-    const typeAffinity = affinity(
-      options.ledger,
-      { recipientId: options.recipientId, dimension: 'productType', key: type },
-      now
-    );
-    const intentAffinity = affinity(
-      options.ledger,
-      { recipientId: options.recipientId, dimension: 'intent', key: idea.intentId },
-      now
-    );
-    // Interest-level affinity: the spec's "jewelry keeps getting dismissed"
-    // signal, applied per interest the idea belongs to.
-    const interestAffinities = interestIds.map((id) =>
-      affinity(options.ledger, { recipientId: options.recipientId, dimension: 'interest', key: id }, now)
-    );
-    const interestAffinity =
-      interestAffinities.length > 0
-        ? interestAffinities.reduce((sum, value) => sum + value, 0) / interestAffinities.length
-        : 0;
+    const title = idea.product.product.title;
+    // The shared taxonomy, when it recognises the title. `other` is not a kind —
+    // recording it would let "miscellaneous" accumulate votes of its own.
+    const kindOf = productTypeOf({ name: title });
+    const productKind = kindOf === 'other' ? undefined : kindOf;
+    const band = priceBand(price);
 
-    const ideaAffinity = typeAffinity * 0.45 + intentAffinity * 0.35 + interestAffinity * 0.2;
+    // Every dimension a vote can touch, scored here. Brand and retailer used to
+    // be *recorded* by `signalsForIdea` and never read, so upvoting a brand had
+    // no effect on that brand's other products.
+    const parts: Array<{ dimension: LedgerDimension; key: string; label: string; value: number }> = [];
+    const push = (dimension: LedgerDimension, key: string, label: string, value: number): void => {
+      if (Number.isFinite(value)) parts.push({ dimension, key, label, value });
+    };
+    const score = (dimension: LedgerDimension, key: string): number =>
+      affinity(options.ledger, { recipientId: options.recipientId, dimension, key }, now);
+
+    if (productKind) push('productKind', productKind, productKind.replace(/-/g, ' '), score('productKind', productKind));
+    // The query, not the label: combo/gender intents are labelled by cohort
+    // ("Adult (26–40)"), which is not what the shopper voted on.
+    push('intent', idea.intentId, idea.intentQuery, score('intent', idea.intentId));
+    for (const id of interestIds) push('interest', id, id.replace(/-/g, ' '), score('interest', id));
+    const brand = idea.product.product.brand;
+    if (brand) push('brand', brand, brand, score('brand', brand));
+    push('productType', type, PRODUCT_TYPE_LABELS[type].toLowerCase(), score('productType', type));
+    if (band) push('priceBand', band, priceBandLabel(band), score('priceBand', band));
+    const retailer = idea.product.bestOffer?.offer.providerId;
+    if (retailer) push('retailer', retailer, retailer, score('retailer', retailer));
+
+    // Weighted mean over the dimensions that have evidence, softened by a fixed
+    // prior so one narrow signal cannot own the whole score.
+    let weightSum = 0;
+    let weighted = 0;
+    const seenByPart = new Map<string, ReturnType<typeof evidence>>();
+    for (const part of parts) {
+      const seen = evidence(
+        options.ledger,
+        { recipientId: options.recipientId, dimension: part.dimension, key: part.key },
+        now
+      );
+      seenByPart.set(`${part.dimension}|${part.key}`, seen);
+      if (seen.total === 0) continue;
+      const weight = AFFINITY_WEIGHTS[part.dimension];
+      weighted += part.value * weight;
+      weightSum += weight;
+    }
+    const ideaAffinity = weightAffinity(weighted, weightSum);
+
+    // Explain the affinity only when it is strong enough to have moved a card.
+    const learned: string[] = [];
+    for (const part of parts) {
+      if (!EXPLAINED_DIMENSIONS.has(part.dimension)) continue;
+      if (Math.abs(part.value) < REASON_THRESHOLD) continue;
+      const seen = seenByPart.get(`${part.dimension}|${part.key}`);
+      const votes = Math.max(1, Math.round(part.value > 0 ? (seen?.up ?? 0) : (seen?.down ?? 0)));
+      learned.push(`${part.value > 0 ? 'Upvoted' : 'Downvoted'} ${part.label} ${votes}×`);
+    }
+
+    // Suppression needs repeated evidence, and how much depends on how far the
+    // dimension generalises. Two dismissals of a specific search is a decision;
+    // two of an *interest* would otherwise wipe out every idea under it, which
+    // is how a grid loses the thing the recipient actually likes.
+    const suppressed = parts.some((part) => {
+      const minimum = SUPPRESSION_MIN_DOWNVOTES[part.dimension as SuppressingDimension];
+      if (minimum === undefined) return false;
+      if (!SUPPRESSING_DIMENSIONS.has(part.dimension)) return false;
+      if (!isSuppressed(part.value)) return false;
+      const seen = seenByPart.get(`${part.dimension}|${part.key}`);
+      return (seen?.down ?? 0) >= minimum;
+    });
 
     // Trend boost: a title that *is* a trending concept counts fully; a product
     // from a search that is trending counts at 70%, because the listing itself
@@ -196,26 +373,30 @@ export function rankGiftIdeas(input: IdeaInput[], options: RankOptions): RankRes
 
     let hiddenBy: RankedIdea['hiddenBy'];
     // Suppression is intentionally narrow: one "not for them" hides that idea
-    // (the UI filters it immediately), while hiding a whole *search* or
-    // *interest* needs repeated evidence. Product type only ever demotes.
-    const title = idea.product.product.title.toLowerCase();
+    // (the UI filters it immediately), while hiding a whole search, interest or
+    // kind needs repeated evidence. Brand, retailer, price band and gift shape
+    // only ever demote — hiding a brand outright on two votes is how a good
+    // brand disappears for a year.
+    const lowerTitle = title.toLowerCase();
     const ageExcluded = (options.exclusions ?? []).some((term) =>
-      title.includes(term.toLowerCase())
+      lowerTitle.includes(term.toLowerCase())
     );
 
     if (ageExcluded) hiddenBy = 'age_excluded';
     else if (type === 'replacement_part' && !allowParts) hiddenBy = 'replacement_part';
-    else if (isSuppressed(intentAffinity) || isSuppressed(interestAffinity)) hiddenBy = 'dismissed';
+    else if (suppressed) hiddenBy = 'dismissed';
 
     return {
       ...idea,
       productType: type,
       productTypeReason: reason,
+      ...(productKind ? { productKind } : {}),
       interestIds,
       price,
       budget: fit,
       semantic,
       affinity: ideaAffinity,
+      learned,
       trend: trendScore > 0 && trend ? { score: trendScore, term: trend.term, category: trend.category } : undefined,
       score: base * TYPE_MULTIPLIER[type],
       hiddenBy,
@@ -232,8 +413,48 @@ export function rankGiftIdeas(input: IdeaInput[], options: RankOptions): RankRes
   unique.sort((a, b) => b.score - a.score || a.position - b.position);
   const visible = unique.filter((idea) => !idea.hiddenBy);
 
+  // 3b. Bound how much of the grid any one kind may take. Votes reorder the
+  //     grid; they do not get to narrow it to the kinds already liked. The cap
+  //     is the pool's even share rather than a constant, because the affinity
+  //     bonus does not only lift a liked kind to the top — it lifts *all* of
+  //     that kind's supply, so a constant head-only cap left the surplus to
+  //     fill the rest of the grid. Cards beyond the share are dropped, which is
+  //     the only way the mix can change; the grid loses a couple of duplicates
+  //     of the same kind, never a kind.
+  const kindOf = (idea: RankedIdea) => idea.productKind ?? OTHER_PRODUCT_TYPE;
+  const distinctKinds = new Set(visible.map(kindOf)).size;
+  const cap = Math.max(MAX_PER_KIND, evenShare(visible.length, distinctKinds));
+  const mixed = diversifyByKey(visible, {
+    keyOf: kindOf,
+    maxPerKey: cap,
+    limit: visible.length,
+  });
+
+  // 4. Reserve a few slots for kinds this recipient has never voted on, so the
+  //    grid cannot collapse into "more of what they already liked".
+  const bestPerKind = new Map<string, RankedIdea>();
+  for (const idea of mixed) {
+    if (idea.productKind && !bestPerKind.has(idea.productKind)) {
+      bestPerKind.set(idea.productKind, idea);
+    }
+  }
+  const picks = planExploration({
+    candidates: Array.from(bestPerKind.values()).map((idea) => ({
+      id: idea.product.product.canonicalId,
+      kind: idea.productKind as string,
+    })),
+    ledger: options.ledger,
+    recipientId: options.recipientId,
+    total: mixed.length,
+    now,
+  });
+  const ordered: RankedIdea[] = applyExploration(
+    mixed.map((idea) => ({ ...idea, id: idea.product.product.canonicalId })),
+    picks
+  );
+
   return {
-    ideas: visible,
+    ideas: ordered,
     bundles: buildBundles(visible, options),
     hidden: {
       dismissed: unique.filter((idea) => idea.hiddenBy === 'dismissed').length,
@@ -241,6 +462,7 @@ export function rankGiftIdeas(input: IdeaInput[], options: RankOptions): RankRes
       ageExcluded: unique.filter((idea) => idea.hiddenBy === 'age_excluded').length,
     },
     duplicatesRemoved: deduped.removed.length,
+    explored: picks.length,
   };
 }
 
