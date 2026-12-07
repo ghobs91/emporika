@@ -35,6 +35,9 @@ export interface SnapshotStore {
 
 const BLOBS_STORE = 'emporika-deals';
 
+/** A store op slower than this is worth a line in the platform logs. */
+const SLOW_BLOBS_OP_MS = 750;
+
 /** Where the file driver keeps state, one JSON document per named store. */
 function stateDir(): string {
   return process.env.EMPORIKA_STATE_DIR || path.join(process.cwd(), 'data', 'state');
@@ -160,16 +163,44 @@ function createBlobsStore(name: string): SnapshotStore {
     return pending;
   };
 
+  /**
+   * A Blobs round-trip is the one cost here that belongs to the host, not to
+   * this repository, and it has already been observed to outlast a serverless
+   * function ceiling: `/api/trending` on Netlify logged the co-visitation
+   * snapshot read and then died 28s later inside bandit state access
+   * (2026-12-07), with no error to show for it. Logging the op, the key and the
+   * duration is what turns that into a diagnosis instead of a guess.
+   */
+  const timedOp = (op: 'get' | 'set', key: string) => {
+    const startedAt = Date.now();
+    return () => {
+      const took = Date.now() - startedAt;
+      if (took > SLOW_BLOBS_OP_MS) {
+        console.warn(`[snapshot-store] slow blobs ${op} ${name}/${key} took ${took}ms`);
+      }
+    };
+  };
+
   return {
     driver: 'netlify-blobs',
     async get<T>(key: string): Promise<T | null> {
-      const blobs = await store();
-      const value = await blobs.get(key, { type: 'json' });
-      return (value as T | null) ?? null;
+      const done = timedOp('get', key);
+      try {
+        const blobs = await store();
+        const value = await blobs.get(key, { type: 'json' });
+        return (value as T | null) ?? null;
+      } finally {
+        done();
+      }
     },
     async set<T>(key: string, value: T): Promise<void> {
-      const blobs = await store();
-      await blobs.setJSON(key, value);
+      const done = timedOp('set', key);
+      try {
+        const blobs = await store();
+        await blobs.setJSON(key, value);
+      } finally {
+        done();
+      }
     },
   };
 }
