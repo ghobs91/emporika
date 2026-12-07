@@ -3,6 +3,10 @@
     {
       "path": "/api/cron/refresh-costco",
       "schedule": "0 */1 * * *"
+    },
+    {
+      "path": "/api/cron/rebuild-covisitation",
+      "schedule": "17 * * * *"
     }
   ]
 }

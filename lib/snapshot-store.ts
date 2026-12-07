@@ -2,23 +2,30 @@
  * Small JSON key/value store used for the deals snapshot (price history and
  * first-seen timestamps).
  *
- * Two drivers, chosen at runtime:
+ * Three drivers, chosen at runtime:
  *
- *   - `netlify-blobs` — the durable one. Netlify injects `NETLIFY_BLOBS_CONTEXT`
- *     into the function runtime, and `@netlify/blobs` picks it up itself, so no
- *     credentials or site ids are read or configured here.
- *   - `memory` — a process-local fallback so `next dev` and tests behave the
- *     same way without a Netlify runtime. It is explicitly *not* durable: it is
- *     lost on restart and not shared between instances.
+ *   - `netlify-blobs` — the durable, shared one. Netlify injects
+ *     `NETLIFY_BLOBS_CONTEXT` into the function runtime, and `@netlify/blobs`
+ *     picks it up itself, so no credentials or site ids are read or configured
+ *     here.
+ *   - `file` — durable on one machine, one JSON document per named store. This
+ *     is what `next dev` and a self-hosted box use: recommendation and bandit
+ *     state has to survive a server restart, or a personalising system looks
+ *     like it never learns anything. It degrades to `memory` (with one warning)
+ *     if the directory is not writable.
+ *   - `memory` — a process-local fallback for tests. It is explicitly *not*
+ *     durable: lost on restart and not shared between instances.
  *
  * Callers never branch on the driver; they read and write the same JSON. That
- * keeps the deals pipeline identical in both environments, and means a missing
- * Blobs context degrades history instead of breaking the feed.
+ * keeps the deals pipeline identical in every environment, and means a missing
+ * Blobs context degrades durability instead of breaking the feed.
  */
 
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import path from 'node:path';
 import type { Store } from '@netlify/blobs';
 
-export type SnapshotDriver = 'netlify-blobs' | 'memory';
+export type SnapshotDriver = 'netlify-blobs' | 'file' | 'memory';
 
 export interface SnapshotStore {
   readonly driver: SnapshotDriver;
@@ -27,6 +34,17 @@ export interface SnapshotStore {
 }
 
 const BLOBS_STORE = 'emporika-deals';
+
+/** Where the file driver keeps state, one JSON document per named store. */
+function stateDir(): string {
+  return process.env.EMPORIKA_STATE_DIR || path.join(process.cwd(), 'data', 'state');
+}
+
+/** Named stores, so recommendation/bandit state cannot overwrite deal history. */
+export const STORE_NAMES = {
+  deals: BLOBS_STORE,
+  recommendations: 'emporika-recommendations',
+} as const;
 
 /**
  * Netlify sets this in the function runtime. Checking it (rather than a flag we
@@ -37,25 +55,107 @@ export function hasBlobsContext(): boolean {
   return Boolean(process.env.NETLIFY_BLOBS_CONTEXT);
 }
 
-const memory = new Map<string, unknown>();
+/** name → (key → value). Partitioned per named store. */
+const memory = new Map<string, Map<string, unknown>>();
 
-const memoryStore: SnapshotStore = {
-  driver: 'memory',
-  async get<T>(key: string): Promise<T | null> {
-    return (memory.get(key) as T | undefined) ?? null;
-  },
-  async set<T>(key: string, value: T): Promise<void> {
-    memory.set(key, value);
-  },
-};
+function memoryStore(name: string): SnapshotStore {
+  const bucket = (): Map<string, unknown> => {
+    const existing = memory.get(name);
+    if (existing) return existing;
+    const created = new Map<string, unknown>();
+    memory.set(name, created);
+    return created;
+  };
+  return {
+    driver: 'memory',
+    async get<T>(key: string): Promise<T | null> {
+      return (bucket().get(key) as T | undefined) ?? null;
+    },
+    async set<T>(key: string, value: T): Promise<void> {
+      bucket().set(key, value);
+    },
+  };
+}
 
-function createBlobsStore(): SnapshotStore {
+/**
+ * Durable-without-a-platform driver: one JSON object per named store.
+ *
+ * Netlify Blobs is durable and shared; this is durable and *local*. It exists
+ * because the alternative for `next dev`, a self-hosted box, or any host without
+ * a Blobs context is a memory map that silently drops every learned arm and
+ * every co-visitation snapshot on restart — the failure that makes a personalising
+ * system look like it never learns anything.
+ *
+ * Writes are read-modify-write on a single document, which is fine at this size
+ * (a few hundred KB) and keeps the store inspectable with `cat`.
+ */
+function createFileStore(name: string): SnapshotStore {
+  const file = () => path.join(stateDir(), `${name}.json`);
+  let fallback: SnapshotStore | null = null;
+
+  /**
+   * A read-only or missing state directory must not break the feed, so the
+   * first failure hands the rest of this process's traffic to the memory store.
+   * Deals history degrades; the page keeps rendering.
+   */
+  const degrade = (error: unknown): SnapshotStore => {
+    if (!fallback) {
+      fallback = memoryStore(name);
+      if (!loggedFallback) {
+        loggedFallback = true;
+        console.warn(
+          `[snapshot-store] file driver unavailable for ${name} (${error instanceof Error ? error.message : String(error)}); keeping state in memory for this process`
+        );
+      }
+    }
+    return fallback;
+  };
+
+  const read = async (): Promise<Record<string, unknown>> => {
+    const raw = await readFile(file(), 'utf8');
+    const parsed = JSON.parse(raw) as unknown;
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {};
+  };
+
+  return {
+    driver: 'file',
+    async get<T>(key: string): Promise<T | null> {
+      if (fallback) return fallback.get<T>(key);
+      try {
+        const values = await read();
+        return (values[key] as T | undefined) ?? null;
+      } catch (error) {
+        // A store that has never been written is the normal cold start.
+        if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return null;
+        return degrade(error).get<T>(key);
+      }
+    },
+    async set<T>(key: string, value: T): Promise<void> {
+      if (fallback) return fallback.set(key, value);
+      try {
+        let values: Record<string, unknown> = {};
+        try {
+          values = await read();
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') throw error;
+        }
+        values[key] = value;
+        await mkdir(path.dirname(file()), { recursive: true });
+        await writeFile(file(), JSON.stringify(values), 'utf8');
+      } catch (error) {
+        return degrade(error).set(key, value);
+      }
+    },
+  };
+}
+
+function createBlobsStore(name: string): SnapshotStore {
   // Imported lazily so the memory path (and unit tests) never load the SDK.
   let pending: Promise<Store> | null = null;
 
   const store = (): Promise<Store> => {
     if (!pending) {
-      pending = import('@netlify/blobs').then(({ getStore }) => getStore(BLOBS_STORE));
+      pending = import('@netlify/blobs').then(({ getStore }) => getStore(name));
     }
     return pending;
   };
@@ -74,26 +174,50 @@ function createBlobsStore(): SnapshotStore {
   };
 }
 
-let selected: SnapshotStore | null = null;
+const selected = new Map<string, SnapshotStore>();
+let loggedFallback = false;
 
-/** The store for this process; chosen once so the choice is logged once. */
-export function getSnapshotStore(): SnapshotStore {
-  if (selected) return selected;
-
-  if (hasBlobsContext()) {
-    selected = createBlobsStore();
-  } else {
-    selected = memoryStore;
-    console.info(
-      'Snapshot store: in-memory (no NETLIFY_BLOBS_CONTEXT). Deal history resets on restart; set it by running on Netlify.'
-    );
-  }
-
-  return selected;
+/**
+ * Driver for this process, decided synchronously because callers use the store
+ * synchronously.
+ *
+ * `EMPORIKA_STATE_DRIVER` wins (useful for pinning a host to blobs or file);
+ * otherwise Netlify's own context decides, tests get memory so they never touch
+ * the filesystem, and everything else gets the durable local file.
+ */
+function chooseDriver(): SnapshotDriver {
+  const explicit = process.env.EMPORIKA_STATE_DRIVER;
+  if (explicit === 'blobs' || explicit === 'netlify-blobs') return 'netlify-blobs';
+  if (explicit === 'file' || explicit === 'memory') return explicit;
+  if (hasBlobsContext()) return 'netlify-blobs';
+  if (process.env.NODE_ENV === 'test' || process.env.VITEST) return 'memory';
+  return 'file';
 }
 
-/** Test seam: forget the chosen store and any memory contents. */
+/**
+ * The store for this process; chosen once per name so the choice is logged once.
+ *
+ * Defaults to the deals store so existing callers are unchanged.
+ */
+export function getSnapshotStore(name: string = BLOBS_STORE): SnapshotStore {
+  const existing = selected.get(name);
+  if (existing) return existing;
+
+  const driver = chooseDriver();
+  const store =
+    driver === 'netlify-blobs'
+      ? createBlobsStore(name)
+      : driver === 'file'
+        ? createFileStore(name)
+        : memoryStore(name);
+
+  selected.set(name, store);
+  return store;
+}
+
+/** Test seam: forget the chosen stores and any memory contents. */
 export function resetSnapshotStore(): void {
-  selected = null;
+  selected.clear();
   memory.clear();
+  loggedFallback = false;
 }
