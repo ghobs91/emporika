@@ -158,7 +158,11 @@ function createBlobsStore(name: string): SnapshotStore {
 
   const store = (): Promise<Store> => {
     if (!pending) {
-      pending = import('@netlify/blobs').then(({ getStore }) => getStore(name));
+      const startedAt = Date.now();
+      pending = import('@netlify/blobs').then(({ getStore }) => {
+        console.log(`[snapshot-store] blobs SDK loaded for ${name} in ${Date.now() - startedAt}ms`);
+        return getStore(name);
+      });
     }
     return pending;
   };
@@ -170,9 +174,14 @@ function createBlobsStore(name: string): SnapshotStore {
    * snapshot read and then died 28s later inside bandit state access
    * (2026-12-07), with no error to show for it. Logging the op, the key and the
    * duration is what turns that into a diagnosis instead of a guess.
+   *
+   * The start line is the important half: an operation that never settles never
+   * reaches its own completion log, so a lone `start` with no result names the
+   * culprit, while timing alone could only ever report slow *successful* reads.
    */
   const timedOp = (op: 'get' | 'set', key: string) => {
     const startedAt = Date.now();
+    console.log(`[snapshot-store] blobs ${op} ${name}/${key} start`);
     return () => {
       const took = Date.now() - startedAt;
       if (took > SLOW_BLOBS_OP_MS) {
