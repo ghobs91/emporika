@@ -84,7 +84,17 @@ export async function chooseLead(params: {
 
   if (available.length <= 1) return fallback;
 
+  // Per-step timing, logged only when a step is slow. The persisted reads and
+  // writes live on whatever store the host provides, and on a Netlify cold
+  // invocation that round-trip was observed to outlast the platform's function
+  // ceiling while the retailer fetches had long finished (2026-12-07: the only
+  // surviving trace was 'Products grouped by department' with no 'Row leads'
+  // line, i.e. the request died inside this function). Splitting the cost into
+  // read/write makes that observable instead of inferred.
+  const startedAt = Date.now();
+
   const pinned = await loadDecision(params.sessionId, params.category, now);
+  const pinnedAt = Date.now();
   if (pinned) {
     const lead = available.find((candidate) => candidate === pinned.lead);
     // A pinned lead that no longer has products behind it is dropped rather
@@ -101,6 +111,7 @@ export async function chooseLead(params: {
 
   try {
     const state = await loadBanditState(now);
+    const stateAt = Date.now();
     const choice = selectArm(
       state,
       available.map((lead) => armId(params.category, lead)),
@@ -114,6 +125,12 @@ export async function chooseLead(params: {
     // Pin the decision for the rest of the UTC day: a row whose lead changes
     // under the shopper teaches the bandit from a click it did not cause.
     await saveDecision(params.sessionId, params.category, { lead, armId: choice.armId }, now);
+    const savedAt = Date.now();
+    if (savedAt - startedAt > SLOW_LEAD_MS) {
+      console.warn(
+        `[bandit] slow lead selection for ${params.category}: decisionRead=${pinnedAt - startedAt}ms banditRead=${stateAt - pinnedAt}ms decisionWrite=${savedAt - stateAt}ms`
+      );
+    }
     return {
       lead,
       armId: choice.armId,
@@ -125,6 +142,9 @@ export async function chooseLead(params: {
     return fallback;
   }
 }
+
+/** Above this, one lead selection is worth a warning in the platform logs. */
+const SLOW_LEAD_MS = 500;
 
 export interface BanditOutcomeSummary {
   arms: number;

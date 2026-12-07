@@ -23,10 +23,27 @@ import {
   type ArmSnapshot as BanditArmSnapshot,
 } from '@/search/recommendations/bandit-service';
 import type { Lead } from '@/search/recommendations/bandit';
+import { armId } from '@/search/recommendations/bandit';
+import { withinDeadline } from '@/lib/deadline';
 import { WalmartSearchResponse } from '@/types/walmart';
 
 /** Rows the home page paints, in display order. */
 const ROW_CATEGORIES = ['electronics', 'home', 'fashion', 'sports', 'toys'] as const;
+
+/**
+ * Wall-clock budget for everything that reads or writes the personalisation
+ * store (co-visitation snapshot + bandit state), measured from the start of the
+ * route.
+ *
+ * A lead is a preference, never a correctness requirement, so it must never be
+ * able to cost the shopper the page. Observed 2026-12-07 on Netlify: the
+ * retailer fetches finished in ~4s, `Products grouped by department` logged, and
+ * the request then died at the platform's 30s ceiling inside lead selection
+ * (`/api/trending` answered 502 with no `Row leads` line). The previous deploy
+ * without personalisation answered the same route in 8.8s. A deadline converts
+ * a slow store into the deterministic cold-start rows instead of a 502.
+ */
+const PERSONALISATION_BUDGET_MS = 5_000;
 
 // Set runtime config for serverless function
 export const runtime = 'nodejs';
@@ -343,10 +360,22 @@ export async function GET(request: Request) {
     // them — a new device, or a snapshot built from too little traffic — it is
     // the department's most-engaged items, i.e. a popularity signal, and the
     // response labels it as such.
+
+    // Every store-backed step below runs against one shared deadline so a slow
+    // platform store degrades to the cold-start rows instead of hanging the
+    // route past the function ceiling (see PERSONALISATION_BUDGET_MS).
+    const personalisationDeadline = Date.now() + PERSONALISATION_BUDGET_MS;
+    let personalisationFellBack = false;
+    const withinBudget = async <T,>(promise: Promise<T>, fallbackValue: T): Promise<T> => {
+      const outcome = await withinDeadline(promise, fallbackValue, personalisationDeadline - Date.now());
+      if (outcome.fellBack) personalisationFellBack = true;
+      return outcome.value;
+    };
+
     const covisHeads: CategoryHeads = {};
     let covisitationAvailable = false;
     try {
-      const snapshot = await loadCovisitationSnapshot();
+      const snapshot = await withinBudget(loadCovisitationSnapshot(), null);
       covisitationAvailable = Boolean(snapshot && Object.keys(snapshot.items).length > 0);
       if (snapshot) {
         for (const category of ROW_CATEGORIES) {
@@ -386,12 +415,24 @@ export async function GET(request: Request) {
       // 'catalog' always exists: the keyword-categorised base is the fallback.
       available.push('catalog');
 
-      const decision = await chooseLead({ category, sessionId, available });
+      const defaultLead = available[0] ?? 'catalog';
+      const startedAt = Date.now();
+      const decision = await withinBudget(chooseLead({ category, sessionId, available }), {
+        lead: defaultLead,
+        armId: armId(category, defaultLead),
+        sample: 0,
+        stats: { impressions: 0, clicks: 0, rate: 0.5 },
+      });
+      if (Date.now() - startedAt > 500) {
+        console.warn(`[trending] lead selection for ${category} took ${Date.now() - startedAt}ms`);
+      }
       leadByCategory[category] = decision.lead;
       armByCategory[category] = decision.armId;
       armStatsByCategory[category] = decision.stats;
     }
-    console.log('Row leads:', leadByCategory);
+    console.log(
+      `Row leads: ${JSON.stringify(leadByCategory)}${personalisationFellBack ? ' (personalisation budget exhausted; some rows used the default lead)' : ''}`
+    );
 
     // Each retailer's own popularity ranking is filed under the department it
     // was requested for, then interleaved a rank at a time so the head of a
@@ -459,7 +500,7 @@ export async function GET(request: Request) {
       // `?debug=1` exposes the learned state so a run can *show* that a click
       // moved the numbers. Nothing user-identifying lives here — arm ids and
       // Beta counts only.
-      ...(debug ? { debug: { arms: await banditView() } } : {}),
+      ...(debug ? { debug: { arms: await withinBudget(banditView(), {}) } } : {}),
       // Observability: which retailer supplied how many ranked items per row.
       heads: {
         shopify: headCounts(shopifyHeads),
