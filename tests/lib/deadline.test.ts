@@ -1,5 +1,34 @@
 import { describe, it, expect } from 'vitest';
-import { withinDeadline } from '@/lib/deadline';
+import { settleWithin, withinDeadline } from '@/lib/deadline';
+
+describe('settleWithin', () => {
+  it('reports the value when the operation settles in time', async () => {
+    await expect(settleWithin(Promise.resolve({ key: 1 }), 1_000)).resolves.toEqual({
+      settled: true,
+      value: { key: 1 },
+    });
+  });
+
+  it('reports not settled for an operation that never returns', async () => {
+    // Regression: reading a Blobs key absent from the edge cache never settled
+    // on Netlify (measured 2026-12-07), which killed /api/trending. The blob
+    // driver gives up here and treats the key as missing.
+    const never = new Promise<string>(() => {});
+    await expect(settleWithin(never, 10)).resolves.toEqual({ settled: false });
+  });
+
+  it('reports not settled instead of throwing on rejection', async () => {
+    await expect(settleWithin(Promise.reject(new Error('blobs down')), 1_000)).resolves.toEqual({
+      settled: false,
+    });
+  });
+
+  it('does not wait out the timeout when the operation is fast', async () => {
+    const startedAt = Date.now();
+    await settleWithin(Promise.resolve('ok'), 60_000);
+    expect(Date.now() - startedAt).toBeLessThan(1_000);
+  });
+});
 
 describe('withinDeadline', () => {
   it('returns the value and reports no fallback when the work is quick', async () => {

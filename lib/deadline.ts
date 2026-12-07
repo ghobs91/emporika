@@ -27,6 +27,42 @@ export interface DeadlineOutcome<T> {
 }
 
 /**
+ * Await `promise` for at most `timeoutMs`, reporting whether it settled.
+ *
+ * Unlike `withinDeadline` there is no fallback value to fake: a host call that
+ * neither resolves nor rejects is indistinguishable from a slow one until you
+ * give up on it, so the caller is told `settled: false` and decides what a
+ * missing value means (for a blob read: the key is absent). A rejection is
+ * reported the same way rather than thrown, because the storage layer already
+ * fails open at every call site.
+ */
+export function settleWithin<T>(
+  promise: Promise<T>,
+  timeoutMs: number
+): Promise<{ settled: true; value: T } | { settled: false }> {
+  return new Promise((resolve) => {
+    let done = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
+    const finish = (outcome: { settled: true; value: T } | { settled: false }) => {
+      if (done) return;
+      done = true;
+      if (timer) clearTimeout(timer);
+      resolve(outcome);
+    };
+
+    if (Number.isFinite(timeoutMs) && timeoutMs > 0) {
+      timer = setTimeout(() => finish({ settled: false }), timeoutMs);
+    }
+
+    promise.then(
+      (value) => finish({ settled: true, value }),
+      () => finish({ settled: false })
+    );
+  });
+}
+
+/**
  * Await `promise` for at most `remainingMs`, else return `fallback`.
  *
  * A rejection is treated like a timeout: the caller asked for a value it can

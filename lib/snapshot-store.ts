@@ -24,6 +24,7 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { Store } from '@netlify/blobs';
+import { settleWithin } from './deadline';
 
 export type SnapshotDriver = 'netlify-blobs' | 'file' | 'memory';
 
@@ -37,6 +38,19 @@ const BLOBS_STORE = 'emporika-deals';
 
 /** A store op slower than this is worth a line in the platform logs. */
 const SLOW_BLOBS_OP_MS = 750;
+
+/**
+ * A store op that has not settled by now is abandoned.
+ *
+ * This is the difference between a degraded feature and a dead page: the
+ * request keeps its budget and the callers' fail-open paths (a missing decision,
+ * empty arm statistics) take over. Chosen well under the trending route's 5s
+ * personalisation budget so a stalled read still leaves room to pick an arm.
+ */
+const BLOBS_OP_TIMEOUT_MS = 2_000;
+
+/** Read-your-writes, and no edge-cache lookup that can stall on a miss. */
+const STRONG = 'strong' as const;
 
 /** Where the file driver keeps state, one JSON document per named store. */
 function stateDir(): string {
@@ -159,9 +173,15 @@ function createBlobsStore(name: string): SnapshotStore {
   const store = (): Promise<Store> => {
     if (!pending) {
       const startedAt = Date.now();
+      // Strong consistency because the only reason this state exists is that a
+      // request a few seconds ago wrote it (a pinned lead, a decayed arm). An
+      // eventually-consistent read can miss that write, and — measured on
+      // Netlify 2026-12-07 — a read of a key absent from the edge cache can
+      // simply never settle, which is what turned `/api/trending` into a 502.
       pending = import('@netlify/blobs').then(({ getStore }) => {
+        const named = getStore({ name, consistency: STRONG });
         console.log(`[snapshot-store] blobs SDK loaded for ${name} in ${Date.now() - startedAt}ms`);
-        return getStore(name);
+        return named;
       });
     }
     return pending;
@@ -196,8 +216,17 @@ function createBlobsStore(name: string): SnapshotStore {
       const done = timedOp('get', key);
       try {
         const blobs = await store();
-        const value = await blobs.get(key, { type: 'json' });
-        return (value as T | null) ?? null;
+        const outcome = await settleWithin(
+          blobs.get(key, { type: 'json', consistency: STRONG }),
+          BLOBS_OP_TIMEOUT_MS
+        );
+        if (!outcome.settled) {
+          console.warn(
+            `[snapshot-store] blobs get ${name}/${key} did not settle in ${BLOBS_OP_TIMEOUT_MS}ms; treating it as missing`
+          );
+          return null;
+        }
+        return (outcome.value as T | null) ?? null;
       } finally {
         done();
       }
@@ -206,7 +235,12 @@ function createBlobsStore(name: string): SnapshotStore {
       const done = timedOp('set', key);
       try {
         const blobs = await store();
-        await blobs.setJSON(key, value);
+        const outcome = await settleWithin(blobs.setJSON(key, value), BLOBS_OP_TIMEOUT_MS);
+        if (!outcome.settled) {
+          console.warn(
+            `[snapshot-store] blobs set ${name}/${key} did not settle in ${BLOBS_OP_TIMEOUT_MS}ms; giving up on this write`
+          );
+        }
       } finally {
         done();
       }
