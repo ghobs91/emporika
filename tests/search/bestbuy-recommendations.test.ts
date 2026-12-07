@@ -332,6 +332,27 @@ describe('mergeCategoryHeads', () => {
     expect(merged.electronics.map((entry) => entry.id)).toEqual(['bestbuy-1', 'keyword-1']);
   });
 
+  it('gives the bandit-chosen lead first claim on overlapping ids', () => {
+    // Live failure: the covisitation head held the TV wall mount that Best Buy
+    // also recommends, so it was claimed and filtered out before the lead was
+    // rotated into place. The row still reported `lead: covisitation` while
+    // opening with a Best Buy card.
+    const merged = mergeCategoryHeads(
+      { ...empty(), electronics: [product('keyword-1', 'walmart')] },
+      [
+        { electronics: [product('shared-mount'), product('bestbuy-2')] },
+        { electronics: [product('shared-mount', 'shopify'), product('rec-2', 'shopify')] },
+      ],
+      6,
+      { leadByCategory: { electronics: 'covisitation' }, headSources: ['bestbuy', 'covisitation'] }
+    );
+
+    expect(merged.electronics[0].id).toBe('shared-mount');
+    // Claimed by the lead source, so it appears exactly once.
+    expect(merged.electronics.filter((entry) => entry.id === 'shared-mount')).toHaveLength(1);
+    expect(merged.electronics.map((entry) => entry.id)).toContain('rec-2');
+  });
+
   it('leaves a category untouched when no retailer head covers it', () => {
     const merged = mergeCategoryHeads(
       { ...empty(), fashion: [product('shopify-1', 'shopify')] },

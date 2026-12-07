@@ -30,6 +30,7 @@
 
 import { bestBuyAPI } from '@/lib/bestbuy';
 import { productTitleKey } from '@/search/title-key';
+import { DEFAULT_MAX_PER_TYPE, diversifyRow } from '@/search/diversity';
 import { normalizeBestBuyTrendingProduct, type UnifiedProduct } from '@/types/unified';
 import type { ProductCategory } from '@/types/categories';
 import type {
@@ -294,6 +295,27 @@ function dedupeRowTitles(products: UnifiedProduct[]): UnifiedProduct[] {
   });
 }
 
+export interface MergeOptions {
+  /**
+   * Max cards of one product type in the painted head of a row (default 2).
+   * This is the guard against the observed "electronics is all headphones /
+   * fashion is all shoes" failure: a single deep shelf from one retailer used
+   * to fill an entire row.
+   */
+  maxPerType?: number;
+  /**
+   * Bandit-chosen lead source per row. The matching head set claims item ids
+   * first and is interleaved first, so its top card opens the row; the other
+   * sets still follow a rank at a time. Claiming first matters because the
+   * sets overlap — a recommendation is very often also a retailer's popular
+   * pick, and rotating after claiming silently dropped the lead's items as
+   * duplicates. An unknown/missing lead keeps the priority order of `headSets`.
+   */
+  leadByCategory?: Partial<Record<ProductCategory, string>>;
+  /** Source id per head set, positionally aligned with `headSets`. */
+  headSources?: Array<string | undefined>;
+}
+
 /**
  * Interleave each source's best items into a category row, then let the
  * keyword-categorised remainder fill in behind them.
@@ -311,12 +333,18 @@ function dedupeRowTitles(products: UnifiedProduct[]): UnifiedProduct[] {
  * - `all` is rebuilt by interleaving the merged category heads, so the
  *   combined row is not "every electronics item, then every home item".
  * - Rows are capped at `limit`; nothing is padded.
+ * - Each row is finally reordered by `diversifyRow`, which caps repeats of a
+ *   single product type in the painted head. Interleaving alone does not stop
+ *   a row that *only* has headphones from being twelve headphones.
  */
 export function mergeCategoryHeads(
   base: Record<ProductCategory, UnifiedProduct[]>,
   headSets: Array<Partial<Record<ProductCategory, UnifiedProduct[]>>>,
-  limit: number = CATEGORY_ROW_LIMIT
+  limit: number = CATEGORY_ROW_LIMIT,
+  options: MergeOptions = {}
 ): Record<ProductCategory, UnifiedProduct[]> {
+  const maxPerType = options.maxPerType ?? DEFAULT_MAX_PER_TYPE;
+
   const merged: Record<ProductCategory, UnifiedProduct[]> = {
     electronics: [],
     home: [],
@@ -326,11 +354,42 @@ export function mergeCategoryHeads(
     all: [],
   };
 
+  // Index of the head set that should open each row, from the bandit.
+  const leadIndexByCategory = new Map<ProductCategory, number>();
+  const lead = options.leadByCategory;
+  if (lead && options.headSources) {
+    for (const category of ['electronics', 'home', 'fashion', 'sports', 'toys'] as const) {
+      const wanted = lead[category];
+      if (!wanted) continue;
+      const index = options.headSources.indexOf(wanted);
+      // Only meaningful when that source actually supplied something for the row.
+      if (index >= 0 && (headSets[index]?.[category]?.length ?? 0) > 0) {
+        leadIndexByCategory.set(category, index);
+      }
+    }
+  }
+
   for (const category of ['electronics', 'home', 'fashion', 'sports', 'toys'] as const) {
     const lists: UnifiedProduct[][] = [];
     const claimed = new Set<string>();
 
-    for (const heads of headSets) {
+    // Claim order: the bandit's chosen lead goes first, then the rest in their
+    // own priority order. This is not cosmetic. Claiming used to run in fixed
+    // priority order and the lead was only *rotated* afterwards, so a
+    // co-visitation head whose items also appeared in Best Buy's head was
+    // filtered out as duplicates before rotation — the row then opened with a
+    // Best Buy card while the response still reported `lead: covisitation`
+    // (observed live). The leading source must get first refusal on ids.
+    const leadIndex = leadIndexByCategory.get(category);
+    const claimOrder = headSets.map((_, index) => index);
+    if (leadIndex !== undefined && leadIndex > 0) {
+      claimOrder.splice(claimOrder.indexOf(leadIndex), 1);
+      claimOrder.unshift(leadIndex);
+    }
+
+    for (const headIndex of claimOrder) {
+      const heads = headSets[headIndex];
+      if (!heads) continue;
       const products = (heads[category] ?? []).filter((product) => {
         if (!product?.id || claimed.has(product.id)) return false;
         claimed.add(product.id);
@@ -342,14 +401,21 @@ export function mergeCategoryHeads(
     const rest = base[category].filter((product) => !claimed.has(product.id));
     if (rest.length > 0) lists.push(rest);
 
-    merged[category] = dedupeRowTitles(interleaveRecommendations(lists)).slice(0, limit);
+    // Interleaving mixes sources and types; the cap then guarantees the painted
+    // head cannot be a single shelf (see search/diversity.ts).
+    const row = dedupeRowTitles(interleaveRecommendations(lists)).slice(0, limit);
+    merged[category] = diversifyRow(row, { maxPerType, limit });
   }
 
-  merged.all = interleaveRecommendations(
-    (['electronics', 'home', 'fashion', 'sports', 'toys'] as const).map((category) =>
-      merged[category].slice(0, ALL_ROW_PER_CATEGORY)
+  const allRow = dedupeRowTitles(
+    interleaveRecommendations(
+      (['electronics', 'home', 'fashion', 'sports', 'toys'] as const).map((category) =>
+        merged[category].slice(0, ALL_ROW_PER_CATEGORY)
+      )
     )
   ).slice(0, limit);
+
+  merged.all = diversifyRow(allRow, { maxPerType, limit });
 
   return merged;
 }

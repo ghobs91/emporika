@@ -3,18 +3,30 @@ import { walmartAPI } from '@/lib/walmart';
 import { searchShopifyProducts, convertShopifyToUnified, extractUPID } from '@/lib/shopify';
 import {
   fetchShopifyProductPool,
-  rankShopifyPoolByPopularity,
   type ShopifyProductPool,
 } from '@/search/shopify-pool';
+import { buildShopifyHead } from '@/search/shopify-head';
 import { normalizeWalmartProduct, UnifiedProduct } from '@/types/unified';
 import { ProductCategory } from '@/types/categories';
-import { categorizeText, groupProductsByCategory } from '@/lib/categorize-product';
+import { groupByDepartment } from '@/search/department';
 import {
   CATEGORY_ROW_LIMIT,
   fetchBestBuyCategoryRecommendations,
   mergeCategoryHeads,
 } from '@/search/bestbuy-recommendations';
+import { rowDiversityStats } from '@/search/diversity';
+import { loadCovisitationSnapshot } from '@/search/recommendations/store';
+import { covisitationHeads } from '@/search/recommendations/source';
+import {
+  banditView,
+  chooseLead,
+  type ArmSnapshot as BanditArmSnapshot,
+} from '@/search/recommendations/bandit-service';
+import type { Lead } from '@/search/recommendations/bandit';
 import { WalmartSearchResponse } from '@/types/walmart';
+
+/** Rows the home page paints, in display order. */
+const ROW_CATEGORIES = ['electronics', 'home', 'fashion', 'sports', 'toys'] as const;
 
 // Set runtime config for serverless function
 export const runtime = 'nodejs';
@@ -50,29 +62,48 @@ const WALMART_CATEGORY_QUERIES: { category: ProductCategory; query: string }[] =
 
 /** Bestsellers per Walmart query. Two per department keeps the row varied. */
 const WALMART_ITEMS_PER_QUERY = 15;
-/** Ranked Shopify items kept per department (row is 48 deep, 3 sources). */
-const SHOPIFY_HEAD_LIMIT = 60;
-/** Below this, the on-category filter is too thin to trust over the raw pool. */
-const SHOPIFY_MIN_ON_CATEGORY = 12;
 
-/** Shopify Global Catalog searches, one per storefront department. */
 /**
+ * Shopify Global Catalog searches, one per department.
+ *
  * Shopify categories are keyword queries: the Global Catalog has no
  * browse-by-category mode (an empty query needs explicit `filters.shops`) and
- * no popularity ordering, so a department with a thin shelf gets a second
- * query rather than a bigger page (a page is capped at 50).
+ * no popularity ordering, so depth comes from asking several queries rather
+ * than paging one.
+ *
+ * The queries in a department must describe *different product types*. Earlier
+ * this list carried a single electronics query ('headphones') and a single
+ * fashion query ('shoes'); combined with a 60-item head limit that one shelf
+ * filled an entire twelve-card row, which is exactly the "electronics is all
+ * headphones, fashion is all shoes" report. Each department now contributes
+ * three disjoint types, and there is a per-type cap downstream
+ * (search/diversity.ts) so a deep shelf still cannot own the row.
  */
 const SHOPIFY_CATEGORY_QUERIES: { category: ProductCategory; query: string }[] = [
-  { category: 'electronics', query: 'headphones' },
-  { category: 'electronics', query: 'smart home' },
-  { category: 'home', query: 'home decor' },
-  { category: 'home', query: 'kitchen' },
-  { category: 'fashion', query: 'shoes' },
-  { category: 'sports', query: 'fitness' },
-  { category: 'sports', query: 'gym' },
-  { category: 'toys', query: 'toys' },
-  { category: 'toys', query: 'lego' },
+  // electronics — computing, displays, audio (distinct types)
+  { category: 'electronics', query: 'laptop' },
+  { category: 'electronics', query: 'smart tv' },
+  { category: 'electronics', query: 'bluetooth speaker' },
+  // home — cookware, decor, textiles
+  { category: 'home', query: 'cookware' },
+  { category: 'home', query: 'wall art' },
+  { category: 'home', query: 'bedding' },
+  // fashion — bags, bottoms, eyewear (no footwear lead)
+  { category: 'fashion', query: 'handbag' },
+  { category: 'fashion', query: 'jeans' },
+  { category: 'fashion', query: 'sunglasses' },
+  // sports — training, weights, outdoors
+  { category: 'sports', query: 'yoga mat' },
+  { category: 'sports', query: 'dumbbells' },
+  { category: 'sports', query: 'camping tent' },
+  // toys — construction, tabletop, figures
+  { category: 'toys', query: 'building blocks' },
+  { category: 'toys', query: 'board game' },
+  { category: 'toys', query: 'action figure' },
 ];
+
+/** Learned recommendations per row. A minority of the forty-eight, on purpose. */
+const COVISITATION_ITEMS_PER_ROW = 8;
 
 /** Products filed under a department by the query that requested them. */
 type CategoryHeads = Partial<Record<ProductCategory, UnifiedProduct[]>>;
@@ -82,9 +113,25 @@ function addHead(heads: CategoryHeads, category: ProductCategory, products: Unif
   (heads[category] ??= []).push(...products);
 }
 
-export async function GET() {
+export async function GET(request: Request) {
   try {
     console.log('=== Trending API called - fetching all retailer trending products ===');
+
+    // Personalisation inputs. Both are optional: without them the route serves
+    // the same cold-start rows it always did.
+    //   · sessionId — identifies the bandit's RNG stream (search/recommendations/bandit.ts)
+    //   · seeds     — product ids this device engaged with, most recent first
+    //                 (lib/events/recent.ts), used to query the co-visitation model
+    const requestUrl = new URL(request.url);
+    const sessionId = requestUrl.searchParams.get('sessionId')?.slice(0, 64) || 'anonymous';
+    const seeds = (requestUrl.searchParams.get('seeds') ?? '')
+      .split(',')
+      .map((id) => id.trim())
+      .filter(Boolean)
+      .slice(0, 8);
+    // `?debug=1` adds the learned bandit state to the response so a real run can
+    // show the numbers moving. It exposes no user data — arm ids and Beta counts.
+    const debug = requestUrl.searchParams.get('debug') === '1';
 
     // Add timeout wrapper to prevent hanging
     const timeoutPromise = <T,>(promise: Promise<T>, ms: number): Promise<T> => {
@@ -210,40 +257,33 @@ export async function GET() {
       }
 
       const pool = result.value as ShopifyProductPool;
-      // Keyword queries drift ("home decor" returns a t-shirt), and ranking by
-      // review count would put that drift at the front of the row, so keep only
-      // candidates the shared categoriser agrees belong to this department.
-      // Fewer than SHOPIFY_MIN_ON_CATEGORY survivors means the shelf is thin —
-      // fall back to the ungated pool rather than shipping an empty row.
-      const onCategory = pool.products.filter(
-        (product) =>
-          categorizeText(
-            product.title,
-            // Titles on Shopify are brand-heavy ("Crusher® Evo"), so the
-            // description is needed for the categoriser to see the product at
-            // all. A short snippet is enough and keeps the pass cheap.
-            product.description?.plain?.slice(0, 400)
-          ) === category
-      );
-      const gated = onCategory.length >= SHOPIFY_MIN_ON_CATEGORY;
-      const ranked = rankShopifyPoolByPopularity(
-        gated ? onCategory : pool.products,
-        SHOPIFY_HEAD_LIMIT
-      ).filter(
-        (product) => {
-          const upid = extractUPID(product.id);
-          if (!upid || shopifySeen.has(upid)) return false;
-          shopifySeen.add(upid);
-          return true;
-        }
-      );
+      // Only items the shared categoriser files under the department that asked
+      // for the query become a head. This used to fall back to the raw pool when
+      // fewer than SHOPIFY_MIN_ON_CATEGORY survived, which shipped the query's
+      // drift straight into the row (observed 2026-12-06: a leather tote in the
+      // electronics row, Chelsea boots in toys). See search/shopify-head.ts.
+      const head = buildShopifyHead(pool.products, category);
+      if (head.dropped) {
+        console.log(
+          `· Shopify (${category}) "${query}" had no on-category items of ` +
+            `${head.candidates}; query contributed no head`
+        );
+        return;
+      }
+
+      const ranked = head.products.filter((product) => {
+        const upid = extractUPID(product.id);
+        if (!upid || shopifySeen.has(upid)) return false;
+        shopifySeen.add(upid);
+        return true;
+      });
       const unified = convertShopifyToUnified(ranked);
       allProducts.push(...unified);
       addHead(shopifyHeads, category, unified);
       shopifyTotal += unified.length;
       console.log(
-        `✓ Shopify (${category}) ranked ${unified.length} of ${pool.products.length} candidates ` +
-          `(${onCategory.length} on-category${gated ? '' : ', gate bypassed'} | ` +
+        `✓ Shopify (${category}) "${query}" ranked ${unified.length} of ${head.candidates} candidates ` +
+          `(${head.onCategory} on-category${head.thin ? ', thin shelf' : ''} | ` +
           `${pool.pages}p of ${pool.totalCount} matches, more=${pool.hasMore})`
       );
     });
@@ -267,26 +307,126 @@ export async function GET() {
       });
     }
 
-    // Keyword categorisation provides the long tail behind the retailer rows.
-    const categorizedProducts = groupProductsByCategory(allProducts);
+    // Long tail behind the retailer rows. Department comes from the type
+    // taxonomy (search/department.ts), never from copy that mentions a
+    // department's products: a roll-top with a laptop compartment is a backpack,
+    // and it led the electronics row before this rule existed.
+    const resolved = groupByDepartment(
+      allProducts.map((product) => ({
+        product,
+        name: product.name,
+        ...(product.shortDescription ? { description: product.shortDescription } : {}),
+        ...(product.category ? { category: product.category } : {}),
+      }))
+    );
+    const categorizedProducts: Record<ProductCategory, UnifiedProduct[]> = {
+      electronics: resolved.groups.electronics.map((entry) => entry.product),
+      home: resolved.groups.home.map((entry) => entry.product),
+      fashion: resolved.groups.fashion.map((entry) => entry.product),
+      sports: resolved.groups.sports.map((entry) => entry.product),
+      toys: resolved.groups.toys.map((entry) => entry.product),
+      all: [],
+    };
 
-    console.log('Products grouped by keyword:', {
+    console.log('Products grouped by department:', {
       electronics: categorizedProducts.electronics.length,
       home: categorizedProducts.home.length,
       fashion: categorizedProducts.fashion.length,
       sports: categorizedProducts.sports.length,
       toys: categorizedProducts.toys.length,
-      all: categorizedProducts.all.length,
+      unresolved: resolved.unresolved.length,
     });
+
+    // ── Learned recommendations ─────────────────────────────────────────
+    // Item-item co-visitation over the behavioural log (built hourly by
+    // /api/cron/rebuild-covisitation). With seeds this is personal; without
+    // them — a new device, or a snapshot built from too little traffic — it is
+    // the department's most-engaged items, i.e. a popularity signal, and the
+    // response labels it as such.
+    const covisHeads: CategoryHeads = {};
+    let covisitationAvailable = false;
+    try {
+      const snapshot = await loadCovisitationSnapshot();
+      covisitationAvailable = Boolean(snapshot && Object.keys(snapshot.items).length > 0);
+      if (snapshot) {
+        for (const category of ROW_CATEGORIES) {
+          const heads = covisitationHeads({
+            snapshot,
+            department: category,
+            seeds,
+            limit: COVISITATION_ITEMS_PER_ROW,
+          });
+          if (heads.length > 0) addHead(covisHeads, category, heads);
+        }
+        console.log(
+          `Co-visitation heads: ${Object.entries(covisHeads)
+            .map(([category, items]) => `${category}=${items?.length ?? 0}`)
+            .join(' ')} | seeds=${seeds.length} | items=${Object.keys(snapshot.items).length}`
+        );
+      } else {
+        console.log('Co-visitation snapshot unavailable; rows are unpersonalised.');
+      }
+    } catch (error) {
+      console.warn('Co-visitation heads skipped:', error);
+    }
+
+    // ── Bandit-chosen lead per row ───────────────────────────────────────
+    // Only sources that actually produced items for this row are eligible: an
+    // arm with nothing behind it would render an empty row and then learn from
+    // its own self-inflicted zero.
+    const headSources = ['bestbuy', 'shopify', 'covisitation'] as const;
+    const leadByCategory: Partial<Record<ProductCategory, Lead>> = {};
+    const armByCategory: Partial<Record<ProductCategory, string>> = {};
+    const armStatsByCategory: Partial<Record<ProductCategory, BanditArmSnapshot>> = {};
+    for (const category of ROW_CATEGORIES) {
+      const available: Lead[] = [];
+      if ((bestBuyFeeds?.byCategory[category]?.length ?? 0) > 0) available.push('bestbuy');
+      if ((shopifyHeads[category]?.length ?? 0) > 0) available.push('shopify');
+      if ((covisHeads[category]?.length ?? 0) > 0) available.push('covisitation');
+      // 'catalog' always exists: the keyword-categorised base is the fallback.
+      available.push('catalog');
+
+      const decision = await chooseLead({ category, sessionId, available });
+      leadByCategory[category] = decision.lead;
+      armByCategory[category] = decision.armId;
+      armStatsByCategory[category] = decision.stats;
+    }
+    console.log('Row leads:', leadByCategory);
 
     // Each retailer's own popularity ranking is filed under the department it
     // was requested for, then interleaved a rank at a time so the head of a
     // row shows several retailers and product types instead of one block of
-    // Best Buy TVs (see mergeCategoryHeads).
-    const withHeads = mergeCategoryHeads(categorizedProducts, [
-      bestBuyFeeds?.byCategory ?? {},
-      shopifyHeads,
-    ]);
+    // Best Buy TVs (see mergeCategoryHeads). `diversifyRow` then enforces the
+    // per-type cap, which is what actually stops "all headphones".
+    const withHeads = mergeCategoryHeads(
+      categorizedProducts,
+      [bestBuyFeeds?.byCategory ?? {}, shopifyHeads, covisHeads],
+      CATEGORY_ROW_LIMIT,
+      { leadByCategory, headSources: [...headSources] }
+    );
+
+    // Observability for the real run: the painted head of each row must show
+    // more than one product type. This is the number that answers the original
+    // "is the electronics row all headphones?" report.
+    const rows = Object.fromEntries(
+      ROW_CATEGORIES.map((category) => {
+        const stats = rowDiversityStats(withHeads[category]);
+        return [
+          category,
+          {
+            items: withHeads[category].length,
+            lead: leadByCategory[category],
+            armId: armByCategory[category],
+            // Live readout of what the bandit believes about the arm that led
+            // this row, so learning is observable rather than claimed.
+            armStats: armStatsByCategory[category],
+            distinctTypesInRow: stats.distinctTypes,
+            maxOfOneTypeInHead: stats.maxPerTypeInHead,
+          },
+        ];
+      })
+    );
+    console.log('Row composition:', rows);
 
     console.log('Carousel rows after merging retailer heads:', {
       electronics: withHeads.electronics.length,
@@ -308,9 +448,22 @@ export async function GET() {
 
     return NextResponse.json({
       categorizedProducts: withHeads,
+      // Personalisation observability: which arm led each row, and how varied
+      // the painted head turned out.
+      rows,
+      personalisation: {
+        sessionId,
+        seeds: seeds.length,
+        covisitationAvailable,
+      },
+      // `?debug=1` exposes the learned state so a run can *show* that a click
+      // moved the numbers. Nothing user-identifying lives here — arm ids and
+      // Beta counts only.
+      ...(debug ? { debug: { arms: await banditView() } } : {}),
       // Observability: which retailer supplied how many ranked items per row.
       heads: {
         shopify: headCounts(shopifyHeads),
+        covisitation: headCounts(covisHeads),
       },
       bestBuy: bestBuyFeeds
         ? {

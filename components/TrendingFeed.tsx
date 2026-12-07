@@ -7,6 +7,13 @@ import { ChevronRight, Sparkles } from 'lucide-react';
 import ProductCard from './ProductCard';
 import ProductModal from './ProductModal';
 import { getAllCategories, ProductCategory } from '@/types/categories';
+import {
+  getSessionId,
+  installEventFlush,
+  trackImpressions,
+  trackProductClick,
+} from '@/lib/events/client';
+import { recentSeedIds } from '@/lib/events/recent';
 
 interface CategoryProducts {
   category: ProductCategory;
@@ -15,6 +22,15 @@ interface CategoryProducts {
   items: UnifiedProduct[];
   isLoading: boolean;
   error: string | null;
+  /** Bandit arm that led this row; needed to attribute clicks to it. */
+  armId?: string;
+}
+
+interface RowMeta {
+  armId?: string;
+  lead?: string;
+  distinctTypesInRow?: number;
+  maxOfOneTypeInHead?: number;
 }
 
 const TRENDING_CARDS_PER_ROW = 12;
@@ -36,8 +52,19 @@ export default function TrendingFeed() {
   useEffect(() => {
     const fetchTrendingProducts = async () => {
       try {
-        const response = await fetch('/api/trending');
+        // Personalisation inputs: the session id seeds the bandit's arm choice
+        // and `seeds` (recently engaged products, most recent first) drives the
+        // co-visitation row. Both are best-effort — the route serves the
+        // cold-start rows when either is missing.
+        const sessionId = getSessionId();
+        const seeds = recentSeedIds(8);
+        const query = new URLSearchParams({ sessionId });
+        if (seeds.length > 0) query.set('seeds', seeds.join(','));
+
+        const response = await fetch(`/api/trending?${query.toString()}`);
         const data = await response.json();
+
+        const rows: Record<string, RowMeta> = data.rows ?? {};
         
         if (data.categorizedProducts) {
           const updatedCategories = categories.map(cat => ({
@@ -47,6 +74,7 @@ export default function TrendingFeed() {
             items: data.categorizedProducts[cat.id] || [],
             isLoading: false,
             error: data.error || null,
+            ...(rows[cat.id]?.armId ? { armId: rows[cat.id].armId as string } : {}),
           }));
           
           setCategoryData(updatedCategories);
@@ -78,8 +106,25 @@ export default function TrendingFeed() {
     };
 
     fetchTrendingProducts();
+    // Flush queued events when the tab is hidden or navigated away from.
+    installEventFlush();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Log what each row actually painted — once per (row, product) per page —
+  // after data arrives. Impressions are what the bandit measures its rows
+  // against; without them a click has no denominator.
+  useEffect(() => {
+    for (const catData of categoryData) {
+      if (catData.isLoading || catData.items.length === 0) continue;
+      trackImpressions({
+        surface: 'home',
+        rowId: `home:${catData.category}`,
+        ...(catData.armId ? { armId: catData.armId } : {}),
+        products: catData.items.slice(0, TRENDING_CARDS_PER_ROW),
+      });
+    }
+  }, [categoryData]);
 
   return (
     <div className="space-y-8">
@@ -127,11 +172,20 @@ export default function TrendingFeed() {
             </div>
           ) : catData.items.length > 0 ? (
             <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-6 gap-4">
-              {catData.items.slice(0, TRENDING_CARDS_PER_ROW).map((product) => (
+              {catData.items.slice(0, TRENDING_CARDS_PER_ROW).map((product, slot) => (
                 <ProductCard
                   key={product.id}
                   product={product}
-                  onClick={() => setSelectedProduct(product)}
+                  onClick={() => {
+                    trackProductClick({
+                      surface: 'home',
+                      rowId: `home:${catData.category}`,
+                      slot,
+                      ...(catData.armId ? { armId: catData.armId } : {}),
+                      product,
+                    });
+                    setSelectedProduct(product);
+                  }}
                 />
               ))}
             </div>
