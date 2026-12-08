@@ -1,0 +1,116 @@
+'use client';
+
+// ── Taste hook: one subscription, one vector ────────────────────────────
+//
+// Cards, rows and the summary sheet all read the same snapshot, so a vote
+// anywhere updates the ranking everywhere on the next paint.
+
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import {
+  clearTaste,
+  currentVoteFor,
+  subscribeTaste,
+  subscribeTasteVotes,
+  tasteServerSnapshot,
+  tasteVectorSnapshot,
+  undoVote,
+  voteOnProduct,
+  type TasteVoteEvent,
+} from '@/lib/taste/client';
+import {
+  compactVector,
+  facetsFor,
+  summarizeTaste,
+  tasteAffinity,
+  vectorIsEmpty,
+  type TasteAffinity,
+  type TasteFacets,
+  type TasteSummaryEntry,
+  type TasteVector,
+} from '@/lib/taste/ledger';
+
+export interface UseTasteResult {
+  vector: TasteVector;
+  /** Top dimensions, strongest first — drives the summary sheet. */
+  summary: TasteSummaryEntry[];
+  /** Number of explicit votes on record. */
+  votes: number;
+  hasSignal: boolean;
+  isVoted: (productId: string) => 1 | -1 | 0;
+  affinityFor: (facets: TasteFacets) => TasteAffinity;
+  vote: (facets: TasteFacets, direction: 'up' | 'down') => void;
+  undo: (facets: TasteFacets) => void;
+  clear: () => void;
+  /** Trimmed vector for the request body / explore query string. */
+  wireVector: TasteVector;
+}
+
+export function useTaste(): UseTasteResult {
+  const vector = useSyncExternalStore(
+    subscribeTaste,
+    tasteVectorSnapshot,
+    tasteServerSnapshot
+  );
+
+  const summary = useMemo(() => summarizeTaste(vector), [vector]);
+  const wireVector = useMemo(() => compactVector(vector), [vector]);
+  const hasSignal = useMemo(() => !vectorIsEmpty(vector), [vector]);
+
+  const vote = useCallback((facets: TasteFacets, direction: 'up' | 'down') => {
+    voteOnProduct(facets, direction);
+  }, []);
+
+  const undo = useCallback((facets: TasteFacets) => {
+    undoVote(facets);
+  }, []);
+
+  const clear = useCallback(() => {
+    clearTaste();
+  }, []);
+
+  const affinityFor = useCallback(
+    (facets: TasteFacets) => tasteAffinity(facets, vector),
+    [vector]
+  );
+
+  return {
+    vector,
+    summary,
+    votes: vector.votes,
+    hasSignal,
+    isVoted: currentVoteFor,
+    affinityFor,
+    vote,
+    undo,
+    clear,
+    wireVector,
+  };
+}
+
+export { facetsFor };
+
+/**
+ * The vote that just happened, cleared after `durationMs`.
+ *
+ * Used to keep "moved up 3" markers on the cards for a moment after the
+ * re-rank, then let them fade: a permanent badge would read as a property of
+ * the product rather than a record of what the shopper's vote just did.
+ */
+export function useRecentVote(durationMs = 6000): TasteVoteEvent | null {
+  const [event, setEvent] = useState<TasteVoteEvent | null>(null);
+
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const unsubscribe = subscribeTasteVotes((next) => {
+      if (timer) clearTimeout(timer);
+      setEvent(next.direction === 'undo' ? null : next);
+      timer = setTimeout(() => setEvent(null), durationMs);
+    });
+    return () => {
+      unsubscribe();
+      if (timer) clearTimeout(timer);
+    };
+  }, [durationMs]);
+
+  return event;
+}

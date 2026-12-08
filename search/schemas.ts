@@ -3,6 +3,7 @@
 import { z } from 'zod';
 import type { ProviderId } from './types';
 import { browserResultsSchema } from './browser-providers';
+import { sanitizeVector } from '@/lib/taste/ledger';
 
 // ── Helpers ────────────────────────────────────────────────────────────
 
@@ -114,6 +115,26 @@ export const shopperPreferencesSchema = z.object({
   maxResults: z.number().int().min(1).max(120).optional(),
   strictness: z.enum(['strict', 'balanced']).optional(),
   providerCoverage: z.number().int().min(0).max(10).optional(),
+  /**
+   * Signed taste vector from lib/taste/ledger.ts. Accepted loosely and
+   * sanitised downstream (`sanitizeVector`), because it originates in browser
+   * localStorage: a stale or hand-edited payload must degrade to "no signal",
+   * never fail the search.
+   */
+  taste: z
+    .object({
+      version: z.number().optional(),
+      types: z.record(z.string(), z.number()).optional(),
+      brands: z.record(z.string(), z.number()).optional(),
+      retailers: z.record(z.string(), z.number()).optional(),
+      priceBands: z.record(z.string(), z.number()).optional(),
+      products: z.record(z.string(), z.number()).optional(),
+      labels: z.record(z.string(), z.string()).optional(),
+      votes: z.number().optional(),
+      updatedAt: z.number().optional(),
+    })
+    .transform((raw) => sanitizeVector(raw))
+    .optional(),
 });
 
 // ── Search API request schema ──────────────────────────────────────────

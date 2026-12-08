@@ -5,6 +5,7 @@ import { ebayAPI } from '@/lib/ebay';
 import { costcoAPI } from '@/lib/costco';
 import { etsyAPI } from '@/lib/etsy';
 import { amazonAPI } from '@/lib/amazon';
+import { isLowesConfigured, lowesAPI } from '@/lib/lowes';
 import { searchShopifyProducts, convertShopifyToUnified } from '@/lib/shopify';
 import {
   normalizeWalmartProduct,
@@ -13,11 +14,14 @@ import {
   normalizeCostcoProduct,
   normalizeEtsyProduct,
   normalizeAmazonProduct,
+  normalizeLowesProduct,
   UnifiedProduct,
   RetailerSource,
 } from '@/types/unified';
 import type { ProductCategory } from '@/types/categories';
 import { categorizeProduct } from '@/lib/categorize-product';
+import { loadCovisitationSnapshot } from '@/search/recommendations/store';
+import { recommendFromSnapshot } from '@/search/recommendations/covisitation';
 
 /**
  * Curated browse feed behind the /explore page.
@@ -33,7 +37,16 @@ export const runtime = 'nodejs';
 export const maxDuration = 60;
 
 // Target is disabled — see search/providers/availability.ts.
-const ALL_SOURCES: RetailerSource[] = ['walmart', 'bestbuy', 'ebay', 'costco', 'shopify', 'etsy', 'amazon'];
+const ALL_SOURCES: RetailerSource[] = ['walmart', 'bestbuy', 'ebay', 'costco', 'shopify', 'etsy', 'amazon', 'lowes'];
+/**
+ * Sources the feed will actually query:
+ *
+ * Lowe's is credential-gated, so listing it unconditionally would make every
+ * explore page pay a guaranteed 401 until partner approval lands.
+ */
+const ENABLED_SOURCES = ALL_SOURCES.filter(
+  (source) => source !== 'lowes' || isLowesConfigured()
+);
 const VALID_CATEGORIES: ProductCategory[] = ['electronics', 'home', 'fashion', 'sports', 'toys', 'all'];
 const MAX_RESULTS = 60;
 const QUERIES_PER_SOURCE = 2;
@@ -140,6 +153,17 @@ async function fetchFromSource({ source, queries, merchantDomain }: SourceParams
       );
       return results.flatMap((result) =>
         result.status === 'fulfilled' ? result.value.items.map(normalizeAmazonProduct) : []
+      );
+    }
+    case 'lowes': {
+      if (!isLowesConfigured()) return [];
+      const results = await Promise.allSettled(
+        queries.map((query) =>
+          withTimeout(lowesAPI.searchItems({ searchTerms: query, maxResults: 24 }), 15000)
+        )
+      );
+      return results.flatMap((result) =>
+        result.status === 'fulfilled' ? result.value.items.map(normalizeLowesProduct) : []
       );
     }
     case 'shopify': {
@@ -258,18 +282,76 @@ function diversifyByCategory(products: UnifiedProduct[]): UnifiedProduct[] {
   return out;
 }
 
-export async function GET(request: NextRequest) {
-  const searchParams = request.nextUrl.searchParams;
+/**
+ * Co-visitation boost: products in this shelf that the session's own seeds
+ * tend to be viewed alongside. Only reorders items already fetched — the model
+ * never injects a product the retailer query did not return, which is what
+ * keeps an explore shelf on-topic.
+ *
+ * Long-term taste is applied in the browser instead (lib/taste/rerank.ts), so a
+ * vote re-orders the shelf instantly and the affinity is never applied twice:
+ * the server owns session context, the client owns the signed profile.
+ */
+async function applyCovisitation(
+  products: UnifiedProduct[],
+  seeds: readonly string[]
+): Promise<{ products: UnifiedProduct[]; becauseYouViewed?: string }> {
+  if (seeds.length === 0 || products.length === 0) return { products };
+  try {
+    const snapshot = await loadCovisitationSnapshot();
+    if (!snapshot) return { products };
+    const recommendations = recommendFromSnapshot(snapshot, { seeds, limit: 40 });
+    if (recommendations.length === 0) return { products };
+
+    const score = new Map<string, number>();
+    recommendations.forEach((recommendation, index) => {
+      score.set(recommendation.id, recommendations.length - index);
+    });
+
+    const boosted = products
+      .map((product, index) => ({ product, index, boost: score.get(product.id) ?? 0 }))
+      .sort((a, b) => {
+        if (b.boost !== a.boost) return b.boost - a.boost;
+        return a.index - b.index;
+      })
+      .map((entry) => entry.product);
+
+    const seedMeta = seeds
+      .map((id) => snapshot.items[id]?.meta?.name)
+      .find((name): name is string => Boolean(name));
+
+    return {
+      products: boosted,
+      ...(seedMeta ? { becauseYouViewed: seedMeta } : {}),
+    };
+  } catch (error) {
+    console.warn('Explore co-visitation skipped:', error);
+    return { products };
+  }
+}
+
+/** Seeds arrive comma-separated; garbage is ignored rather than rejected. */
+function parseSeeds(raw: string | null): string[] {
+  if (!raw) return [];
+  return raw
+    .split(',')
+    .map((seed) => seed.trim())
+    .filter((seed) => seed.length > 0 && seed.length <= 200)
+    .slice(0, 12);
+}
+
+export async function GET(request: NextRequest) {  const searchParams = request.nextUrl.searchParams;
   const source = parseSource(searchParams.get('source'));
   const category = parseCategory(searchParams.get('category'));
   const merchant = searchParams.get('merchant')?.trim() || undefined;
   const merchantDomain = searchParams.get('merchantDomain')?.trim() || undefined;
   const query = searchParams.get('q')?.trim() || undefined;
+  const seeds = parseSeeds(searchParams.get('seeds'));
 
   const queries = (
     query ? [query] : CATEGORY_QUERIES[category ?? 'all']
   ).slice(0, source ? 3 : QUERIES_PER_SOURCE);
-  const sources = source ? [source] : ALL_SOURCES;
+  const sources = source ? [source] : ENABLED_SOURCES;
 
   try {
     const results = await Promise.all(
@@ -294,12 +376,25 @@ export async function GET(request: NextRequest) {
 
     products = diversifyByCategory(interleaveBySource(dedupe(products))).slice(0, MAX_RESULTS);
 
+    // Session context: what this shopper just looked at, via co-visitation.
+    const covisited = await applyCovisitation(products, seeds);
+    products = covisited.products;
+
     return NextResponse.json({
       products,
       count: products.length,
       source,
       category: category ?? 'all',
       merchant,
+      // Provenance, so the surface can say why the shelf is ordered this way
+      // instead of personalising silently.
+      personalisation: {
+        applied: Boolean(covisited.becauseYouViewed),
+        seeds: seeds.length,
+        ...(covisited.becauseYouViewed
+          ? { becauseYouViewed: covisited.becauseYouViewed }
+          : {}),
+      },
     });
   } catch (error) {
     console.error('Explore API error:', error);

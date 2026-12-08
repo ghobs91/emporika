@@ -11,6 +11,7 @@ import {
 } from './relevance';
 import { classifyProductType } from './product-type';
 import { priceBand } from '@/lib/learning';
+import { facetsFor, isDownvoted, sanitizeVector, tasteAffinity } from '@/lib/taste/ledger';
 import type {
   CanonicalProduct,
   NormalizedOffer,
@@ -292,17 +293,44 @@ const RELEVANCE_WEIGHT_SHARE = 0.5;
  * Type matching uses the shared taxonomy, not raw category strings, so a
  * shopper who keeps opening `headphones` gets the nudge for all headphones
  * regardless of which retailer's category label they arrived under.
+ *
+ * The signed taste vector (explicit thumbs, lib/taste/) is folded in here with
+ * the same function the client re-ranks with, so a vote cast after a response
+ * arrived lands in the identical place a re-fetch would put it.
  */
 function learnedAffinity(
   product: CanonicalProduct,
-  preferences?: ShopperPreferences
+  preferences?: ShopperPreferences,
+  retailer?: string
 ): { value: number; contribution: number; reason?: string } {
   const types = preferences?.preferredProductTypes ?? [];
   const bands = preferences?.preferredPriceBands ?? [];
-  if (types.length === 0 && bands.length === 0) return { value: 0, contribution: 0 };
+  const taste = preferences?.taste;
+  if (types.length === 0 && bands.length === 0 && !taste) {
+    return { value: 0, contribution: 0 };
+  }
 
   let contribution = 0;
   const reasons: string[] = [];
+
+  if (taste) {
+    const cheapest = product.offers
+      .map((offer) => offer.price?.amount)
+      .filter((amount): amount is number => typeof amount === 'number' && Number.isFinite(amount))
+      .sort((a, b) => a - b)[0];
+    const affinity = tasteAffinity(
+      facetsFor({
+        id: product.canonicalId,
+        name: product.title,
+        brand: product.brand,
+        retailer: retailer ?? product.sourceProviders[0],
+        price: cheapest,
+      }),
+      taste
+    );
+    contribution += affinity.contribution;
+    if (affinity.reasons.length > 0) reasons.push(...affinity.reasons.slice(0, 2));
+  }
 
   if (types.length > 0) {
     const classified = classifyProductType({
@@ -331,7 +359,7 @@ function learnedAffinity(
   return {
     value: Number(contribution.toFixed(3)),
     contribution,
-    ...(reasons.length > 0 ? { reason: reasons.join('; ') } : {}),
+    ...(reasons.length > 0 ? { reason: reasons.slice(0, 2).join('; ') } : {}),
   };
 }
 
@@ -425,8 +453,8 @@ function scoreProduct(
 
   // Learned affinity is reported only when it actually applies, so unaffected
   // products carry no extra breakdown row.
-  const affinity = learnedAffinity(product, preferences);
-  if (affinity.contribution > 0 && affinity.reason) {
+  const affinity = learnedAffinity(product, preferences, bestOffer?.offer.providerId);
+  if (affinity.contribution !== 0 && affinity.reason) {
     productBreakdown.push({
       criterion: 'learnedAffinity',
       rawValue: affinity.value,
@@ -462,17 +490,28 @@ export function rankProducts(
   plan: SearchPlan,
   preferences?: ShopperPreferences
 ): RankedProduct[] {
+  // The taste vector arrives from browser storage and may be stale or hand-
+  // edited; normalise it once here rather than trusting it per product.
+  const effectivePreferences: ShopperPreferences | undefined = preferences?.taste
+    ? { ...preferences, taste: sanitizeVector(preferences.taste) }
+    : preferences;
   const relevance = extractQueryRelevance(plan.canonicalIntent);
   const planWeight = plan.ranking.reduce((sum, criterion) => sum + criterion.weight, 0);
   const relevanceWeight = relevance.contentTokens.length > 0
     ? planWeight * RELEVANCE_WEIGHT_SHARE
     : 0;
 
-  const scored = products.map(product => {
+  const scored = products
+    // A downvote is the one taste signal strong enough to remove a match: the
+    // shopper told us this product is not what they wanted, so re-ordering it
+    // lower would be ignoring them. Dropped before scoring so the ranking (and
+    // any "N results" count) reflects what will be shown.
+    .filter((product) => !isDownvoted(effectivePreferences?.taste, product.canonicalId))
+    .map(product => {
     const { productScore, relevanceScore, breakdown, bestOffer, alternates } = scoreProduct(
       product,
       plan,
-      preferences,
+      effectivePreferences,
       relevance,
       relevanceWeight
     );

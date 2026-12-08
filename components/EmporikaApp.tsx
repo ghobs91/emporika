@@ -35,6 +35,12 @@ import SortSelect, { SortOption } from '@/components/SortSelect';
 import Pagination from '@/components/Pagination';
 import ClarificationPrompt from '@/components/ClarificationPrompt';
 import SearchPromptPills from '@/components/SearchPromptPills';
+import PersonalisationBanner from '@/components/PersonalisationBanner';
+import TastePanel from '@/components/TastePanel';
+import { useTaste, useRecentVote } from '@/hooks/useTaste';
+import { personaliseRanked, personaliseUnified } from '@/lib/taste/rerank';
+import { useReorderAnimation, flipSignature } from '@/hooks/useReorderAnimation';
+import { Sparkles } from 'lucide-react';
 
 // Maps the UI sort to the server's ordering key (applied before the result cap).
 const SORT_TO_SEARCH_SORT: Record<SortOption, import('@/search/types').SearchSort> = {
@@ -400,16 +406,73 @@ export default function EmporikaApp() {
     [aiState.aiEnabled, aiProducts, sourceFilteredProducts, selectedSources]
   );
 
-  const aiTotalPages = Math.max(1, Math.ceil(filteredAiProducts.length / RESULTS_PER_PAGE));
-  const aiPage = Math.min(currentPage, aiTotalPages);
-  const aiPageItems = filteredAiProducts.slice(
-    (aiPage - 1) * RESULTS_PER_PAGE,
-    aiPage * RESULTS_PER_PAGE
+  // ── Personalisation ─────────────────────────────────────────────────
+  // Votes are applied on top of the server's order, never instead of it: the
+  // server ranked with the same taste vector it was sent, so a vote cast after
+  // the response arrived has to land the same way a re-fetch would. Reordering
+  // is skipped when the shopper picked an explicit sort — their order wins —
+  // but downvoted products are still removed from view.
+  const taste = useTaste();
+  const recentVote = useRecentVote();
+  const [tasteOpen, setTasteOpen] = useState(false);
+
+  const personalisedAi = useMemo(
+    () =>
+      personaliseRanked(
+        filteredAiProducts.map((entry) => entry.ranked),
+        taste.vector,
+        { reorder: sortBy === 'relevance' }
+      ),
+    [filteredAiProducts, taste.vector, sortBy]
+  );
+  const personalisedAiProducts = useMemo(
+    () =>
+      personalisedAi.items.map((ranked) => ({
+        ranked,
+        product: rankedProductToUnified(ranked),
+      })),
+    [personalisedAi]
   );
 
-  const classicTotalPages = Math.max(1, Math.ceil(sortedProducts.length / RESULTS_PER_PAGE));
+  const aiPersonalTotalPages = Math.max(
+    1,
+    Math.ceil(personalisedAiProducts.length / RESULTS_PER_PAGE)
+  );
+  const aiPersonalPage = Math.min(currentPage, aiPersonalTotalPages);
+  const aiPersonalPageItems = personalisedAiProducts.slice(
+    (aiPersonalPage - 1) * RESULTS_PER_PAGE,
+    aiPersonalPage * RESULTS_PER_PAGE
+  );
+
+  // Displacement vs. the order the server returned = "what my vote just did".
+  // Only surfaced while the vote is fresh, so the badge reads as feedback.
+  const movementById = useMemo(() => {
+    const map = new Map<string, number>();
+    if (!recentVote) return map;
+    for (const movement of personalisedAi.movements) {
+      map.set(movement.id, movement.from - movement.to);
+    }
+    return map;
+  }, [personalisedAi.movements, recentVote]);
+
+  const gridRef = useReorderAnimation<HTMLDivElement>(
+    flipSignature(aiPersonalPageItems.map((entry) => entry.product.id))
+  );
+
+  const personalisedClassic = useMemo(
+    () =>
+      personaliseUnified(sortedProducts, taste.vector, {
+        reorder: sortBy === 'relevance',
+      }),
+    [sortedProducts, taste.vector, sortBy]
+  );
+
+  const classicTotalPages = Math.max(
+    1,
+    Math.ceil(personalisedClassic.items.length / RESULTS_PER_PAGE)
+  );
   const classicPage = Math.min(currentPage, classicTotalPages);
-  const classicPageItems = sortedProducts.slice(
+  const classicPageItems = personalisedClassic.items.slice(
     (classicPage - 1) * RESULTS_PER_PAGE,
     classicPage * RESULTS_PER_PAGE
   );
@@ -611,18 +674,63 @@ export default function EmporikaApp() {
                     </div>
                   )}
 
-                  {aiPageItems.length === 0 ? (
+                  {/* Learning, made visible: a persistent entry point plus the
+                      transient "what your vote just did" explanation. */}
+                  <div className="flex flex-wrap items-start gap-2">
+                    <PersonalisationBanner
+                      movements={personalisedAi.movements}
+                      hiddenCount={personalisedAi.hidden.length}
+                      {...(personalisedAi.reason ? { reason: personalisedAi.reason } : {})}
+                      onOpenProfile={() => setTasteOpen(true)}
+                      className="flex-1"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setTasteOpen(true)}
+                      className={[
+                        'inline-flex shrink-0 items-center gap-1.5 rounded-full border px-3 py-1.5 text-[11.5px] font-medium transition-colors',
+                        taste.hasSignal
+                          ? 'border-emerald-300/70 bg-emerald-50/70 text-emerald-700 hover:bg-emerald-100/70 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300 dark:hover:bg-emerald-500/20'
+                          : 'border-zinc-300/80 bg-white/70 text-zinc-600 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-900/60 dark:text-zinc-300 dark:hover:bg-zinc-800',
+                      ].join(' ')}
+                      aria-label="What Emporika has learned about your taste"
+                    >
+                      <Sparkles size={12} strokeWidth={2.4} />
+                      {taste.hasSignal ? `Tuned · ${taste.votes} vote${taste.votes === 1 ? '' : 's'}` : 'Personalise'}
+                    </button>
+                  </div>
+
+                  {/* The general reason, stated once instead of on every card. */}
+                  {personalisedAi.reason && (
+                    <p className="flex flex-wrap items-center gap-1.5 text-[11.5px] text-emerald-700 dark:text-emerald-300">
+                      <Sparkles size={11} strokeWidth={2.4} />
+                      {personalisedAi.reason}
+                      <span aria-hidden="true">·</span>
+                      <button
+                        type="button"
+                        onClick={() => setTasteOpen(true)}
+                        className="underline underline-offset-2 hover:no-underline"
+                      >
+                        why
+                      </button>
+                    </p>
+                  )}
+
+                  {aiPersonalPageItems.length === 0 ? (
                     <p className="py-12 text-center text-sm text-gray-500 dark:text-gray-400">
-                      No results match your filters.
+                      {personalisedAi.hidden.length > 0
+                        ? 'Everything here was hidden by your votes. Undo one, or clear your profile.'
+                        : 'No results match your filters.'}
                     </p>
                   ) : (
-                    <div className={RESULTS_GRID_CLASS}>
-                      {aiPageItems.map(({ ranked, product }) => (
+                    <div className={RESULTS_GRID_CLASS} ref={gridRef}>
+                      {aiPersonalPageItems.map(({ ranked, product }) => (
                         <ProductCard
                           key={ranked.product.canonicalId}
                           product={product}
                           rank={ranked.rank}
                           ranked={ranked}
+                          movement={movementById.get(product.id)}
                           onClick={() => setSelectedProduct(product)}
                         />
                       ))}
@@ -630,24 +738,74 @@ export default function EmporikaApp() {
                   )}
 
                   <Pagination
-                    currentPage={aiPage}
-                    totalPages={aiTotalPages}
-                    totalItems={filteredAiProducts.length}
+                    currentPage={aiPersonalPage}
+                    totalPages={aiPersonalTotalPages}
+                    totalItems={personalisedAiProducts.length}
                     pageSize={RESULTS_PER_PAGE}
                     onPageChange={setCurrentPage}
                   />
                 </div>
               ) : (
-                <>
-                  <ProductGrid products={classicPageItems} isLoading={isLoading || aiState.isLoading} />
+                <div className="space-y-3">
+                  {/* Same learning surface as the AI path: classic results are
+                      re-ranked from the same taste vector, so they must
+                      explain themselves the same way. */}
+                  <div className="flex flex-wrap items-start gap-2">
+                    <PersonalisationBanner
+                      movements={personalisedClassic.movements}
+                      hiddenCount={personalisedClassic.hidden.length}
+                      {...(personalisedClassic.reason ? { reason: personalisedClassic.reason } : {})}
+                      onOpenProfile={() => setTasteOpen(true)}
+                      className="flex-1"
+                    />
+                    {taste.hasSignal && (
+                      <button
+                        type="button"
+                        onClick={() => setTasteOpen(true)}
+                        aria-label="What Emporika has learned about your taste"
+                        className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-emerald-300/70 bg-emerald-50/70 px-3 py-1.5 text-[11.5px] font-medium text-emerald-700 transition-colors hover:bg-emerald-100/70 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300 dark:hover:bg-emerald-500/20"
+                      >
+                        <Sparkles size={12} strokeWidth={2.4} />
+                        Tuned · {taste.votes} vote{taste.votes === 1 ? '' : 's'}
+                      </button>
+                    )}
+                  </div>
+
+                  {personalisedClassic.reason && (
+                    <p className="flex flex-wrap items-center gap-1.5 text-[11.5px] text-emerald-700 dark:text-emerald-300">
+                      <Sparkles size={11} strokeWidth={2.4} />
+                      {personalisedClassic.reason}
+                      <span aria-hidden="true">·</span>
+                      <button
+                        type="button"
+                        onClick={() => setTasteOpen(true)}
+                        className="underline underline-offset-2 hover:no-underline"
+                      >
+                        why
+                      </button>
+                    </p>
+                  )}
+
+                  {classicPageItems.length === 0 && personalisedClassic.hidden.length > 0 ? (
+                    <p className="py-12 text-center text-sm text-gray-500 dark:text-gray-400">
+                      Everything here was hidden by your votes. Undo one, or clear your profile.
+                    </p>
+                  ) : (
+                    <ProductGrid
+                      products={classicPageItems}
+                      isLoading={isLoading || aiState.isLoading}
+                      movementById={movementById}
+                      motionSignature={classicPageItems.map((product) => product.id).join('|')}
+                    />
+                  )}
                   <Pagination
                     currentPage={classicPage}
                     totalPages={classicTotalPages}
-                    totalItems={sortedProducts.length}
+                    totalItems={personalisedClassic.items.length}
                     pageSize={RESULTS_PER_PAGE}
                     onPageChange={setCurrentPage}
                   />
-                </>
+                </div>
               )}
             </div>
           </div>
@@ -666,6 +824,20 @@ export default function EmporikaApp() {
 
       {/* PWA Install Prompt */}
       <PWAInstallPrompt />
+
+      {/* What the learning actually is — inspectable and resettable. */}
+      <TastePanel
+        open={tasteOpen}
+        onClose={() => setTasteOpen(false)}
+        appliedReasons={[
+          ...(personalisedAi.reason ? [personalisedAi.reason] : []),
+          ...taste.summary.slice(0, 3).map((entry) =>
+            entry.weight >= 0
+              ? `Ranking ${entry.label} higher`
+              : `Ranking ${entry.label} lower`
+          ),
+        ]}
+      />
 
       {/* Product detail modal (AI cards) */}
       {selectedProduct && (

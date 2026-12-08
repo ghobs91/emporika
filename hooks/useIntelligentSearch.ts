@@ -19,6 +19,8 @@ import type {
 } from '@/search/types';
 import { getWebLLMClient } from '@/lib/webllm/client';
 import { derivePreferences, loadLearnedProfile, mergePreferences } from '@/lib/learning';
+import { compactVector } from '@/lib/taste/ledger';
+import { tasteVectorSnapshot } from '@/lib/taste/client';
 import type { RetailerSource } from '@/types/unified';
 import { BROWSER_PROVIDER_IDS } from '@/search/browser-providers';
 import { isProviderDisabled } from '@/search/providers/availability';
@@ -273,8 +275,12 @@ export function useIntelligentSearch() {
     // Fold deterministic learned signals (e.g. repeatedly chosen brands) under
     // explicit preferences. Explicit choices always win.
     const learned = derivePreferences(loadLearnedProfile());
+    // Explicit thumbs up / down travel with the request so the server ranks
+    // with the same taste the cards are scored against locally.
+    const taste = compactVector(tasteVectorSnapshot());
     const requestPreferences = {
       ...mergePreferences(preferences, learned),
+      ...(taste.votes > 0 || Object.keys(taste.types ?? {}).length > 0 ? { taste } : {}),
       ...(selectedSources ? { includedProviders: selectedSources } : {}),
       maxResults: MAX_RESULTS,
     };

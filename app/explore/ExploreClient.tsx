@@ -5,9 +5,14 @@ import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { ArrowLeft, ShoppingBag, Sparkles } from 'lucide-react';
 import ProductGrid from '@/components/ProductGrid';
+import PersonalisationBanner from '@/components/PersonalisationBanner';
+import TastePanel from '@/components/TastePanel';
 import { UnifiedProduct, RetailerSource } from '@/types/unified';
 import { getRetailerInfo } from '@/lib/retailer';
 import { PRODUCT_CATEGORIES, ProductCategory } from '@/types/categories';
+import { useTaste, useRecentVote } from '@/hooks/useTaste';
+import { personaliseUnified } from '@/lib/taste/rerank';
+import { recentSeedIds } from '@/lib/events/recent';
 
 const BROWSE_CATEGORIES: ProductCategory[] = [
   'all',
@@ -18,7 +23,7 @@ const BROWSE_CATEGORIES: ProductCategory[] = [
   'toys',
 ];
 
-const VALID_SOURCES: RetailerSource[] = ['walmart', 'bestbuy', 'target', 'ebay', 'costco', 'shopify', 'etsy', 'amazon'];
+const VALID_SOURCES: RetailerSource[] = ['walmart', 'bestbuy', 'target', 'ebay', 'costco', 'shopify', 'etsy', 'amazon', 'lowes'];
 
 /** Strip the leading emoji from category names (e.g. "📱 Electronics"). */
 function cleanCategoryName(name: string): string {
@@ -50,16 +55,29 @@ export default function ExploreClient() {
   const [products, setProducts] = useState<UnifiedProduct[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [loadedKey, setLoadedKey] = useState<string | null>(null);
+  const [becauseYouViewed, setBecauseYouViewed] = useState<string | null>(null);
+  const [tasteOpen, setTasteOpen] = useState(false);
+
+  const taste = useTaste();
+  const recentVote = useRecentVote();
 
   useEffect(() => {
     let cancelled = false;
 
     const load = async () => {
       try {
-        const response = await fetch(`/api/explore?${paramsKey}`);
+        // Session context travels with the request: the co-visitation model can
+        // then order the shelf around what this shopper actually opened. The
+        // signed taste profile does NOT travel — it is applied in the browser
+        // below, so a vote never needs a refetch and can never be applied twice.
+        const seeds = recentSeedIds(8);
+        const query = new URLSearchParams(paramsKey);
+        if (seeds.length > 0 && !query.has('q')) query.set('seeds', seeds.join(','));
+        const response = await fetch(`/api/explore?${query.toString()}`);
         const data = await response.json();
         if (cancelled) return;
         setProducts((data.products ?? []) as UnifiedProduct[]);
+        setBecauseYouViewed(data.personalisation?.becauseYouViewed ?? null);
         setError(data.error ?? null);
       } catch (err) {
         console.error('Failed to load explore feed:', err);
@@ -78,6 +96,22 @@ export default function ExploreClient() {
   }, [paramsKey]);
 
   const isLoading = loadedKey !== paramsKey;
+
+  // Taste is applied client-side on top of the server's session ordering, so
+  // the shelf responds to a vote on the very next paint.
+  const personalised = useMemo(
+    () => personaliseUnified(products, taste.vector),
+    [products, taste.vector]
+  );
+  const visibleProducts = personalised.items;
+  const movementById = useMemo(() => {
+    const map = new Map<string, number>();
+    if (!recentVote) return map;
+    for (const movement of personalised.movements) {
+      map.set(movement.id, movement.from - movement.to);
+    }
+    return map;
+  }, [personalised.movements, recentVote]);
 
   const retailer = source ? getRetailerInfo(source) : null;
   const categoryLabel =
@@ -133,8 +167,29 @@ export default function ExploreClient() {
             </h1>
             <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">
               {subtitle}
-              {!isLoading && !error ? ` · ${products.length} items` : ''}
+              {!isLoading && !error ? ` · ${visibleProducts.length} items` : ''}
             </p>
+            {(becauseYouViewed || taste.hasSignal) && (
+              <p className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11.5px] text-gray-400 dark:text-gray-500">
+                {becauseYouViewed && (
+                  <span className="inline-flex items-center gap-1">
+                    <Sparkles size={11} strokeWidth={2.3} className="text-emerald-500" />
+                    Because you viewed {becauseYouViewed.slice(0, 48)}
+                  </span>
+                )}
+                {taste.hasSignal && (
+                  <button
+                    type="button"
+                    onClick={() => setTasteOpen(true)}
+                    aria-label="What Emporika learned about your taste"
+                    className="inline-flex items-center gap-1 rounded-full border border-emerald-300/60 bg-emerald-50/60 px-2 py-0.5 font-medium text-emerald-700 transition-colors hover:bg-emerald-100/70 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300"
+                  >
+                    <Sparkles size={10} strokeWidth={2.4} />
+                    Tuned to {taste.votes} vote{taste.votes === 1 ? '' : 's'} · see what changed
+                  </button>
+                )}
+              </p>
+            )}
           </div>
 
           {showCategoryRail && (
@@ -165,10 +220,33 @@ export default function ExploreClient() {
               <p className="text-gray-500 dark:text-gray-400">{error}</p>
             </div>
           ) : (
-            <ProductGrid products={products} isLoading={isLoading} />
+            <>
+              <PersonalisationBanner
+                movements={personalised.movements}
+                hiddenCount={personalised.hidden.length}
+                {...(personalised.reason ? { reason: personalised.reason } : {})}
+                onOpenProfile={() => setTasteOpen(true)}
+                className="mb-5"
+              />
+              <ProductGrid
+                products={visibleProducts}
+                isLoading={isLoading}
+                movementById={movementById}
+                motionSignature={visibleProducts.map((product) => product.id).join('|')}
+              />
+            </>
           )}
         </main>
       </div>
+
+      <TastePanel
+        open={tasteOpen}
+        onClose={() => setTasteOpen(false)}
+        appliedReasons={[
+          ...(personalised.reason ? [personalised.reason] : []),
+          ...(becauseYouViewed ? [`Because you viewed ${becauseYouViewed}`] : []),
+        ]}
+      />
     </>
   );
 }

@@ -3,6 +3,7 @@
 import { RetailerSource } from '@/types/unified';
 import type { ProviderUnavailability, ProviderUnavailabilityKind } from '@/types/unified';
 import type { BrowserResults } from './browser-providers';
+import type { TasteVector } from '@/lib/taste/ledger';
 
 // ── Provider identity ──────────────────────────────────────────────────
 
@@ -258,6 +259,14 @@ export interface ShopperPreferences {
    */
   preferredProductTypes?: string[];
   preferredPriceBands?: string[];
+  /**
+   * Signed shopper taste vector (see lib/taste/ledger.ts). Explicit thumbs up /
+   * down plus the on-device profile, already folded and saturated on the client.
+   * Same contract as the preferred lists: a bounded additive nudge, never a
+   * filter — except that a downvoted product loses its place entirely, because
+   * that is the one thing a shopper explicitly asked for.
+   */
+  taste?: TasteVector;
 }
 
 // ── Canonical product (cross-retailer entity-resolved) ─────────────────

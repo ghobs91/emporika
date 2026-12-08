@@ -95,4 +95,67 @@ body {
   .scrollbar-hide::-webkit-scrollbar {
     display: none;
   }
+
+  /* ── Personalisation feedback ────────────────────────────────────────
+     Decorative motion for the taste controls. Nothing here carries
+     information: every state is also exposed as text and aria-pressed. */
+
+  .taste-burst {
+    animation: tasteBurst 620ms cubic-bezier(0.2, 0.8, 0.2, 1) forwards;
+  }
+
+  @keyframes tasteBurst {
+    0% {
+      transform: translate(-50%, -50%) rotate(var(--burst-angle)) translateX(2px) scale(0.7);
+      opacity: 0.9;
+    }
+    100% {
+      transform: translate(-50%, -50%) rotate(var(--burst-angle)) translateX(var(--burst-distance)) scale(0);
+      opacity: 0;
+    }
+  }
+
+  .taste-rise {
+    animation: tasteRise 500ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  }
+
+  @keyframes tasteRise {
+    from {
+      transform: translateY(8px);
+      opacity: 0;
+    }
+    to {
+      transform: translateY(0);
+      opacity: 1;
+    }
+  }
+
+  .taste-bar {
+    transition: width 520ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  }
+
+  .taste-glow {
+    animation: tasteGlow 1200ms ease-out;
+  }
+
+  @keyframes tasteGlow {
+    0% {
+      box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.45);
+    }
+    100% {
+      box-shadow: 0 0 0 14px rgba(16, 185, 129, 0);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .taste-burst,
+    .taste-rise,
+    .taste-glow {
+      animation: none;
+    }
+
+    .taste-bar {
+      transition: none;
+    }
+  }
 }

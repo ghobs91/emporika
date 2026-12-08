@@ -4,10 +4,15 @@ import { UnifiedProduct } from '@/types/unified';
 import ProductCard from './ProductCard';
 import ProductModal from './ProductModal';
 import { useState } from 'react';
+import { useReorderAnimation } from '@/hooks/useReorderAnimation';
 
 interface ProductGridProps {
   products: UnifiedProduct[];
   isLoading?: boolean;
+  /** How many places each product moved since the shopper's last vote. */
+  movementById?: Map<string, number>;
+  /** Changes whenever the visible ordering changes, triggering the FLIP pass. */
+  motionSignature?: string;
 }
 
 // Wide generation gaps keep the borderless, image-forward cards readable:
@@ -15,8 +20,16 @@ interface ProductGridProps {
 export const RESULTS_GRID_CLASS =
   'grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-x-4 gap-y-8 sm:gap-x-5 sm:gap-y-10';
 
-export default function ProductGrid({ products, isLoading }: ProductGridProps) {
+export default function ProductGrid({
+  products,
+  isLoading,
+  movementById,
+  motionSignature,
+}: ProductGridProps) {
   const [selectedProduct, setSelectedProduct] = useState<UnifiedProduct | null>(null);
+  const gridRef = useReorderAnimation(
+    motionSignature ?? products.map((product) => product.id).join('|')
+  );
 
   if (isLoading) {
     return (
@@ -43,11 +56,12 @@ export default function ProductGrid({ products, isLoading }: ProductGridProps) {
 
   return (
     <>
-      <div className={RESULTS_GRID_CLASS}>
+      <div ref={gridRef} className={RESULTS_GRID_CLASS}>
         {products.map((product) => (
           <ProductCard 
             key={product.id} 
             product={product} 
+            movement={movementById?.get(product.id)}
             onClick={() => setSelectedProduct(product)}
           />
         ))}

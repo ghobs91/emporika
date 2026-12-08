@@ -3,9 +3,14 @@
 import Link from 'next/link';
 import { UnifiedProduct } from '@/types/unified';
 import type { RankedProduct } from '@/search/types';
-import { Star, ExternalLink } from 'lucide-react';
+import { Star, ExternalLink, Sparkles, TrendingUp, TrendingDown } from 'lucide-react';
 import Image from 'next/image';
 import MerchantLogo from '@/components/MerchantLogo';
+import FeedbackButtons from '@/components/FeedbackButtons';
+import { useMemo } from 'react';
+import { useTaste } from '@/hooks/useTaste';
+import { tasteFacetsForUnified } from '@/lib/taste/rerank';
+import { REASON_THRESHOLD, type TasteFacets } from '@/lib/taste/ledger';
 import { getRetailerInfo, decodeHtmlEntities, retailerExploreHref, merchantExploreHref } from '@/lib/retailer';
 
 interface ProductCardProps {
@@ -15,6 +20,16 @@ interface ProductCardProps {
   /** Full ranked contract (best offer, alternates) when available. */
   ranked?: RankedProduct;
   onClick?: () => void;
+  /**
+   * Gift Genie surfaces bring their own per-recipient verdict row; a shopper
+   * taste vote there would train the wrong profile, so it is suppressed.
+   */
+  hideFeedback?: boolean;
+  /**
+   * Position change caused by the latest vote (`+3` = climbed three places),
+   * used for the short-lived "moved up" marker. Only the search grid passes it.
+   */
+  movement?: number;
 }
 
 const STAR_SLOTS = [1, 2, 3, 4, 5];
@@ -53,9 +68,29 @@ function RatingRow({ rating, count }: { rating?: number; count?: number }) {
   );
 }
 
-export default function ProductCard({ product, rank, ranked, onClick }: ProductCardProps) {
+export default function ProductCard({ product, rank, ranked, onClick, hideFeedback = false, movement }: ProductCardProps) {
   const formatPrice = (price: number | null | undefined) =>
     typeof price === 'number' && Number.isFinite(price) ? `$${price.toFixed(2)}` : '—';
+
+  // One facet derivation per card, shared by the thumbs and the "why" chip so
+  // the reason shown is exactly the term that moved this product.
+  const facets: TasteFacets = useMemo(() => tasteFacetsForUnified(product), [product]);
+  const { affinityFor, isVoted } = useTaste();
+  const currentVote = hideFeedback ? 0 : isVoted(product.id);
+  const affinity = useMemo(
+    () => (hideFeedback ? { contribution: 0, reasons: [] as string[] } : affinityFor(facets)),
+    [affinityFor, facets, hideFeedback]
+  );
+  // The chip is for the card the shopper's vote actually moved, not for every
+  // card the same signal happens to touch — a page of identical "more
+  // headphones" labels is noise, not explanation. The row-level line (see
+  // EmporikaApp/TrendingFeed) states the general reason once.
+  const reason =
+    !hideFeedback && Math.abs(affinity.contribution) >= REASON_THRESHOLD
+      ? affinity.reasons[0]
+      : undefined;
+  const showReason =
+    Boolean(reason) && ((typeof movement === 'number' && movement > 0) || currentVote !== 0);
 
   const discount = product.originalPrice && typeof product.price === 'number' && product.originalPrice > product.price
     ? Math.round(((product.originalPrice - product.price) / product.originalPrice) * 100)
@@ -96,6 +131,8 @@ export default function ProductCard({ product, rank, ranked, onClick }: ProductC
     <div
       className="group flex min-w-0 cursor-pointer flex-col"
       onClick={onClick}
+      data-flip-id={product.id}
+      data-product-id={product.id}
     >
       {/* Image plate — square, neutral ground, generous padding */}
       <div className="relative aspect-square overflow-hidden rounded-2xl bg-gray-100 dark:bg-[#333333]">
@@ -115,6 +152,19 @@ export default function ProductCard({ product, rank, ranked, onClick }: ProductC
         {discount > 0 && (
           <div className="absolute left-2.5 top-2.5 rounded-lg bg-red-600 px-2 py-0.5 text-[11px] font-semibold text-white">
             {discount}% off
+          </div>
+        )}
+
+        {/* Just-moved marker: the visible answer to "did my vote do anything?" */}
+        {typeof movement === 'number' && movement !== 0 && (
+          <div
+            className={`taste-rise absolute bottom-2.5 right-2.5 inline-flex items-center gap-0.5 rounded-full px-2 py-0.5 text-[10px] font-semibold text-white shadow-sm ${
+              movement > 0 ? 'bg-emerald-600' : 'bg-zinc-500'
+            }`}
+            aria-label={movement > 0 ? `Moved up ${movement} spots` : `Moved down ${Math.abs(movement)} spots`}
+          >
+            {movement > 0 ? <TrendingUp size={10} strokeWidth={3} /> : <TrendingDown size={10} strokeWidth={3} />}
+            {movement > 0 ? `+${movement}` : movement}
           </div>
         )}
 
@@ -233,6 +283,29 @@ export default function ProductCard({ product, rank, ranked, onClick }: ProductC
             </span>
           )}
         </div>
+
+        {/* Why this ranked here. Only rendered when a learned term crosses the
+            threshold AND this specific card earned it, so quiet cards stay
+            quiet. */}
+        {showReason && reason && (
+          <div
+            data-taste-reason=""
+            className="inline-flex min-w-0 items-center gap-1 self-start rounded-full bg-emerald-50 px-2 py-0.5 text-[10.5px] font-medium text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-300"
+          >
+            <Sparkles size={10} strokeWidth={2.4} className="shrink-0" />
+            <span className="truncate">{reason}</span>
+          </div>
+        )}
+
+        {/* The learning control itself. Deliberately last: the vote is about
+            the card above it, not the first thing to compete with the price. */}
+        {!hideFeedback && (
+          <FeedbackButtons
+            facets={facets}
+            compact
+            className="mt-1.5"
+          />
+        )}
       </div>
     </div>
   );

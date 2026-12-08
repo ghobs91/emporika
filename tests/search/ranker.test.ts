@@ -2,7 +2,8 @@
 
 import { describe, it, expect } from 'vitest';
 import { rankProducts, toWireResults } from '@/search/ranker';
-import type { CanonicalProduct, SearchPlan, NormalizedOffer } from '@/search/types';
+import { buildTasteVector, emptyLedger, facetsFor, recordVote } from '@/lib/taste/ledger';
+import type { CanonicalProduct, SearchPlan, NormalizedOffer, ShopperPreferences } from '@/search/types';
 
 function makeOffer(overrides: Partial<NormalizedOffer> = {}): NormalizedOffer {
   return {
@@ -185,6 +186,51 @@ describe('Ranking engine', () => {
 
     const ranked = rankProducts([makeProduct([cheap, pricey])], basePlan);
     expect(ranked[0].reasonsToChoose).toContain('Lowest delivered price of 2 offers');
+  });
+});
+
+describe('Ranking engine — learned taste', () => {
+  function tasteVectorLikingHeadphones() {
+    const now = Date.now();
+    const ledger = recordVote(
+      emptyLedger(),
+      facetsFor({ id: 'seed', name: 'Wireless Headphones', brand: 'Sony', price: 199 }),
+      'up',
+      { now }
+    );
+    return buildTasteVector(ledger, undefined, { now });
+  }
+
+  it('adds a taste term and says why, without touching the hard filters', () => {
+    const headphones = { ...makeProduct([makeOffer({ title: 'Wireless Headphones' })]), title: 'Wireless Headphones' };
+    const toaster = { ...makeProduct([makeOffer()]), title: 'Stainless Toaster' };
+    const sansTaste = rankProducts([toaster, headphones], basePlan);
+    const withTaste = rankProducts([toaster, headphones], basePlan, {
+      taste: tasteVectorLikingHeadphones(),
+    } as ShopperPreferences);
+
+    const byId = new Map(withTaste.map((entry) => [entry.product.title, entry]));
+    const plain = new Map(sansTaste.map((entry) => [entry.product.title, entry]));
+    expect(byId.get('Wireless Headphones')!.productScore).toBeGreaterThan(
+      plain.get('Wireless Headphones')!.productScore
+    );
+    const breakdown = byId.get('Wireless Headphones')?.scoreBreakdown ?? [];
+    expect(breakdown.some((line) => /headphone/i.test(line.reason ?? ''))).toBe(true);
+  });
+
+  it('drops a downvoted product from the results entirely', () => {
+    const now = Date.now();
+    const ledger = recordVote(
+      emptyLedger(),
+      facetsFor({ id: 'cp-test', name: 'Stainless Toaster' }),
+      'down',
+      { now }
+    );
+    const vector = buildTasteVector(ledger, undefined, { now });
+    const ranked = rankProducts([makeProduct([makeOffer()])], basePlan, {
+      taste: vector,
+    } as ShopperPreferences);
+    expect(ranked).toHaveLength(0);
   });
 });
 

@@ -333,7 +333,7 @@ export default function GiftCuration({ curation }: { curation: Curation }) {
                     };
                     return (
                       <li key={idea.product.product.canonicalId} className="min-w-0">
-                        <ProductCard product={unified} ranked={idea.product} />
+                        <ProductCard product={unified} ranked={idea.product} hideFeedback />
                         {/* The section copy already carries the editorial line, and
                             the API's per-idea `why` repeats per search intent, so
                             only the save control sits under each card. */}

@@ -1,12 +1,17 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { UnifiedProduct } from '@/types/unified';
 import { ChevronRight, Sparkles } from 'lucide-react';
 import ProductCard from './ProductCard';
 import ProductModal from './ProductModal';
 import { getAllCategories, ProductCategory } from '@/types/categories';
+import { useTaste, useRecentVote } from '@/hooks/useTaste';
+import { personaliseUnified } from '@/lib/taste/rerank';
+import { useReorderAnimation } from '@/hooks/useReorderAnimation';
+import PersonalisationBanner from '@/components/PersonalisationBanner';
+import TastePanel from '@/components/TastePanel';
 import {
   getSessionId,
   installEventFlush,
@@ -35,9 +40,46 @@ interface RowMeta {
 
 const TRENDING_CARDS_PER_ROW = 12;
 
+/**
+ * One shelf's grid. Extracted so each row can own a FLIP pass: the rows are
+ * composed independently, so a vote that only reshuffles one of them must not
+ * animate the others.
+ */
+function TrendingRow({
+  items,
+  movementById,
+  signature,
+  onSelect,
+}: {
+  items: UnifiedProduct[];
+  movementById: Map<string, number>;
+  signature: string;
+  onSelect: (product: UnifiedProduct) => void;
+}) {
+  const gridRef = useReorderAnimation(signature);
+  return (
+    <div
+      ref={gridRef}
+      className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-6 gap-4"
+    >
+      {items.map((product) => (
+        <ProductCard
+          key={product.id}
+          product={product}
+          movement={movementById.get(product.id)}
+          onClick={() => onSelect(product)}
+        />
+      ))}
+    </div>
+  );
+}
+
 export default function TrendingFeed() {
   const categories = getAllCategories().filter(cat => cat.id !== 'all');
   const [selectedProduct, setSelectedProduct] = useState<UnifiedProduct | null>(null);
+  const [tasteOpen, setTasteOpen] = useState(false);
+  const taste = useTaste();
+  const recentVote = useRecentVote();
   const [categoryData, setCategoryData] = useState<CategoryProducts[]>(() =>
     categories.map(cat => ({
       category: cat.id,
@@ -126,9 +168,68 @@ export default function TrendingFeed() {
     }
   }, [categoryData]);
 
+  // Taste reorders each row against what the shopper has voted on. Applied
+  // after the bandit/co-visitation composition, so a vote is visible without
+  // waiting for the hourly snapshot rebuild.
+  const personalisedRows = useMemo(
+    () =>
+      categoryData.map((catData) => {
+        const outcome = personaliseUnified(catData.items, taste.vector);
+        return {
+          ...catData,
+          items: outcome.items.slice(0, TRENDING_CARDS_PER_ROW),
+          movements: outcome.movements,
+          hidden: outcome.hidden.length,
+          ...(outcome.reason ? { reason: outcome.reason } : {}),
+        };
+      }),
+    [categoryData, taste.vector]
+  );
+
+  const movementById = useMemo(() => {
+    const map = new Map<string, number>();
+    if (!recentVote) return map;
+    for (const row of personalisedRows) {
+      for (const movement of row.movements) map.set(movement.id, movement.from - movement.to);
+    }
+    return map;
+  }, [personalisedRows, recentVote]);
+
+  // The first row that a vote actually moved explains itself at the top of the
+  // page: on the home shelf a card can move three rows down, and without this
+  // the shopper just sees their favourite disappear.
+  const strongest = useMemo(() => {
+    const ranked = [...personalisedRows].sort(
+      (a, b) => (b.movements[0] ? Math.abs(b.movements[0].from - b.movements[0].to) : 0) -
+        (a.movements[0] ? Math.abs(a.movements[0].from - a.movements[0].to) : 0)
+    );
+    return ranked[0];
+  }, [personalisedRows]);
+
   return (
     <div className="space-y-8">
-      {categoryData.map((catData) => (
+      <div className="flex flex-wrap items-start gap-2">
+        <PersonalisationBanner
+          movements={strongest?.movements ?? []}
+          hiddenCount={personalisedRows.reduce((total, row) => total + row.hidden, 0)}
+          {...(strongest?.reason ? { reason: strongest.reason } : {})}
+          onOpenProfile={() => setTasteOpen(true)}
+          className="flex-1"
+        />
+        {taste.hasSignal && (
+          <button
+            type="button"
+            onClick={() => setTasteOpen(true)}
+            aria-label="What Emporika learned about your taste"
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-emerald-300/70 bg-emerald-50/70 px-3 py-1.5 text-[11.5px] font-medium text-emerald-700 transition-colors hover:bg-emerald-100/70 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300 dark:hover:bg-emerald-500/20"
+          >
+            <Sparkles size={12} strokeWidth={2.4} />
+            Tuned · {taste.votes} vote{taste.votes === 1 ? '' : 's'}
+          </button>
+        )}
+      </div>
+
+      {personalisedRows.map((catData) => (
         <section
           key={catData.category}
           className="bg-[#f8f9fa] dark:bg-[#1a1a1a] rounded-3xl p-4 md:p-6 border border-gray-200 dark:border-gray-800"
@@ -171,24 +272,30 @@ export default function TrendingFeed() {
               ))}
             </div>
           ) : catData.items.length > 0 ? (
-            <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-6 gap-4">
-              {catData.items.slice(0, TRENDING_CARDS_PER_ROW).map((product, slot) => (
-                <ProductCard
-                  key={product.id}
-                  product={product}
-                  onClick={() => {
-                    trackProductClick({
-                      surface: 'home',
-                      rowId: `home:${catData.category}`,
-                      slot,
-                      ...(catData.armId ? { armId: catData.armId } : {}),
-                      product,
-                    });
-                    setSelectedProduct(product);
-                  }}
-                />
-              ))}
-            </div>
+            <>
+              <TrendingRow
+                items={catData.items}
+                movementById={movementById}
+                signature={catData.items.map((product) => product.id).join('|')}
+                onSelect={(product) => {
+                  const slot = catData.items.findIndex((item) => item.id === product.id);
+                  trackProductClick({
+                    surface: 'home',
+                    rowId: `home:${catData.category}`,
+                    slot,
+                    ...(catData.armId ? { armId: catData.armId } : {}),
+                    product,
+                  });
+                  setSelectedProduct(product);
+                }}
+              />
+              {(catData.reason || catData.hidden > 0) && (
+                <p className="mt-3 flex flex-wrap items-center gap-x-1.5 text-[11px] text-emerald-700 dark:text-emerald-300">
+                  <Sparkles size={10} strokeWidth={2.4} />
+                  {catData.reason ?? `${catData.hidden} item${catData.hidden === 1 ? '' : 's'} hidden from this shelf`}
+                </p>
+              )}
+            </>
           ) : (
             <div className="text-center py-8">
               <p className="text-gray-500 dark:text-gray-400">No trending items available in this category.</p>
@@ -196,6 +303,17 @@ export default function TrendingFeed() {
           )}
         </section>
       ))}
+
+      <TastePanel
+        open={tasteOpen}
+        onClose={() => setTasteOpen(false)}
+        appliedReasons={[
+          ...(strongest?.reason ? [strongest.reason] : []),
+          ...taste.summary.slice(0, 3).map((entry) =>
+            entry.weight >= 0 ? `Ranking ${entry.label} higher` : `Ranking ${entry.label} lower`
+          ),
+        ]}
+      />
 
       {selectedProduct && (
         <ProductModal

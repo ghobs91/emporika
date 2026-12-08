@@ -174,6 +174,7 @@ function IdeaCard({
         product={product}
         rank={idea.position}
         ranked={idea.product}
+        hideFeedback
         onClick={() => onOpen(product)}
       />
       {idea.learned.length > 0 && (

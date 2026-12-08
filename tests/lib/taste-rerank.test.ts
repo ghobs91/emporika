@@ -1,0 +1,176 @@
+import { describe, expect, it } from 'vitest';
+import { buildTasteVector, emptyLedger, facetsFor, recordVote } from '@/lib/taste/ledger';
+import { personaliseRanked, personaliseUnified } from '@/lib/taste/rerank';
+import type { RankedProduct } from '@/search/types';
+import type { UnifiedProduct } from '@/types/unified';
+
+const NOW = new Date('2026-12-08T12:00:00.000Z').getTime();
+
+function ranked(id: string, title: string, brand: string, price: number): RankedProduct {
+  return {
+    product: {
+      canonicalId: id,
+      identity: { title, confidence: 'high', matchMethod: 'gtin' },
+      title,
+      brand,
+      offers: [
+        {
+          offerId: `offer-${id}`,
+          providerId: 'bestbuy',
+          providerProductId: id,
+          title,
+          condition: 'new',
+          availability: 'in_stock',
+          price: { amount: price, currency: 'USD' },
+          evidence: { fieldsProvided: ['title', 'price'], sourceSearches: ['test'] },
+          uncertaintyFlags: [],
+        },
+      ],
+      sourceProviders: ['bestbuy'],
+      sourceSearches: ['test'],
+      matchedFeatures: [],
+      missingData: [],
+      warnings: [],
+    },
+    bestOffer: {
+      offer: {
+        offerId: `offer-${id}`,
+        providerId: 'bestbuy',
+        providerProductId: id,
+        title,
+        condition: 'new',
+        availability: 'in_stock',
+        price: { amount: price, currency: 'USD' },
+        evidence: { fieldsProvided: ['title', 'price'], sourceSearches: ['test'] },
+        uncertaintyFlags: [],
+      },
+      effectivePrice: price,
+    },
+    score: 1,
+    scoreBreakdown: [],
+    rank: 1,
+  } as unknown as RankedProduct;
+}
+
+function unified(id: string, name: string, brand: string, price: number): UnifiedProduct {
+  return {
+    id,
+    name,
+    brand,
+    price,
+    currency: 'USD',
+    source: 'bestbuy',
+    availability: 'in_stock',
+    url: `https://example.com/${id}`,
+    image: '',
+  } as unknown as UnifiedProduct;
+}
+
+describe('taste re-ranking', () => {
+  it('is a stable no-op without a profile', () => {
+    const results = [ranked('a', 'Wireless Headphones', 'Sony', 199), ranked('b', 'Toaster', 'Cuisinart', 49)];
+    const outcome = personaliseRanked(results, null);
+    expect(outcome.items.map((item) => item.product.canonicalId)).toEqual(['a', 'b']);
+    expect(outcome.movements).toHaveLength(0);
+    expect(outcome.changed).toBe(false);
+  });
+
+  it('lifts a liked product type on a realistic page and reports the movement', () => {
+    const liked = recordVote(
+      emptyLedger(),
+      facetsFor({ id: 'seed', name: 'Sony Wireless Headphones', brand: 'Sony', price: 199 }),
+      'up',
+      { now: NOW }
+    );
+    const vector = buildTasteVector(liked, undefined, { now: NOW });
+    // A full results page: 24 cards, the liked type at position 12.
+    const results = Array.from({ length: 24 }, (_, index) =>
+      index === 12
+        ? ranked('liked', 'Noise Cancelling Headphones', 'Bose', 279)
+        : ranked(`p${index}`, `Kitchen Item ${index}`, 'Cuisinart', 20 + index)
+    );
+    const outcome = personaliseRanked(results, vector);
+    const position = outcome.items.findIndex((item) => item.product.canonicalId === 'liked');
+    expect(position).toBeLessThan(12);
+    expect(outcome.movements[0]).toMatchObject({ id: 'liked', from: 12, direction: 'up' });
+    expect(outcome.reason).toBeTruthy();
+    expect(outcome.changed).toBe(true);
+  });
+
+  it('lifts an explicitly liked product by most of a page', () => {
+    const liked = recordVote(
+      emptyLedger(),
+      facetsFor({ id: 'p20', name: 'Kitchen Item 20', brand: 'Cuisinart' }),
+      'up',
+      { now: NOW }
+    );
+    const vector = buildTasteVector(liked, undefined, { now: NOW });
+    const results = Array.from({ length: 24 }, (_, index) =>
+      ranked(`p${index}`, `Kitchen Item ${index}`, 'Cuisinart', 20 + index)
+    );
+    const outcome = personaliseRanked(results, vector);
+    const position = outcome.items.findIndex((item) => item.product.canonicalId === 'p20');
+    // One thumb is worth ~10 places of 24 — dramatic, but it never hijacks the
+    // whole list (see TASTE_WEIGHT).
+    expect(position).toBeLessThanOrEqual(11);
+    expect(outcome.movements.find((movement) => movement.id === 'p20')).toMatchObject({
+      from: 20,
+      direction: 'up',
+    });
+  });
+
+  it('hides a downvoted product and keeps the rest in order', () => {
+    const disliked = recordVote(
+      emptyLedger(),
+      facetsFor({ id: 'b', name: 'Stainless Toaster' }),
+      'down',
+      { now: NOW }
+    );
+    const vector = buildTasteVector(disliked, undefined, { now: NOW });
+    const results = [
+      ranked('a', 'Wireless Headphones', 'Sony', 199),
+      ranked('b', 'Stainless Toaster', 'Cuisinart', 49),
+      ranked('c', 'Blender', 'Ninja', 89),
+    ];
+    const outcome = personaliseRanked(results, vector);
+    expect(outcome.items.map((item) => item.product.canonicalId)).toEqual(['a', 'c']);
+    expect(outcome.hidden).toEqual(['b']);
+  });
+
+  it('honours an explicit sort: no reordering, but the vote still hides', () => {
+    let ledger = recordVote(
+      emptyLedger(),
+      facetsFor({ id: 'a', name: 'Wireless Headphones', brand: 'Sony' }),
+      'up',
+      { now: NOW }
+    );
+    ledger = recordVote(ledger, facetsFor({ id: 'c', name: 'Blender' }), 'down', { now: NOW });
+    const vector = buildTasteVector(ledger, undefined, { now: NOW });
+    const results = [
+      ranked('a', 'Wireless Headphones', 'Sony', 199),
+      ranked('b', 'Stainless Toaster', 'Cuisinart', 49),
+      ranked('c', 'Blender', 'Ninja', 89),
+    ];
+    const outcome = personaliseRanked(results, vector, { reorder: false });
+    expect(outcome.items.map((item) => item.product.canonicalId)).toEqual(['a', 'b']);
+    expect(outcome.movements).toHaveLength(0);
+  });
+
+  it('is deterministic across runs with identical inputs', () => {
+    const ledger = recordVote(
+      emptyLedger(),
+      facetsFor({ id: 'seed', name: 'Wireless Headphones', brand: 'Sony' }),
+      'up',
+      { now: NOW }
+    );
+    const vector = buildTasteVector(ledger, undefined, { now: NOW });
+    const build = () => [
+      unified('1', 'Wireless Headphones', 'Sony', 199),
+      unified('2', 'Bluetooth Headphones', 'JBL', 99),
+      unified('3', 'Toaster', 'Cuisinart', 49),
+    ];
+    const first = personaliseUnified(build(), vector).items.map((item) => item.id);
+    const second = personaliseUnified(build(), vector).items.map((item) => item.id);
+    expect(first).toEqual(second);
+  });
+});
