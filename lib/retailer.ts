@@ -24,6 +24,8 @@ export function getRetailerInfo(source: RetailerSource): RetailerInfo {
       return { label: 'Etsy', favicon: '/etsy-favicon.png' };
     case 'amazon':
       return { label: 'Amazon', favicon: '/amazon-favicon.png' };
+    case 'lowes':
+      return { label: 'Lowe\u2019s', favicon: '/lowes-favicon.png' };
     case 'backmarket':
       return { label: 'Back Market', favicon: '/backmarket-favicon.svg' };
     case 'slickdeals':

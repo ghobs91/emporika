@@ -5,9 +5,11 @@ import { EbayItemSummary } from './ebay';
 import { CostcoProduct } from './costco';
 import type { EtsyShopListingWithAssociations } from './etsy';
 import type { AmazonItem, AmazonOfferListing } from './amazon';
+import type { LowesItem } from './lowes';
+import { lowesProductUrl } from '@/lib/lowes';
 
 export type RetailerSource =
-  | 'walmart' | 'bestbuy' | 'target' | 'ebay' | 'costco' | 'shopify' | 'etsy' | 'amazon'
+  | 'walmart' | 'bestbuy' | 'target' | 'ebay' | 'costco' | 'shopify' | 'etsy' | 'amazon' | 'lowes'
   // Collected in the user's browser via the extension — see search/browser-providers.ts
   | 'backmarket'
   // Deals-forward syndication feed, not a searchable retailer. Items carry the
@@ -782,6 +784,42 @@ export function normalizeAmazonProduct(item: AmazonItem): UnifiedProduct {
   };
 }
 
+export function normalizeLowesProduct(item: LowesItem): UnifiedProduct {
+  const price =
+    typeof item.price === 'number' && Number.isFinite(item.price) && item.price > 0 ? item.price : undefined;
+  const wasPrice =
+    item.wasPrice !== undefined && price !== undefined && item.wasPrice > price ? item.wasPrice : undefined;
+
+  return {
+    id: `lowes-${item.omniItemId}`,
+    name: item.title,
+    price,
+    // `wasPrice` is a comparison price the catalog publishes; Lowe's documents
+    // no sale/clearance flag, so `originalPrice` travels and `sale` stays unset
+    // — the same rule as Etsy. A markdown is only recorded when the merchant
+    // says so (`SaleEvidence`).
+    originalPrice: wasPrice,
+    image: item.imageUrls[0] ?? '',
+    // Lowe's payloads normally carry `pdp_url`; the fallback lives in one place
+    // (`lowesProductUrl`) so the adapter and the normalizer cannot disagree.
+    productUrl: lowesProductUrl(item),
+    source: 'lowes',
+    brand: item.brand,
+    // The feed publishes a slash-delimited path; the leaf is the useful facet.
+    category: item.categoryPath?.[item.categoryPath.length - 1],
+    // The catalog response is not documented to carry condition, so none is
+    // claimed rather than assuming 'new' for a retailer that also sells
+    // open-box and outlet inventory.
+    condition: undefined,
+    customerRating: item.rating,
+    reviewCount: item.reviewCount,
+    // Descriptions arrive as shop-written HTML (same problem as Etsy), so the
+    // mark-up stripper is shared.
+    shortDescription: etsyPlainText(item.description),
+    availableOnline: item.availability === 'unknown' ? undefined : item.availability === 'in_stock',
+  };
+}
+
 export interface UnifiedSearchResponse {
   query: string;
   totalResults: number;
@@ -816,6 +854,10 @@ export interface UnifiedSearchResponse {
       error?: string;
     };
     amazon?: {
+      count: number;
+      error?: string;
+    };
+    lowes?: {
       count: number;
       error?: string;
     };

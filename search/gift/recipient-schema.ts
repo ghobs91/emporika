@@ -18,6 +18,7 @@ export const PROVIDER_IDS = [
   'shopify',
   'etsy',
   'amazon',
+  'lowes',
   'backmarket',
 ] as const;
 export type GiftProviderId = (typeof PROVIDER_IDS)[number];

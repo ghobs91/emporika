@@ -22,11 +22,11 @@ Emporika is a universal shopping search engine that federates product discovery 
 | `app/` | Next.js App Router pages and API routes (`app/page.tsx` = main search UI, `app/api/*/route.ts` = route handlers) |
 | `components/` | React UI components (SearchBar, ProductCard, filters, pagination, cart, trending, PWA) |
 | `search/` | Domain core: orchestrator, planner, schemas, normalize, entity-resolution, offer-normalize, filter, ranker, errors, telemetry, providers, plus the home-row pipeline (`product-type.ts`, `department.ts`, `diversity.ts`, `shopify-head.ts`, `bestbuy-recommendations.ts`) and personalisation (`recommendations/`) |
-| `lib/` | Retailer API clients (`bestbuy.ts`, `ebay.ts`, `target.ts`, `walmart.ts`, `costco.ts`, `shopify.ts`), `webllm/` adapters, Costco cookie cache/fetcher, `learning.ts` (on-device interest profile), `events/` (behavioural event log: server store + browser tracker + recent-seed ring) |
+| `lib/` | Retailer API clients (`bestbuy.ts`, `ebay.ts`, `target.ts`, `walmart.ts`, `costco.ts`, `shopify.ts`, `lowes.ts`), `webllm/` adapters, Costco cookie cache/fetcher, `learning.ts` (on-device interest profile), `events/` (behavioural event log: server store + browser tracker + recent-seed ring) |
 | `hooks/` | `useIntelligentSearch.ts`, `useMerchantCheckout.ts`, `useTargetStore.ts` |
 | `context/` | `CartContext.tsx` (client-side cart state) |
 | `types/` | Retailer-specific type definitions (`unified.ts`, `cart.ts`, etc.) |
-| `tests/search/` | Vitest suites: `schemas`, `ranker`, `entity-resolution`, `provider-selection`, `product-type`, `department`, `diversity`, `covisitation`, `bandit`, `shopify-head` |
+| `tests/search/` | Vitest suites: `schemas`, `ranker`, `entity-resolution`, `provider-selection`, `product-type`, `department`, `diversity`, `covisitation`, `bandit`, `shopify-head`, `lowes-provider` |
 | `data/` | Runtime state, git-ignored: `data/events/` (JSONL behavioural event log) |
 | `scripts/` | `diagnose-ebay.mjs` (eBay integration diagnostics), `gift-learning-check.cjs` (real-browser check of per-recipient gift learning, needs `node scripts/...` against `npm run dev -- --port 3001`) |
 | `public/` | Static assets, PWA icons, generated `sw.js` (git-ignored) |
@@ -112,6 +112,9 @@ Gift Genie learns **per recipient**, not per shopper: `lib/gift/ledger.ts` recor
 | `ETSY_API_KEY` | Etsy Open API v3 auth | required for Etsy search; value is `keystring:shared_secret` (`ETSY_KEYSTRING` + `ETSY_SHARED_SECRET` also accepted) |
 | `AMAZON_ACCESS_KEY` / `AMAZON_SECRET_KEY` / `AMAZON_PARTNER_TAG` | Amazon Product Advertising API 5.0 (SigV4) | all three required for Amazon search; needs an approved Associates account with PA-API access |
 | `AMAZON_HOST` / `AMAZON_REGION` / `AMAZON_MARKETPLACE` | Amazon marketplace overrides | optional; default `webservices.amazon.com` / `us-east-1` / `www.amazon.com` |
+| `LOWES_PARTNER_ID` | Lowe's Product Catalog API | required for Lowe's search; sent as `X-Partner-Id` (the `client_id` Lowe's assigns on approval) |
+| `LOWES_ACCESS_TOKEN` | Lowe's Product Catalog API | required for Lowe's search; sent as `Authorization: Bearer`. Lowe's issues this JWT itself — a self-made JWT is rejected with `No mandatory 'iss' in claims` |
+| `LOWES_API_BASE` / `LOWES_STORE_NUMBER` / `LOWES_ZIP` | Lowe's gateway/store context | optional; base defaults to `https://apis-b2b.lowes.com/lowesx-marketplace-gateway/api/v1`; without store/zip Lowe's answers national pricing and `unknown` availability |
 | `CRON_SECRET` | Cron route auth | `/api/cron/refresh-costco` requires `Authorization: Bearer <CRON_SECRET>` when set |
 | `SHOPIFY_CLIENT_ID` / `SHOPIFY_CLIENT_SECRET` | Shopify MCP auth | server-side only |
 | `SHOPIFY_BUYER_TOKEN` | Buyer-linked JWT for personalized Shopify catalog + checkout auto-discounts | optional; server-side only; preferred over client credentials when set |
@@ -149,7 +152,8 @@ Defaults for models live in `lib/webllm/types.ts`; search-tuning defaults are re
 ## Known Unknowns
 
 - **Primary hosting target is ambiguous**: `DEPLOYMENT.md` and `netlify.toml` document Netlify, but `vercel.json` defines a Vercel Cron (`/api/cron/refresh-costco` hourly) — production may be Vercel, Netlify, or both. Confirm before changing deployment config.
-- `.env.example` exists but its contents could not be read this session (privacy settings); its coverage of the table above is unverified.
+- `.env.example` was read successfully this session and now documents the Lowe's variables; its coverage of the table above is otherwise unverified.
+- **Lowe's response body is unpublished**: the partner docs show only placeholder samples, so `lib/lowes.ts` reads payloads through an alias-tolerant reader (`readSearchPage` / `readItem`) over documented field names plus the snake_case vocabulary of Lowe's SFTP feeds. Verified live: DNS/TLS/`GET /search/items` and the 401 error envelope. NOT verified: any successful response shape, whether `maxResults`/`storeNumber`/`zipCode` are honoured, the `https://mobileimages.lowes.com` image base, and the `https://www.lowes.com/pd/{omniItemId}` PDP fallback (`www.lowes.com` answers 403 to non-browser clients). Re-check all five when partner credentials arrive; `readSearchPage` logs an "unrecognised search envelope" warning rather than inventing items.
 - The purpose and provenance of the tracked `WM_IO_my_rsa_key_pair` file are unknown; it appears to be an encrypted RSA private key and needs a human decision (rotate + remove from history, or delete).
 - No CI is configured; nothing currently gates `npm test`, `npx tsc --noEmit`, or lint on push.
 - Personalisation state (co-visitation snapshot, bandit arms, pinned row decisions) is durable in `data/state/emporika-recommendations.json` on a writable local filesystem, and in Netlify Blobs when `NETLIFY_BLOBS_CONTEXT` exists. On a host with an ephemeral or read-only filesystem (Vercel functions) it silently degrades to the **memory** driver, where a cron rebuild and the serving route only agree inside one process — set `EMPORIKA_STATE_DRIVER`/`EMPORIKA_STATE_DIR` (or use Netlify Blobs) before relying on learning there. Verified: a learned arm and a rebuilt co-visitation snapshot both survived a `next dev` restart locally.

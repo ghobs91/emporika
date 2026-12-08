@@ -46,6 +46,8 @@ const KEYS = [
   'ETSY_API_KEY',
   'ETSY_KEYSTRING',
   'ETSY_SHARED_SECRET',
+  'LOWES_PARTNER_ID',
+  'LOWES_ACCESS_TOKEN',
 ] as const;
 
 /** Somewhere the Target index definitely is not. */

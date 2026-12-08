@@ -144,6 +144,7 @@ export default function ProductModal({ product, isOpen, onClose }: ProductModalP
       case 'ebay': return 'bg-purple-600';
       case 'costco': return 'bg-gray-600';
       case 'shopify': return 'bg-green-600';
+      case 'lowes': return 'bg-blue-800';
       case 'backmarket': return 'bg-neutral-900';
       default: return 'bg-gray-600';
     }

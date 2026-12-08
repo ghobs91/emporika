@@ -5,6 +5,7 @@ import { ebayAPI } from '@/lib/ebay';
 import { costcoAPI } from '@/lib/costco';
 import { etsyAPI } from '@/lib/etsy';
 import { amazonAPI } from '@/lib/amazon';
+import { isLowesConfigured, lowesAPI } from '@/lib/lowes';
 import { searchShopifyProducts, convertShopifyToUnified } from '@/lib/shopify';
 import { WalmartSearchParams } from '@/types/walmart';
 import { 
@@ -15,6 +16,7 @@ import {
   normalizeCostcoProduct,
   normalizeEtsyProduct,
   normalizeAmazonProduct,
+  normalizeLowesProduct,
   UnifiedProduct,
   RetailerSource,
 } from '@/types/unified';
@@ -40,12 +42,18 @@ function isValidOrder(value: string | null): value is ValidOrderValue {
 
 function parseSources(param: string | null): RetailerSource[] {
   const valid: RetailerSource[] = [
-    'walmart', 'bestbuy', 'target', 'ebay', 'costco', 'shopify', 'etsy', 'amazon', 'backmarket',
+    'walmart', 'bestbuy', 'target', 'ebay', 'costco', 'shopify', 'etsy', 'amazon', 'lowes', 'backmarket',
   ];
   // Disabled retailers are never searched, even when a caller names them.
   const enabled = withoutDisabledProviders(valid);
   if (!param) {
-    return withoutDisabledProviders(['walmart', 'bestbuy', 'target', 'ebay', 'costco', 'shopify', 'etsy', 'amazon']);
+    // Lowe's joins the default set only when its partner credentials exist:
+    // an unconfigured provider would otherwise cost every legacy search a
+    // guaranteed 401.
+    return withoutDisabledProviders([
+      'walmart', 'bestbuy', 'target', 'ebay', 'costco', 'shopify', 'etsy', 'amazon',
+      ...(isLowesConfigured() ? (['lowes'] as const) : []),
+    ]);
   }
   const requested = param
     .split(',')
@@ -241,6 +249,15 @@ export async function GET(request: NextRequest) {
       : Promise.resolve(null);
     fetchers.push(amazonPromise);
 
+    // Lowe's Product Catalog API: one `GET /search/items` per search, partner
+    // token plus `X-Partner-Id`. Gated on credentials so an unapproved partner
+    // does not turn every legacy search into a 401 in the source panel.
+    const lowesPromise =
+      sources.includes('lowes') && isLowesConfigured()
+        ? lowesAPI.searchItems({ searchTerms: query, maxResults: itemsPerSource })
+        : Promise.resolve(null);
+    fetchers.push(lowesPromise);
+
     const shopifyPromise = sources.includes('shopify')
       ? searchShopifyProducts({
           query,
@@ -253,7 +270,7 @@ export async function GET(request: NextRequest) {
       : Promise.resolve(null);
     fetchers.push(shopifyPromise);
 
-    const [walmartResult, bestBuyResult, targetResult, ebayResult, costcoResult, etsyResult, amazonResult, shopifyResult] =
+    const [walmartResult, bestBuyResult, targetResult, ebayResult, costcoResult, etsyResult, amazonResult, lowesResult, shopifyResult] =
       await Promise.allSettled(fetchers);
 
     const unifiedProducts: UnifiedProduct[] = [];
@@ -387,6 +404,31 @@ export async function GET(request: NextRequest) {
       }
     }
 
+    // Process Lowe's results
+    if (sources.includes('lowes') && isLowesConfigured()) {
+      const result = lowesResult as PromiseSettledResult<Awaited<ReturnType<typeof lowesAPI.searchItems>>>;
+      if (result.status === 'fulfilled' && result.value) {
+        const products = result.value.items.map(normalizeLowesProduct);
+        unifiedProducts.push(...products);
+        sources_.lowes = { count: products.length };
+        if (result.value.warnings.length > 0) {
+          console.warn("Lowe's partial read:", result.value.warnings);
+        }
+      } else {
+        console.error(
+          "Lowe's API error:",
+          result.status === 'rejected' ? result.reason : 'null result'
+        );
+        sources_.lowes = {
+          count: 0,
+          error:
+            result.status === 'rejected'
+              ? result.reason?.message
+              : "Failed to fetch from Lowe's",
+        };
+      }
+    }
+
     // Interleave products from different sources for better UX
     const interleavedProducts = interleaveProducts(unifiedProducts);
 
@@ -421,13 +463,14 @@ function interleaveProducts(products: UnifiedProduct[]): UnifiedProduct[] {
     shopify: products.filter(p => p.source === 'shopify'),
     etsy: products.filter(p => p.source === 'etsy'),
     amazon: products.filter(p => p.source === 'amazon'),
+    lowes: products.filter(p => p.source === 'lowes'),
     backmarket: products.filter(p => p.source === 'backmarket'),
     // Never produced by search — the deals feed is its only entry point.
     slickdeals: products.filter(p => p.source === 'slickdeals'),
   };
   
   const sources: RetailerSource[] = [
-    'walmart', 'bestbuy', 'target', 'ebay', 'costco', 'shopify', 'etsy', 'amazon', 'backmarket',
+    'walmart', 'bestbuy', 'target', 'ebay', 'costco', 'shopify', 'etsy', 'amazon', 'lowes', 'backmarket',
   ];
   const result: UnifiedProduct[] = [];
   const maxLength = Math.max(...sources.map(s => sourceBuckets[s].length));

@@ -26,6 +26,7 @@ export const RETAILER_SOURCES = [
   'shopify',
   'etsy',
   'amazon',
+  'lowes',
   'backmarket',
 ] as const satisfies readonly RetailerSource[];
 

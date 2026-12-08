@@ -18,6 +18,7 @@ const RETAILERS: { source: RetailerSource; label: string; color: string; icon: s
   { source: 'shopify', label: 'Shopify', color: 'bg-green-600', icon: '/shopify-logo.svg' },
   { source: 'etsy', label: 'Etsy', color: 'bg-orange-600', icon: '/etsy-favicon.png' },
   { source: 'amazon', label: 'Amazon', color: 'bg-amber-500', icon: '/amazon-favicon.png' },
+  { source: 'lowes', label: 'Lowe\u2019s', color: 'bg-blue-800', icon: '/lowes-favicon.png' },
   { source: 'backmarket', label: 'Back Market', color: 'bg-neutral-900', icon: '/backmarket-favicon.svg' },
 ];
 

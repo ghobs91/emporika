@@ -35,6 +35,13 @@ import {
   MAX_ITEM_COUNT,
 } from '@/lib/amazon';
 import {
+  isLowesAuthError,
+  isLowesConfigured,
+  isLowesThrottled,
+  lowesAPI,
+  lowesProductUrl,
+} from '@/lib/lowes';
+import {
   amazonBestListing,
   amazonListingCondition,
   etsyListingCondition,
@@ -1222,6 +1229,167 @@ const amazonAdapter: RetailerSearchProvider = {
   },
 };
 
+// ── Lowe's adapter ─────────────────────────────────────────────────────
+//
+// One upstream call per search (`GET /search/items`). Lowe's publishes the
+// parameter *names* but not the accepted values beyond `searchTerms`, so price,
+// brand, category and availability are reported as unsupported instead of being
+// sent as parameters Lowe's may silently ignore — a filter we cannot prove was
+// applied is worse than one we admit we skipped.
+
+const lowesAdapter: RetailerSearchProvider = {
+  id: 'lowes',
+  capabilities: getCapabilities('lowes'),
+
+  async search(request: ProviderSearchRequest): Promise<ProviderSearchResult> {
+    const start = performance.now();
+    const unsupported: string[] = [];
+    const applied: string[] = ['keyword'];
+
+    if (request.minPrice || request.maxPrice) unsupported.push('price');
+    if (request.categoryHints) unsupported.push('categoryHints');
+    if (request.preferredBrands) unsupported.push('preferredBrands');
+    if (request.excludedBrands) unsupported.push('excludedBrands');
+    if (request.availabilityRequired) unsupported.push('availabilityRequired');
+    if (request.destination) unsupported.push('destination');
+
+    const emptyResult = (warning?: string): ProviderSearchResult => ({
+      providerId: 'lowes',
+      query: request.query,
+      products: [],
+      warnings: warning ? [warning] : [],
+      partial: false,
+      metadata: {
+        receivedAt: nowISO(),
+        latencyMs: Math.round(performance.now() - start),
+        resultCount: 0,
+        appliedFilters: [],
+        unsupportedFilters: unsupported,
+      },
+    });
+
+    if (!isLowesConfigured()) {
+      // Pending partner approval looks exactly like this, so it must read as
+      // "needs configuring" rather than "Lowe's has nothing that matches".
+      return {
+        ...emptyResult('Lowe\u2019s credentials are not configured'),
+        unavailable: {
+          kind: 'missing_credentials',
+          detail: 'Lowe\u2019s needs partner credentials (LOWES_PARTNER_ID and LOWES_ACCESS_TOKEN) before it can be searched.',
+        },
+      };
+    }
+
+    try {
+      const page = await lowesAPI.searchItems({
+        searchTerms: request.query,
+        maxResults: Math.min(
+          request.resultLimit,
+          getCapabilities('lowes').maxResultsPerQuery
+        ),
+        signal: request.signal,
+      });
+
+      const products: ProviderProductCandidate[] = page.items.map((item) => {
+        const price = item.price;
+        return {
+          providerId: 'lowes' as ProviderId,
+          providerProductId: item.omniItemId,
+          title: item.title,
+          description: item.description,
+          brand: item.brand,
+          categoryPath: item.categoryPath,
+          imageUrls: item.imageUrls,
+          productUrl: lowesProductUrl(item),
+          canonicalProductHints: {
+            // Lowe's feeds publish a single `gtin` (UPC-compatible) per item.
+            gtin: item.gtin,
+            upc: item.gtin,
+            mpn: item.modelNumber ? [item.modelNumber] : undefined,
+            brand: item.brand,
+            model: item.modelNumber,
+          },
+          price: price !== undefined ? toMoney(price, 'USD') : undefined,
+          listPrice:
+            item.wasPrice !== undefined && price !== undefined && item.wasPrice > price
+              ? toMoney(item.wasPrice, 'USD')
+              : undefined,
+          // The catalog response is not documented to carry condition.
+          condition: undefined,
+          availability: item.availability,
+          rating: item.rating,
+          reviewCount: item.reviewCount,
+          rawFieldAvailability: {
+            name: true,
+            price: item.found.price,
+            image: item.found.image,
+            // True when the link came from the payload, not from the
+            // constructed fallback path.
+            url: item.found.url,
+            brand: item.found.brand,
+            rating: item.found.rating,
+            reviews: item.found.reviews,
+            description: item.found.description,
+            shipping: false, // no shipping data in the catalog response
+            availability: item.found.availability,
+          },
+          sourceSearches: [request.query],
+        };
+      });
+
+      return {
+        providerId: 'lowes',
+        query: request.query,
+        products,
+        warnings: page.warnings,
+        // The reader warns exactly when it had to skip items or could not read
+        // the envelope, which is also when the result set is incomplete.
+        partial: page.warnings.length > 0,
+        metadata: {
+          receivedAt: nowISO(),
+          latencyMs: Math.round(performance.now() - start),
+          resultCount: products.length,
+          appliedFilters: applied,
+          unsupportedFilters: unsupported,
+        },
+      };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unknown error';
+
+      // Rate limiting is not a bot wall and not a bad credential; saying which
+      // is the difference between a shopper retrying and giving up.
+      if (isLowesThrottled(error)) {
+        return {
+          ...emptyResult(message),
+          partial: true,
+          unavailable: {
+            kind: 'network_error',
+            detail: 'Lowe\u2019s rate-limited this search. Try again in a moment.',
+          },
+        };
+      }
+
+      // An expired partner token is the expected first failure after approval,
+      // so it must not be reported as "Lowe's blocks servers".
+      if (isLowesAuthError(error)) {
+        return {
+          ...emptyResult(message),
+          unavailable: {
+            kind: 'missing_credentials',
+            detail: 'Lowe\u2019s rejected the configured partner credentials.',
+          },
+        };
+      }
+
+      return {
+        ...emptyResult(message),
+        partial: true,
+        unavailable: classifyProviderError(error),
+      };
+    }
+  },
+};
+
 // ── Provider registry ──────────────────────────────────────────────────
 
 /**
@@ -1244,6 +1412,7 @@ export const providerAdapters: Record<ServerProviderId, RetailerSearchProvider> 
   shopify: shopifyAdapter,
   etsy: etsyAdapter,
   amazon: amazonAdapter,
+  lowes: lowesAdapter,
 };
 
 /**
@@ -1306,6 +1475,11 @@ export function getAvailableProviders(
   // Amazon is likewise credential-only: no key set means no search.
   if (isAmazonConfigured()) {
     available.push('amazon');
+  }
+  // Lowe's needs both halves of its partner handshake (token + partner id);
+  // having only one is a guaranteed 401, so it stays unavailable.
+  if (isLowesConfigured()) {
+    available.push('lowes');
   }
   // Shopify always available (uses agent profile without auth)
   if (process.env.SHOPIFY_AGENT_PROFILE || process.env.SHOPIFY_CLIENT_ID) {

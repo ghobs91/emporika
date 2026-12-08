@@ -213,6 +213,43 @@ export const PROVIDER_CAPABILITIES: Record<ProviderId, ProviderCapabilities> = {
     ],
   },
 
+  lowes: {
+    providerId: 'lowes',
+    supportsKeywordSearch: true,
+    // Lowe's documents a long tail of storefront parameters (categoryPath,
+    // searchBy, storeNumber, zipCode) but never their value vocabulary. Until
+    // partner access lets the accepted values be checked, only `searchTerms` is
+    // sent — anything else is post-filtered and reported as unsupported.
+    supportsCategorySearch: false,
+    supportsBrandFilters: false,
+    supportsPriceFilters: false,
+    supportsAvailabilityFilters: false,
+    supportsDestinationFiltering: false,
+    // `POST /items` (≤100 omniItemIds) and `POST /products/details` exist and
+    // are the intended enrichment hooks — not wired yet.
+    supportsVariantLookup: false,
+    supportsProductDetailLookup: false,
+    supportsGTINLookup: false,
+    supportsShippingData: false,
+    // Store-level inventory exists (`storeNumber`, `aisle`/`bay` in the SFTP
+    // store feed) but is not requested by this integration.
+    supportsPickupData: false,
+    supportsReturnPolicyData: false,
+    maxQueriesPerRequest: 2,
+    // The documented `maxResults` ceiling used here; Lowe's publishes the
+    // parameter but not a hard cap.
+    maxResultsPerQuery: 60,
+    maxConcurrentRequests: 1,
+    supportedCountries: ['US'],
+    notes: [
+      "Official Product Catalog API — Bearer access token plus `X-Partner-Id` header",
+      'Access is granted per approved partner; without both env vars the provider is unavailable',
+      'Search is GET /search/items with `searchTerms`; price, brand and category are post-filtered',
+      'The response body is not published, so the reader resolves fields by alias',
+      'Prices are store-level USD; `stock` counts units, where 0 means none at that store',
+    ],
+  },
+
   backmarket: {
     providerId: 'backmarket',
     supportsKeywordSearch: true,

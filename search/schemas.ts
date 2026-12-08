@@ -9,7 +9,7 @@ import { sanitizeVector } from '@/lib/taste/ledger';
 
 const PROVIDER_IDS = [
   'walmart', 'bestbuy', 'target', 'ebay', 'costco', 'shopify',
-  'etsy', 'amazon', 'backmarket',
+  'etsy', 'amazon', 'lowes', 'backmarket',
 ] as const;
 
 const providerIdSchema = z.enum(PROVIDER_IDS);
