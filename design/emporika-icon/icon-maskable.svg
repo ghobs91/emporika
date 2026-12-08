@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <title>Emporika — the arcade (maskable)</title>
+  <desc>Compact geometry at 0.75 scale: every ink corner stays inside the 80% safe circle,
+        and the field bleeds past all four edges. Verified in render.mjs output.</desc>
+
+  <defs>
+    <linearGradient id="field-m" x1="0" y1="0" x2="0" y2="1024" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#1E40AF"/>
+      <stop offset="1" stop-color="#123573"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="1024" height="1024" fill="url(#field-m)"/>
+
+  <g transform="translate(512 512) scale(0.75) translate(-512 -512)">
+    <g fill="none" stroke-linejoin="round" stroke-linecap="butt">
+      <path d="M150 800 V222 H874 V800" stroke="#FFFFFF" stroke-width="88"/>
+      <path d="M342 800 V414 H682 V800" stroke="#BFDBFE" stroke-width="88"/>
+    </g>
+    <g transform="rotate(-18 512 612)">
+      <path
+        fill="#FBBF24"
+        fill-rule="evenodd"
+        d="M434 612 L489 559 L580 559 A16 16 0 0 1 596 575 L596 649 A16 16 0 0 1 580 665 L489 665 Z
+           M468 602 A10 10 0 1 0 468 622 A10 10 0 1 0 468 602 Z"/>
+    </g>
+  </g>
+</svg>

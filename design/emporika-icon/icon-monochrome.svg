@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <title>Emporika — the arcade (monochrome)</title>
+  <desc>Single-colour silhouette for safari-pinned-tab and other alpha-only slots.
+        Compact geometry: at tab sizes (16-32px) three tiers turn to mush.</desc>
+
+  <g fill="none" stroke="#000000" stroke-linejoin="round" stroke-linecap="butt" stroke-width="88">
+    <path d="M150 800 V222 H874 V800"/>
+    <path d="M342 800 V414 H682 V800"/>
+  </g>
+  <path
+    fill="#000000"
+    transform="rotate(-18 512 612)"
+    d="M434 612 L489 559 L580 559 A16 16 0 0 1 596 575 L596 649 A16 16 0 0 1 580 665 L489 665 Z"/>
+</svg>

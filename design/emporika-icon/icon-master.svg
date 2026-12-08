@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <title>Emporika — the arcade</title>
+  <desc>Three aisles receding to one focus. For 64px and above; use icon-compact.svg below that.</desc>
+
+  <defs>
+    <linearGradient id="field" x1="0" y1="0" x2="0" y2="1024" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#1E40AF"/>
+      <stop offset="1" stop-color="#123573"/>
+    </linearGradient>
+  </defs>
+
+  <!-- field: full bleed, no baked corner radius -->
+  <rect width="1024" height="1024" fill="url(#field)"/>
+
+  <!-- three aisles, open at the bottom, shared baseline y=806.
+       Strokes thin and gaps tighten inward, so the stack reads as depth. -->
+  <g fill="none" stroke-linejoin="round" stroke-linecap="butt">
+    <path d="M148 806 V226 H876 V806" stroke="#FFFFFF" stroke-width="72"/>
+    <path d="M292 806 V370 H732 V806" stroke="#BFDBFE" stroke-width="64"/>
+    <path d="M404 806 V482 H620 V806" stroke="#7EB3F2" stroke-width="56"/>
+  </g>
+
+  <!-- focus point: one tag, tipped toward the vanishing point -->
+  <g transform="rotate(-18 512 628)">
+    <path
+      fill="#FBBF24"
+      fill-rule="evenodd"
+      d="M444 628 L490 583 L566 583 A14 14 0 0 1 580 597 L580 659 A14 14 0 0 1 566 673 L490 673 Z
+         M474 619 A9 9 0 1 0 474 637 A9 9 0 1 0 474 619 Z"/>
+  </g>
+</svg>

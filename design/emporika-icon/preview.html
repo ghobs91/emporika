@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Emporika — icon drafts</title>
+<link rel="icon" href="png/icon-32x32.png">
+<style>
+  :root { color-scheme: light dark; }
+  body {
+    margin: 0; padding: 40px 32px 80px;
+    font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+    background: #f4f5f7; color: #1c1c1e;
+  }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .08em; margin: 0 0 18px; color: #6b6b75; }
+  p.note { color: #6b6b75; margin: 0 0 28px; max-width: 62ch; }
+  section { background: #fff; border: 1px solid #e2e3e6; border-radius: 14px; padding: 24px; margin: 0 0 20px; }
+  .stage { display: flex; align-items: flex-end; gap: 22px; flex-wrap: wrap; }
+  .stage img { display: block; image-rendering: -webkit-optimize-contrast; }
+  .cap { font-size: 11px; color: #8a8a94; margin-top: 8px; text-align: center; }
+  .cell { text-align: center; }
+
+  /* browser tab */
+  .tab {
+    display: inline-flex; align-items: center; gap: 8px; padding: 0 14px;
+    height: 34px; background: #e7e8ec; color: #1c1c1e;
+    border-radius: 9px 9px 0 0; font-size: 12px; max-width: 210px;
+  }
+  .tab img { width: 16px; height: 16px; }
+  .tab span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+  /* iOS home screen */
+  .ios { display: flex; gap: 26px; }
+  .ios .app { width: 74px; text-align: center; }
+  .ios .app img { width: 60px; height: 60px; border-radius: 13.5px; }
+  .ios .app div { font-size: 11px; margin-top: 6px; letter-spacing: -.01em; }
+
+  /* android maskable */
+  .circle { width: 96px; height: 96px; border-radius: 50%; overflow: hidden; }
+  .circle img { width: 96px; height: 96px; }
+  .squircle-mask { width: 96px; height: 96px; border-radius: 28%; overflow: hidden; }
+  .squircle-mask img { width: 96px; height: 96px; }
+
+  .dark-stage { background: #0d0d10; border-radius: 12px; padding: 20px; }
+
+  /* last, so it beats the bare element rules above */
+  @media (prefers-color-scheme: dark) {
+    body { background: #141416; color: #e8e8ea; }
+    section { background: #1d1d20; border-color: #2c2c30; }
+    p.note { color: #9a9aa2; }
+    h2, .cap { color: #8f8f99; }
+    .tab { background: #2a2a2f; color: #e8e8ea; }
+  }
+</style>
+</head>
+<body>
+
+<h1>Emporika — the arcade</h1>
+<p class="note">
+  Three shops converging on one thing, drawn as an aisle rather than a bag. Deep-blue field,
+  white and pale-blue gates, one amber tag. No cart, no magnifier, no letterform, no gloss.
+  Everything below is rendered from <code>icon-compact.svg</code> at true size — nothing is upscaled
+  except where the caption says so.
+</p>
+
+<section>
+  <h2>Browser tab &amp; favicon</h2>
+  <div class="stage">
+    <div class="cell">
+      <div class="tab"><img src="png/icon-16x16.png" alt=""><span>Emporika — Unified Shopping Search</span></div>
+      <div class="cap">16px in a real tab</div>
+    </div>
+    <div class="cell">
+      <img src="png/icon-32x32.png" width="32" height="32" alt="">
+      <div class="cap">32px</div>
+    </div>
+    <div class="cell">
+      <img src="png/icon-16x16.png" width="16" height="16" alt="">
+      <div class="cap">16px</div>
+    </div>
+  </div>
+</section>
+
+<section>
+  <h2>iOS home screen</h2>
+  <div class="ios">
+    <div class="app"><img src="png/icon-apple-touch-180.png" alt=""><div>Emporika</div></div>
+    <div class="app"><img src="png/icon-apple-touch-180.png" alt=""><div>Mail</div></div>
+    <div class="app"><img src="png/icon-apple-touch-180.png" alt=""><div>Maps</div></div>
+    <div class="app"><img src="png/icon-apple-touch-180.png" alt=""><div>Photos</div></div>
+  </div>
+  <div class="cap" style="text-align:left;margin-top:14px">
+    Same art repeated only to judge weight and colour density next to strangers' icons.
+  </div>
+</section>
+
+<section>
+  <h2>Android: maskable, as launchers actually crop it</h2>
+  <div class="stage">
+    <div class="cell"><div class="squircle-mask"><img src="png/maskable-512.png" alt=""></div><div class="cap">squircle</div></div>
+    <div class="cell"><div class="circle"><img src="png/maskable-512.png" alt=""></div><div class="cap">circle</div></div>
+    <div class="cell"><img src="png/maskable-192.png" width="96" height="96" alt=""><div class="cap">uncropped 96</div></div>
+  </div>
+</section>
+
+<section>
+  <h2>Size ladder — true pixels</h2>
+  <div class="stage">
+    <div class="cell"><img src="png/icon-16x16.png" alt=""><div class="cap">16</div></div>
+    <div class="cell"><img src="png/icon-24x24.png" alt=""><div class="cap">24</div></div>
+    <div class="cell"><img src="png/icon-32x32.png" alt=""><div class="cap">32</div></div>
+    <div class="cell"><img src="png/icon-40x40.png" alt=""><div class="cap">40</div></div>
+    <div class="cell"><img src="png/icon-48x48.png" alt=""><div class="cap">48</div></div>
+    <div class="cell"><img src="png/icon-64x64.png" alt=""><div class="cap">64</div></div>
+    <div class="cell"><img src="png/icon-72x72.png" alt=""><div class="cap">72</div></div>
+    <div class="cell"><img src="png/icon-96x96.png" alt=""><div class="cap">96</div></div>
+    <div class="cell"><img src="png/icon-128x128.png" alt=""><div class="cap">128</div></div>
+  </div>
+</section>
+
+<section>
+  <h2>On dark</h2>
+  <div class="dark-stage stage">
+    <div class="cell"><img src="png/icon-16x16.png" alt=""><div class="cap">16</div></div>
+    <div class="cell"><img src="png/icon-32x32.png" alt=""><div class="cap">32</div></div>
+    <div class="cell"><img src="png/icon-48x48.png" alt=""><div class="cap">48</div></div>
+    <div class="cell"><img src="png/icon-64x64.png" alt=""><div class="cap">64</div></div>
+    <div class="cell"><img src="png/icon-128x128.png" alt=""><div class="cap">128</div></div>
+  </div>
+</section>
+
+<section>
+  <h2>Single-colour &amp; alternatives</h2>
+  <div class="stage">
+    <div class="cell"><img src="png/monochrome-32.png" alt=""><div class="cap">mono 32</div></div>
+    <div class="cell"><img src="png/monochrome-96.png" alt=""><div class="cap">mono 96</div></div>
+    <div class="cell"><img src="png/master-128x128.png" alt=""><div class="cap">three-tier 128</div></div>
+    <div class="cell"><img src="png/master-256x256.png" alt=""><div class="cap">three-tier 256</div></div>
+  </div>
+  <div class="cap" style="text-align:left;margin-top:14px">
+    The three-tier version reads as more detail above ~128px, but at 16–48px its gaps fall under a
+    pixel and it stripes. It is kept as a large-format alternate only.
+  </div>
+</section>
+
+</body>
+</html>
