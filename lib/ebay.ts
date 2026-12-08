@@ -69,6 +69,18 @@ export class EbayAPI {
     categoryIds?: string;
     deliveryCountry?: string;
   } = {}): Promise<EbayDealItemSearchResponse> {
+    // Once eBay has refused `buy.deal` at the token endpoint the deal call can
+    // only ever return 403, so fail with the same shape without spending a
+    // round trip on it. Measured 2026-12-08: this keyset gets `invalid_scope`
+    // for buy.deal and 403/errorId 1100 from /deal_item.
+    if (!this.dealsScopeAvailable) {
+      throw new EbayApiError(
+        403,
+        'Insufficient permissions',
+        'buy.deal scope was not granted to this keyset (invalid_scope at the token endpoint)'
+      );
+    }
+
     const token = await this.getAccessToken();
     const searchParams = new URLSearchParams();
     if (params.limit !== undefined) searchParams.set('limit', String(params.limit));

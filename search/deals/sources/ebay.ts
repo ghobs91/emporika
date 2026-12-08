@@ -43,7 +43,7 @@ const FALLBACK_QUERIES = [
   'dyson',
   'shark vacuum',
 ] as const;
-const FALLBACK_QUERIES_PER_RUN = 4;
+const FALLBACK_QUERIES_PER_RUN = 6;
 const FALLBACK_LIMIT = 50;
 
 export const EBAY_DEALS_PENDING_APPROVAL_WARNING =
@@ -103,6 +103,14 @@ function dealItemToProduct(item: EbayDealItem): UnifiedProduct | null {
  */
 const FALLBACK_FILTER =
   'price:[25..],conditions:{NEW},buyingOptions:{FIXED_PRICE}';
+/**
+ * eBay's canonical "New" condition is id 1000, but the label it sends varies:
+ * measured 2026-12-08 across 12 brand queries, 105 markdowns carried
+ * `conditionId 1000` under both `New` (97) and `Brand New` (8). Matching the
+ * string only dropped those 8 genuinely new listings.
+ */
+const FALLBACK_NEW_CONDITION_ID = '1000';
+const FALLBACK_NEW_CONDITION_LABELS = new Set(['new', 'brand new']);
 const FALLBACK_MIN_DISCOUNT = 0.1;
 /** Above 60% a Browse "was" price is usually invented by the seller. */
 const FALLBACK_MAX_DISCOUNT = 0.6;
@@ -115,17 +123,23 @@ const FALLBACK_MAX_PER_SELLER = 1;
 const FALLBACK_TITLE_BLOCKLIST =
   /\b(sex|sexual|fetish|bdsm|jockstrap|lingerie|thong|dildo|vibrator|butt\s*plug|adult\s+toy)\b/i;
 
-/** Browse listings that pass the fallback gates (see above). */
-function isFallbackQuality(summary: {
+/** Browse listings that pass the fallback gates (see above). Exported for tests. */
+export function isFallbackQuality(summary: {
   condition?: string;
+  conditionId?: string;
   title?: string;
   price?: { value?: string };
   marketingPrice?: { originalPrice?: { value?: string } };
   seller?: { feedbackPercentage?: string; feedbackScore?: number };
 }): boolean {
   // The `conditions:{NEW}` filter is not enforced server-side — open-box items
-  // still come back — so condition is checked here too.
-  if (summary.condition !== 'New') return false;
+  // (conditionId 1500) still came back in 59 of 164 markdowns measured — so
+  // condition is checked here too, against the id and both new labels.
+  const isNew =
+    summary.conditionId === FALLBACK_NEW_CONDITION_ID ||
+    (summary.condition !== undefined &&
+      FALLBACK_NEW_CONDITION_LABELS.has(summary.condition.toLowerCase()));
+  if (!isNew) return false;
   if (!summary.title || FALLBACK_TITLE_BLOCKLIST.test(summary.title)) return false;
 
   const price = Number.parseFloat(summary.price?.value ?? '');
@@ -145,15 +159,24 @@ async function fetchBrowseMarkdownCandidates(now: Date) {
   const hour = Math.floor(now.getTime() / 3_600_000);
   const queries = rotate(FALLBACK_QUERIES, hour).slice(0, FALLBACK_QUERIES_PER_RUN);
 
+  // Queries run concurrently but results are consumed in `queries` order, so
+  // candidate order (and therefore every downstream deterministic tie-break)
+  // stays identical to a sequential run. Measured 2026-12-08: 6 queries cost
+  // 3.1s in parallel vs 5.5s sequential, against a 15s source budget.
+  const responses = await Promise.all(
+    queries.map((query) =>
+      ebayAPI.searchProducts({
+        q: query,
+        limit: FALLBACK_LIMIT,
+        fieldgroups: 'EXTENDED',
+        filter: FALLBACK_FILTER,
+      })
+    )
+  );
+
   const candidates = [];
   const seenSellers = new Map<string, number>();
-  for (const query of queries) {
-    const response = await ebayAPI.searchProducts({
-      q: query,
-      limit: FALLBACK_LIMIT,
-      fieldgroups: 'EXTENDED',
-      filter: FALLBACK_FILTER,
-    });
+  for (const response of responses) {
     for (const summary of response.itemSummaries ?? []) {
       if (!isFallbackQuality(summary)) continue;
       const seller = summary.seller?.username;
