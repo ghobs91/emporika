@@ -16,7 +16,9 @@ import type { UnifiedProduct } from '@/types/unified';
 import {
   facetsFor,
   isDownvoted,
+  suppressionFor,
   tasteAffinity,
+  type Suppression,
   type TasteFacets,
   type TasteVector,
 } from './ledger';
@@ -33,8 +35,13 @@ export interface PersonalisationOutcome<T> {
   items: T[];
   /** Positions that actually changed, biggest jump first. */
   movements: Movement[];
-  /** Ids the shopper downvoted — the caller removes or collapses them. */
+  /** Ids the shopper downvoted, or whose group they suppressed. */
   hidden: string[];
+  /**
+   * Groups removed from this list because the shopper asked not to see them
+   * ("rugs", a brand, a retailer). Empty when only single products were hidden.
+   */
+  suppressions: Suppression[];
   /** Strongest reason that fired, for the banner ("More headphones…"). */
   reason?: string;
   /** True when the list differs from the server's order. */
@@ -74,7 +81,8 @@ interface Entry<T> {
 function settle<T>(
   entries: Entry<T>[],
   hiddenIds: string[],
-  originalOrder: string[]
+  originalOrder: string[],
+  suppressions: Suppression[] = []
 ): PersonalisationOutcome<T> {
   const visible = entries.filter((entry) => !hiddenIds.includes(entry.id));
   // The server adds affinity to `productScore`, which the wire payload does not
@@ -109,14 +117,23 @@ function settle<T>(
   });
   movements.sort((a, b) => Math.abs(b.from - b.to) - Math.abs(a.from - a.to));
 
-  const reason = [...ordered]
-    .filter((entry) => entry.affinity > 0 && entry.reason)
-    .sort((a, b) => b.affinity - a.affinity)[0]?.reason;
+  // The row-level explanation has to describe the *list*, not one card: "You
+  // gave this a thumbs up" is a per-product fact and reads as nonsense as a
+  // header, so the strongest group reason wins. The per-card chip still shows
+  // the product-specific line.
+  const reasonOf = (candidates: Entry<T>[]) =>
+    candidates
+      .filter((entry) => entry.affinity > 0 && entry.reason)
+      .sort((a, b) => b.affinity - a.affinity)[0]?.reason;
+  const reason =
+    reasonOf(ordered.filter((entry) => !/^you gave this/i.test(entry.reason ?? ''))) ??
+    reasonOf(ordered);
 
   return {
     items: ordered.map((entry) => entry.item),
     movements,
     hidden: hiddenIds,
+    suppressions,
     ...(reason ? { reason } : {}),
     changed: movements.length > 0 || hiddenIds.length > 0,
   };
@@ -136,9 +153,12 @@ export function personaliseRanked(
   const reorder = options?.reorder ?? true;
   const originalOrder = results.map((ranked) => ranked.product.canonicalId);
   const hiddenIds: string[] = [];
+  const suppressions = new Map<string, Suppression>();
   const entries: Entry<RankedProduct>[] = results.map((ranked, index) => {
     const facets = tasteFacetsForRanked(ranked);
-    if (isDownvoted(vector, facets.productId)) hiddenIds.push(facets.productId);
+    const suppressed = suppressionFor(facets, vector);
+    if (suppressed) suppressions.set(`${suppressed.dimension}:${suppressed.key}`, suppressed);
+    if (isDownvoted(vector, facets.productId) || suppressed) hiddenIds.push(facets.productId);
     const affinity = reorder ? tasteAffinity(facets, vector) : { contribution: 0, reasons: [] };
     return {
       item: ranked,
@@ -150,7 +170,7 @@ export function personaliseRanked(
     };
   });
 
-  const outcome = settle(entries, hiddenIds, originalOrder);
+  const outcome = settle(entries, hiddenIds, originalOrder, [...suppressions.values()]);
   // Keep the visible contract intact: a rank is positional, so renumber it.
   outcome.items = outcome.items.map((ranked, position) => ({ ...ranked, rank: position + 1 }));
   return outcome;
@@ -165,9 +185,12 @@ export function personaliseUnified(
   const reorder = options?.reorder ?? true;
   const originalOrder = products.map((product) => product.id);
   const hiddenIds: string[] = [];
+  const suppressions = new Map<string, Suppression>();
   const entries: Entry<UnifiedProduct>[] = products.map((product, index) => {
     const facets = tasteFacetsForUnified(product);
-    if (isDownvoted(vector, facets.productId)) hiddenIds.push(facets.productId);
+    const suppressed = suppressionFor(facets, vector);
+    if (suppressed) suppressions.set(`${suppressed.dimension}:${suppressed.key}`, suppressed);
+    if (isDownvoted(vector, facets.productId) || suppressed) hiddenIds.push(facets.productId);
     const affinity = reorder ? tasteAffinity(facets, vector) : { contribution: 0, reasons: [] };
     return {
       item: product,
@@ -178,5 +201,5 @@ export function personaliseUnified(
       index,
     };
   });
-  return settle(entries, hiddenIds, originalOrder);
+  return settle(entries, hiddenIds, originalOrder, [...suppressions.values()]);
 }

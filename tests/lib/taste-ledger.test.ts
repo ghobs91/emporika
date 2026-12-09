@@ -9,12 +9,16 @@ import {
   compactVector,
   emptyLedger,
   facetsFor,
+  forgetDimension,
   isDownvoted,
+  isSuppressed,
   recordVote,
   revertVote,
   sanitizeLedgerLike,
   sanitizeVector,
+  summarizeSuppressed,
   summarizeTaste,
+  suppressionFor,
   tasteAffinity,
   vectorIsEmpty,
 } from '@/lib/taste/ledger';
@@ -160,5 +164,54 @@ describe('taste ledger', () => {
     expect(Object.keys(compact.types ?? {}).length).toBeLessThanOrEqual(3);
     expect(Object.keys(compact.products ?? {}).length).toBeLessThanOrEqual(40);
     expect(TASTE_WEIGHT.type).toBeGreaterThan(TASTE_WEIGHT.brand);
+  });
+
+  it('one thumbs-down demotes a group, two hide it', () => {
+    const rugA = { id: 'r1', name: 'Washable Area Rug 5x7', brand: 'nuLOOM', retailer: 'walmart', price: 79 };
+    const rugB = { id: 'r2', name: 'Shag Area Rug 8x10', brand: 'Safavieh', retailer: 'walmart', price: 149 };
+    const rugC = { id: 'r3', name: 'Vintage Distressed Area Rug', brand: 'nuLOOM', retailer: 'walmart', price: 99 };
+
+    let ledger = recordVote(emptyLedger(), facets(rugA), 'down', { now: NOW });
+    let vector = buildTasteVector(ledger, undefined, { now: NOW });
+    // A single vote is about one product: the group stays visible, just lower.
+    expect(isSuppressed(facets(rugB), vector)).toBe(false);
+    expect(tasteAffinity(facets(rugB), vector).contribution).toBeLessThan(0);
+    expect(summarizeSuppressed(vector)).toEqual([]);
+
+    // Two downvotes on the same product type is a stated preference.
+    ledger = recordVote(ledger, facets(rugC), 'down', { now: NOW });
+    vector = buildTasteVector(ledger, undefined, { now: NOW });
+    expect(isSuppressed(facets(rugB), vector)).toBe(true);
+    const group = suppressionFor(facets(rugB), vector);
+    expect(group?.dimension).toBe('type');
+    expect(group?.key).toBe('rugs');
+    expect(group?.label).toBe('rugs');
+    expect(summarizeSuppressed(vector).map((entry) => entry.key)).toContain('rugs');
+  });
+
+  it('suppression never fires on a dimension with no evidence', () => {
+    const ledger = recordVote(emptyLedger(), facets(headphones), 'down', { now: NOW });
+    const vector = buildTasteVector(ledger, undefined, { now: NOW });
+    // Headphones are suppressed at two votes; a toaster is untouched.
+    expect(isSuppressed(facets(toaster), vector)).toBe(false);
+    expect(suppressionFor(facets({ id: 'x', name: 'Generic Thing' }), vector)).toBeNull();
+    expect(suppressionFor(facets(toaster), null)).toBeNull();
+  });
+
+  it('forgetDimension lifts a group without deleting the votes', () => {
+    let ledger = emptyLedger();
+    const rugA = facets({ id: 'r1', name: 'Washable Area Rug 5x7', retailer: 'walmart', price: 79 });
+    const rugB = facets({ id: 'r2', name: 'Shag Area Rug 8x10', retailer: 'walmart', price: 149 });
+    ledger = recordVote(ledger, rugA, 'down', { now: NOW });
+    ledger = recordVote(ledger, rugB, 'down', { now: NOW });
+    expect(isSuppressed(rugB, buildTasteVector(ledger, undefined, { now: NOW }))).toBe(true);
+
+    const lifted = forgetDimension(ledger, 'type', 'rugs', { now: NOW });
+    const vector = buildTasteVector(lifted, undefined, { now: NOW });
+    expect(isSuppressed(rugB, vector)).toBe(false);
+    // The individual product vetoes survive, so the cards the shopper actually
+    // downvoted stay hidden.
+    expect(isDownvoted(vector, 'r1')).toBe(true);
+    expect(isDownvoted(vector, 'r2')).toBe(true);
   });
 });

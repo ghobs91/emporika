@@ -11,7 +11,7 @@ import {
 } from './relevance';
 import { classifyProductType } from './product-type';
 import { priceBand } from '@/lib/learning';
-import { facetsFor, isDownvoted, sanitizeVector, tasteAffinity } from '@/lib/taste/ledger';
+import { facetsFor, isDownvoted, isSuppressed, sanitizeVector, tasteAffinity } from '@/lib/taste/ledger';
 import type {
   CanonicalProduct,
   NormalizedOffer,
@@ -505,8 +505,23 @@ export function rankProducts(
     // A downvote is the one taste signal strong enough to remove a match: the
     // shopper told us this product is not what they wanted, so re-ordering it
     // lower would be ignoring them. Dropped before scoring so the ranking (and
-    // any "N results" count) reflects what will be shown.
-    .filter((product) => !isDownvoted(effectivePreferences?.taste, product.canonicalId))
+    // any "N results" count) reflects what will be shown. Repeated downvotes on
+    // the same type/brand/retailer suppress the whole group, and that decision
+    // has to happen here too — otherwise a re-fetch would resurrect exactly the
+    // cards the client just hid.
+    .filter((product) => {
+      const taste = effectivePreferences?.taste;
+      if (!taste) return true;
+      const best = product.offers[0];
+      const facets = facetsFor({
+        id: product.canonicalId,
+        name: product.title,
+        brand: product.brand,
+        retailer: best?.providerId,
+        price: best?.price?.amount,
+      });
+      return !isDownvoted(taste, product.canonicalId) && !isSuppressed(facets, taste);
+    })
     .map(product => {
     const { productScore, relevanceScore, breakdown, bestOffer, alternates } = scoreProduct(
       product,

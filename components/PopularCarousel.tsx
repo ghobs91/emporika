@@ -112,7 +112,9 @@ export default function PopularCarousel() {
                 className="w-60 md:w-72 shrink-0 snap-start bg-white dark:bg-[#242424] border border-gray-200 dark:border-gray-800 rounded-3xl h-96 animate-pulse"
               />
             ))
-          : visibleItems.map((item) => <PopularCard key={item.product.id} item={item} />)}
+          : visibleItems.map((item, index) => (
+              <PopularCard key={item.product.id} item={item} position={index + 1} />
+            ))}
         {!isLoading && items.length > 0 && visibleItems.length === 0 && (
           <p className="py-6 text-sm text-gray-500 dark:text-gray-400">
             Everything here was hidden by your votes — manage them in “What Emporika learned”.

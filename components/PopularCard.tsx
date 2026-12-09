@@ -10,6 +10,12 @@ import type { PopularItem } from '@/types/popular';
 
 interface PopularCardProps {
   item: PopularItem;
+  /**
+   * Position in the row *as rendered*. The source's own rank is kept in
+   * `item.rank` for provenance, but the badge must not skip numbers once a
+   * vote has removed a card.
+   */
+  position?: number;
   /** Sizing overrides; defaults to the fixed-width carousel card. */
   className?: string;
 }
@@ -19,8 +25,9 @@ interface PopularCardProps {
  * position the retailer itself assigned the item — no savings badge, because
  * popularity is not a discount claim.
  */
-export default function PopularCard({ item, className }: PopularCardProps) {
-  const { product, rank } = item;
+export default function PopularCard({ item, position, className }: PopularCardProps) {
+  const { product } = item;
+  const rank = position ?? item.rank;
   const { label: sourceLabel, favicon: sourceFavicon } = getRetailerInfo(product.source);
 
   return (

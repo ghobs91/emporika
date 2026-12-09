@@ -13,9 +13,11 @@ import {
   buildTasteVector,
   emptyLedger,
   emptyVector,
+  forgetDimension,
   recordVote,
   revertVote,
   sanitizeLedgerLike,
+  type TasteDimension,
   type TasteFacets,
   type TasteLedger,
   type TasteVector,
@@ -127,6 +129,20 @@ export function undoVote(facets: TasteFacets, now = Date.now()): TasteLedger {
   const next = revertVote(read(), facets, { now });
   write(next);
   emitVote({ facets, direction: 'undo' });
+  return next;
+}
+
+/**
+ * Lift a group-level suppression ("show rugs again"). The votes themselves stay
+ * on record — only the standing "never show me these" is withdrawn.
+ */
+export function unhideDimension(
+  dimension: TasteDimension,
+  key: string,
+  now = Date.now()
+): TasteLedger {
+  const next = forgetDimension(read(), dimension, key, { now });
+  write(next);
   return next;
 }
 

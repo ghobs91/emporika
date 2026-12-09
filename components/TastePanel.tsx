@@ -39,7 +39,7 @@ export interface TastePanelProps {
 }
 
 export default function TastePanel({ open, onClose, appliedReasons = [] }: TastePanelProps) {
-  const { summary, votes, hasSignal, clear, vector } = useTaste();
+  const { summary, votes, hasSignal, clear, unhide, hiddenGroups, vector } = useTaste();
 
   useEffect(() => {
     if (!open) return;
@@ -144,6 +144,46 @@ export default function TastePanel({ open, onClose, appliedReasons = [] }: Taste
           </div>
         ) : (
           <div className="space-y-4">
+            {hiddenGroups.length > 0 && (
+              <section data-taste-hidden="">
+                <header className="mb-1.5 flex items-baseline justify-between gap-2">
+                  <h3 className="text-[12px] font-semibold uppercase tracking-wide text-rose-600 dark:text-rose-400">
+                    Hidden from your lists
+                  </h3>
+                  <span className="text-[10.5px] text-zinc-400 dark:text-zinc-500">
+                    two thumbs-down and the group goes
+                  </span>
+                </header>
+                <ul className="space-y-1">
+                  {hiddenGroups.map((group) => (
+                    <li
+                      key={`hidden:${group.dimension}:${group.key}`}
+                      className="flex items-center justify-between gap-2 rounded-lg bg-rose-50/70 px-2.5 py-1.5 dark:bg-rose-500/10"
+                    >
+                      <span className="min-w-0 truncate text-[12px] text-rose-800 dark:text-rose-200">
+                        {group.label}
+                        <span className="ml-1.5 text-[10.5px] text-rose-500/80 dark:text-rose-300/70">
+                          {group.dimension === 'type'
+                            ? 'product type'
+                            : group.dimension === 'priceBand'
+                              ? 'price range'
+                              : group.dimension}
+                        </span>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => unhide(group.dimension, group.key)}
+                        className="shrink-0 rounded-full border border-rose-300/80 px-2 py-0.5 text-[11px] font-medium text-rose-700 transition-colors hover:bg-rose-100 dark:border-rose-400/40 dark:text-rose-200 dark:hover:bg-rose-500/20"
+                      >
+                        Show again
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            )}
+
+
             {(Object.keys(DIMENSION_META) as TasteDimension[]).map((dimension) => {
               const entries = grouped[dimension];
               if (!entries || entries.length === 0) return null;

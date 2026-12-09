@@ -14,16 +14,20 @@ import {
   tasteServerSnapshot,
   tasteVectorSnapshot,
   undoVote,
+  unhideDimension,
   voteOnProduct,
   type TasteVoteEvent,
 } from '@/lib/taste/client';
 import {
   compactVector,
   facetsFor,
+  summarizeSuppressed,
   summarizeTaste,
   tasteAffinity,
   vectorIsEmpty,
+  type Suppression,
   type TasteAffinity,
+  type TasteDimension,
   type TasteFacets,
   type TasteSummaryEntry,
   type TasteVector,
@@ -33,6 +37,8 @@ export interface UseTasteResult {
   vector: TasteVector;
   /** Top dimensions, strongest first — drives the summary sheet. */
   summary: TasteSummaryEntry[];
+  /** Groups currently hidden from the lists ("rugs", a brand, a retailer). */
+  hiddenGroups: Suppression[];
   /** Number of explicit votes on record. */
   votes: number;
   hasSignal: boolean;
@@ -40,6 +46,8 @@ export interface UseTasteResult {
   affinityFor: (facets: TasteFacets) => TasteAffinity;
   vote: (facets: TasteFacets, direction: 'up' | 'down') => void;
   undo: (facets: TasteFacets) => void;
+  /** Lift a group-level suppression so its products come back. */
+  unhide: (dimension: TasteDimension, key: string) => void;
   clear: () => void;
   /** Trimmed vector for the request body / explore query string. */
   wireVector: TasteVector;
@@ -53,6 +61,7 @@ export function useTaste(): UseTasteResult {
   );
 
   const summary = useMemo(() => summarizeTaste(vector), [vector]);
+  const hiddenGroups = useMemo(() => summarizeSuppressed(vector), [vector]);
   const wireVector = useMemo(() => compactVector(vector), [vector]);
   const hasSignal = useMemo(() => !vectorIsEmpty(vector), [vector]);
 
@@ -62,6 +71,10 @@ export function useTaste(): UseTasteResult {
 
   const undo = useCallback((facets: TasteFacets) => {
     undoVote(facets);
+  }, []);
+
+  const unhide = useCallback((dimension: TasteDimension, key: string) => {
+    unhideDimension(dimension, key);
   }, []);
 
   const clear = useCallback(() => {
@@ -76,12 +89,14 @@ export function useTaste(): UseTasteResult {
   return {
     vector,
     summary,
+    hiddenGroups,
     votes: vector.votes,
     hasSignal,
     isVoted: currentVoteFor,
     affinityFor,
     vote,
     undo,
+    unhide,
     clear,
     wireVector,
   };

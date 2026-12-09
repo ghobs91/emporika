@@ -44,10 +44,10 @@ export const DOWN_WEIGHT = -1.6;
  * looking identical; any larger and one click would own the whole list.
  */
 export const TASTE_WEIGHT = {
-  type: 0.18,
-  brand: 0.08,
-  retailer: 0.04,
-  priceBand: 0.06,
+  type: 0.3,
+  brand: 0.15,
+  retailer: 0.08,
+  priceBand: 0.12,
   explicitUp: 0.45,
   explicitDown: -1.2,
 } as const;
@@ -494,6 +494,117 @@ export function isDownvoted(
   productId: string
 ): boolean {
   return vector?.products[productId] === -1;
+}
+
+/**
+ * How negative a dimension has to get before its whole group is hidden.
+ *
+ * One thumbs-down only demotes (the shopping list is still a list of
+ * suggestions, not a filter): a single vote about one rug must not erase every
+ * rug on the site. Two downvotes on the same group is a stated preference, so
+ * the group is hidden outright — that is the difference between "not this one"
+ * and "not this kind".
+ *
+ * The thresholds are the saturated weights those vote counts produce:
+ *   types (k=1.5)   one vote -0.52, two -0.68  → -0.60 needs 2
+ *   brands (k=2)    one vote -0.44, two -0.62  → -0.50 needs 2
+ *   retailer        two votes -0.62, three -0.71 → -0.65 needs 3
+ *
+ * Price band is deliberately absent: "I don't want this rug" is not "I never
+ * shop under $25", and hiding a whole band would empty half the store on
+ * evidence the shopper never gave.
+ */
+export const SUPPRESSION_THRESHOLDS: Record<TasteDimension, number> = {
+  type: -0.6,
+  brand: -0.5,
+  priceBand: -2,
+  retailer: -0.65,
+};
+
+export interface Suppression {
+  dimension: TasteDimension;
+  key: string;
+  label: string;
+  weight: number;
+}
+
+function dimensionLabel(dimension: TasteDimension, key: string, vector: TasteVector): string {
+  if (dimension === 'type') return vector.labels[key] ?? key.replace(/-/g, ' ');
+  if (dimension === 'brand') return key.replace(/\b\w/g, (c) => c.toUpperCase());
+  if (dimension === 'retailer') return key.replace(/\b\w/g, (c) => c.toUpperCase());
+  return key;
+}
+
+/**
+ * The group this product belongs to that the shopper has asked not to see.
+ * Checked most-specific first, so the reason shown in the UI names the thing the
+ * shopper would name ("rugs", not "walmart").
+ */
+export function suppressionFor(
+  facets: TasteFacets,
+  vector: TasteVector | null | undefined
+): Suppression | null {
+  if (!vector) return null;
+  const check = (
+    dimension: TasteDimension,
+    key: string | undefined,
+    bucket: Record<string, number>
+  ): Suppression | null => {
+    if (!key) return null;
+    const weight = bucket[key] ?? 0;
+    if (weight === 0 || weight > SUPPRESSION_THRESHOLDS[dimension]) return null;
+    return { dimension, key, label: dimensionLabel(dimension, key, vector), weight };
+  };
+  return (
+    check('type', facets.type !== 'other' ? facets.type : undefined, vector.types) ??
+    check('brand', facets.brand, vector.brands) ??
+    check('retailer', facets.retailer, vector.retailers) ??
+    check('priceBand', facets.priceBand, vector.priceBands)
+  );
+}
+
+export function isSuppressed(
+  facets: TasteFacets,
+  vector: TasteVector | null | undefined
+): boolean {
+  return suppressionFor(facets, vector) !== null;
+}
+
+/** Everything currently hidden from the lists, strongest first. */
+export function summarizeSuppressed(vector: TasteVector): Suppression[] {
+  const out: Suppression[] = [];
+  const push = (dimension: TasteDimension, bucket: Record<string, number>) => {
+    for (const [key, weight] of Object.entries(bucket)) {
+      if (weight === 0 || weight > SUPPRESSION_THRESHOLDS[dimension]) continue;
+      out.push({ dimension, key, label: dimensionLabel(dimension, key, vector), weight });
+    }
+  };
+  push('type', vector.types);
+  push('brand', vector.brands);
+  push('retailer', vector.retailers);
+  push('priceBand', vector.priceBands);
+  return out.sort((a, b) => a.weight - b.weight);
+}
+
+/**
+ * Forget one group outright — the "show these again" button in the sheet.
+ *
+ * Removing the rows is not the same as reverting a vote: the group weight goes
+ * back to zero (so the group is visible again) but the individual product vetoes
+ * stay, because those were explicit statements about those exact products.
+ */
+export function forgetDimension(
+  ledger: TasteLedger,
+  dimension: TasteDimension,
+  key: string,
+  options?: { now?: number }
+): TasteLedger {
+  const now = options?.now ?? Date.now();
+  const base = decayed(ledger, now);
+  const rows = base.rows.filter(
+    (row) => !(row.dimension === dimension && row.key === key)
+  );
+  return { version: 1, rows, products: { ...base.products }, updatedAt: now };
 }
 
 export interface TasteSummaryEntry {

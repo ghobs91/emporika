@@ -13,6 +13,7 @@ import { useEffect, useRef, useState } from 'react';
 import { ArrowUpRight, Sparkles, Undo2, X } from 'lucide-react';
 import { subscribeTasteVotes, type TasteVoteEvent } from '@/lib/taste/client';
 import { useTaste } from '@/hooks/useTaste';
+import { suppressionFor } from '@/lib/taste/ledger';
 import type { Movement } from '@/lib/taste/rerank';
 
 const VISIBLE_MS = 9000;
@@ -36,7 +37,7 @@ export default function PersonalisationBanner({
   onOpenProfile,
   className = '',
 }: PersonalisationBannerProps) {
-  const { undo } = useTaste();
+  const { undo, vector } = useTaste();
   // The banner is driven entirely by the vote event stream: a new vote shows it,
   // an undo (or a dismissal, or the timeout) clears it. Keeping the timer inside
   // the subscription means no effect ever cascades a render from a render.
@@ -79,15 +80,23 @@ export default function PersonalisationBanner({
   const texture = up ? 'emerald' : 'zinc';
 
   // What to say, in order of what the shopper can actually see change.
+  // The banner is rendered by every surface, and a vote in one row can suppress
+  // a group that a different row never showed (or the vote happened in a carousel
+  // with no banner of its own). So the suppression is read from the profile the
+  // vote produced — the one thing every surface agrees on — never from the list
+  // this banner happens to sit above.
+  const suppressed = event.direction === 'down' ? suppressionFor(event.facets, vector) : null;
   const headline = up
     ? biggest
       ? `${biggest.name.length > 42 ? `${biggest.name.slice(0, 42)}…` : biggest.name} moved up ${Math.abs(
           biggest.to - biggest.from
         )} ${Math.abs(biggest.to - biggest.from) === 1 ? 'spot' : 'spots'}`
       : 'Taste saved — it will shape your next search'
-    : hiddenCount > 0
-      ? `Hidden from these results${hiddenCount > 1 ? ` (${hiddenCount})` : ''}`
-      : 'We will show fewer like this';
+    : suppressed
+      ? `${suppressed.label[0].toUpperCase()}${suppressed.label.slice(1)} hidden from your lists`
+      : hiddenCount > 0
+        ? `Hidden from these results${hiddenCount > 1 ? ` (${hiddenCount})` : ''}`
+        : 'We will show fewer like this';
 
   const detail = up
     ? reason
@@ -95,9 +104,11 @@ export default function PersonalisationBanner({
       : movements.length > 1
         ? `${movements.length} items re-ranked`
         : 'Saved to your profile'
-    : hiddenCount > 0
-      ? 'Your other picks moved up'
-      : 'Saved to your profile';
+    : suppressed
+      ? 'Two thumbs-down and the whole group goes — undo to bring it back'
+      : hiddenCount > 0
+        ? 'Your other picks moved up'
+        : 'Saved to your profile';
 
   return (
     <div

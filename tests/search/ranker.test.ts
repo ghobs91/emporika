@@ -232,6 +232,32 @@ describe('Ranking engine — learned taste', () => {
     } as ShopperPreferences);
     expect(ranked).toHaveLength(0);
   });
+
+  it('drops a whole suppressed product type, not just the voted product', () => {
+    const now = Date.now();
+    let ledger = recordVote(
+      emptyLedger(),
+      facetsFor({ id: 'rug-a', name: 'Washable Area Rug 5x7', price: 79 }),
+      'down',
+      { now }
+    );
+    ledger = recordVote(
+      ledger,
+      facetsFor({ id: 'rug-b', name: 'Shag Area Rug 8x10', price: 149 }),
+      'down',
+      { now }
+    );
+    const vector = buildTasteVector(ledger, undefined, { now });
+
+    const sibling = { ...makeProduct([makeOffer()]), title: 'Vintage Distressed Area Rug' };
+    const toaster = { ...makeProduct([makeOffer()]), title: 'Stainless Toaster' };
+    const ranked = rankProducts([sibling, toaster], basePlan, {
+      taste: vector,
+    } as ShopperPreferences);
+
+    // The sibling was never voted on, but its type was suppressed twice.
+    expect(ranked.map((entry) => entry.product.title)).toEqual(['Stainless Toaster']);
+  });
 });
 
 describe('toWireResults', () => {

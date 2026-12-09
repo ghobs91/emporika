@@ -173,4 +173,61 @@ describe('taste re-ranking', () => {
     const second = personaliseUnified(build(), vector).items.map((item) => item.id);
     expect(first).toEqual(second);
   });
+
+  it('hides a whole product type once it has two downvotes, and says which', () => {
+    const rug = (id: string) => facetsFor({ id, name: 'Washable Area Rug 5x7', retailer: 'walmart', price: 79 });
+    let ledger = recordVote(emptyLedger(), rug('r1'), 'down', { now: NOW });
+    ledger = recordVote(ledger, rug('r2'), 'down', { now: NOW });
+    const vector = buildTasteVector(ledger, undefined, { now: NOW });
+
+    const products = [
+      unified('r1', 'Washable Area Rug 5x7', 'nuLOOM', 79),
+      unified('r2', 'Shag Area Rug 8x10', 'Safavieh', 149),
+      unified('r3', 'Vintage Distressed Area Rug', 'nuLOOM', 99),
+      unified('lamp', 'Ceramic Table Lamp', 'Threshold', 39),
+    ];
+    const outcome = personaliseUnified(products, vector);
+    // Both voted rugs AND the sibling rug are gone: one product downvote must
+    // not leave three more of the same thing on the shelf.
+    expect(outcome.hidden.sort()).toEqual(['r1', 'r2', 'r3']);
+    expect(outcome.items.map((item) => item.id)).toEqual(['lamp']);
+    expect(outcome.suppressions).toHaveLength(1);
+    expect(outcome.suppressions[0]).toMatchObject({ dimension: 'type', key: 'rugs', label: 'rugs' });
+  });
+
+  it('a single downvote hides one card and leaves the rest of the type visible', () => {
+    const ledger = recordVote(
+      emptyLedger(),
+      facetsFor({ id: 'r1', name: 'Washable Area Rug 5x7', retailer: 'walmart', price: 79 }),
+      'down',
+      { now: NOW }
+    );
+    const vector = buildTasteVector(ledger, undefined, { now: NOW });
+    const products = [
+      unified('r1', 'Washable Area Rug 5x7', 'nuLOOM', 79),
+      unified('r2', 'Shag Area Rug 8x10', 'Safavieh', 149),
+    ];
+    const outcome = personaliseUnified(products, vector);
+    expect(outcome.hidden).toEqual(['r1']);
+    expect(outcome.items.map((item) => item.id)).toEqual(['r2']);
+    expect(outcome.suppressions).toEqual([]);
+  });
+
+  it('renumbers ranks after a hide so the badges never skip', () => {
+    const ledger = recordVote(
+      emptyLedger(),
+      facetsFor({ id: 'b', name: 'Stainless Toaster' }),
+      'down',
+      { now: NOW }
+    );
+    const vector = buildTasteVector(ledger, undefined, { now: NOW });
+    const results = [
+      ranked('a', 'Wireless Headphones', 'Sony', 199),
+      ranked('b', 'Stainless Toaster', 'Cuisinart', 49),
+      ranked('c', 'Ceramic Table Lamp', 'Threshold', 39),
+    ];
+    const outcome = personaliseRanked(results, vector, { reorder: false });
+    expect(outcome.items.map((item) => item.rank)).toEqual([1, 2]);
+    expect(outcome.items.map((item) => item.product.canonicalId)).toEqual(['a', 'c']);
+  });
 });

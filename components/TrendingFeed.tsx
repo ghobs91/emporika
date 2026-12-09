@@ -180,6 +180,7 @@ export default function TrendingFeed() {
           items: outcome.items.slice(0, TRENDING_CARDS_PER_ROW),
           movements: outcome.movements,
           hidden: outcome.hidden.length,
+          suppressions: outcome.suppressions,
           ...(outcome.reason ? { reason: outcome.reason } : {}),
         };
       }),
