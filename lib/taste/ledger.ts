@@ -158,12 +158,23 @@ export function facetsFor(input: {
   /** Pre-classified type, when the caller already has it. */
   type?: string | undefined;
   label?: string | undefined;
+  /** Retailer/leaf category — the taxonomy's last-resort signal. */
+  category?: string | undefined;
+  description?: string | undefined;
 }): TasteFacets {
   const known = input.type && input.type !== 'other';
   let type = input.type ?? 'other';
   let label = input.label ?? '';
   if (!known) {
-    const classified = classifyProductType({ name: input.name });
+    // Brand-only titles ("Crusher® ANC 2") classify as `other` from the name
+    // alone, which quietly defeats every per-type cap: twelve Skullcandy
+    // headphones land in three buckets and look like three product types. The
+    // retailer category is the same fallback the row pipeline uses.
+    const classified = classifyProductType({
+      name: input.name,
+      ...(input.category ? { category: input.category } : {}),
+      ...(input.description ? { description: input.description } : {}),
+    });
     type = classified.type;
     label = classified.label;
   }

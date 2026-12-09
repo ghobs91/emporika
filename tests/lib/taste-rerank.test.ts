@@ -231,3 +231,78 @@ describe('taste re-ranking', () => {
     expect(outcome.items.map((item) => item.product.canonicalId)).toEqual(['a', 'c']);
   });
 });
+
+describe('Taste re-rank — diversity of the visible head', () => {
+  // The reported bug: one headphones vote turned a 60-item electronics page
+  // into a wall of headphones, because affinity alone sorts every headphone
+  // above every laptop.
+  const headphones = Array.from({ length: 20 }, (_, index) =>
+    ranked(`hp-${index}`, `Wireless Noise Cancelling Headphones ${index}`, 'Soundcore', 99 + index)
+  );
+  const laptops = Array.from({ length: 4 }, (_, index) =>
+    ranked(`lap-${index}`, `Windows 11 Laptop ${index}`, 'Vaio', 499 + index)
+  );
+  const page = [...headphones, ...laptops];
+
+  const headphoneLover = buildTasteVector(
+    recordVote(
+      emptyLedger(),
+      facetsFor({ id: 'liked-hp', name: 'AirPods Pro 3', brand: 'Apple', price: 149, retailer: 'walmart' }),
+      'up',
+      { now: NOW }
+    ),
+    undefined,
+    { now: NOW }
+  );
+
+  it('stops one product type from owning the visible head', () => {
+    // Without a vote the head is whatever the server sent; with the vote every
+    // headphone sorts above every laptop, so the head was 12 of 12 headphones.
+    const { items } = personaliseRanked(page, headphoneLover);
+    const headIds = items.slice(0, 12).map((entry) => entry.product.canonicalId);
+    expect(headIds.filter((id) => id.startsWith('hp-')).length).toBeLessThan(12);
+    expect(headIds.some((id) => id.startsWith('lap-'))).toBe(true);
+  });
+
+  it('holds a mixed page to three cards per type at the top', () => {
+    const mixed = [
+      ...Array.from({ length: 5 }, (_, i) => ranked(`m-hp-${i}`, `Wireless Bluetooth Headphones ${i}`, 'Skullcandy', 90 + i)),
+      ...Array.from({ length: 5 }, (_, i) => ranked(`m-lap-${i}`, `Windows 11 Laptop ${i}`, 'Vaio', 500 + i)),
+      ...Array.from({ length: 5 }, (_, i) => ranked(`m-tab-${i}`, `Android Tablet ${i}`, 'Samsung', 300 + i)),
+      ...Array.from({ length: 5 }, (_, i) => ranked(`m-phone-${i}`, `Unlocked Smartphone ${i}`, 'Motorola', 250 + i)),
+      ...Array.from({ length: 5 }, (_, i) => ranked(`m-cam-${i}`, `Mirrorless Camera ${i}`, 'Canon', 700 + i)),
+    ];
+    const { items } = personaliseRanked(mixed, headphoneLover);
+    const counts = new Map<string, number>();
+    for (const entry of items.slice(0, 12)) {
+      const type = entry.product.canonicalId.split('-')[1] ?? 'other';
+      counts.set(type, (counts.get(type) ?? 0) + 1);
+    }
+    for (const [, count] of counts) expect(count).toBeLessThanOrEqual(3);
+    // Interleaved, not stacked: five types share the twelve slots.
+    expect(counts.size).toBe(5);
+  });
+
+  it('keeps every card — the cap reorders, it never drops supply', () => {
+    const { items, hidden } = personaliseRanked(page, headphoneLover);
+    expect(items).toHaveLength(page.length);
+    expect(hidden).toEqual([]);
+  });
+
+  it('lets an explicitly liked product lead even when its type is capped', () => {
+    const liked = ranked('hp-liked', 'Crusher ANC 2 Headphones', 'Skullcandy', 129);
+    const withLiked = [liked, ...headphones, ...laptops];
+    const vector = buildTasteVector(
+      recordVote(
+        emptyLedger(),
+        facetsFor({ id: 'hp-liked', name: 'Crusher ANC 2 Headphones', brand: 'Skullcandy', price: 129 }),
+        'up',
+        { now: NOW }
+      ),
+      undefined,
+      { now: NOW }
+    );
+    const { items } = personaliseRanked(withLiked, vector);
+    expect(items[0]?.product.canonicalId).toBe('hp-liked');
+  });
+});

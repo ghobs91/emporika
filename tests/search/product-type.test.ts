@@ -64,6 +64,15 @@ describe('classifyProductType', () => {
     expect(fromCategory.department).toBe('all');
   });
 
+  it('classifies brand-only audio titles from the brand alone', () => {
+    // Shopify shopfronts title products by model, not noun: "Crusher® ANC 2".
+    // Left at `other`, twelve of those counted as twelve product types and the
+    // per-type cap saw a diverse shelf where a shopper saw a wall of headphones.
+    expect(classifyProductType({ name: 'Skullcandy Crusher ANC 2' }).type).toBe('headphones');
+    expect(classifyProductType({ name: 'Skullcandy Hesh 360' }).type).toBe('headphones');
+    expect(classifyProductType({ name: 'Raycon Fitness' }).type).toBe('headphones');
+  });
+
   it('returns `other` rather than guessing', () => {
     const classified = classifyProductType({ name: 'Zzqx unlabelled widget' });
     expect(classified.type).toBe(OTHER_PRODUCT_TYPE);

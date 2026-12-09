@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { classifyProductType } from '@/search/product-type';
 import { walmartAPI } from '@/lib/walmart';
 import { bestBuyAPI } from '@/lib/bestbuy';
 import { ebayAPI } from '@/lib/ebay';
@@ -49,7 +50,7 @@ const ENABLED_SOURCES = ALL_SOURCES.filter(
 );
 const VALID_CATEGORIES: ProductCategory[] = ['electronics', 'home', 'fashion', 'sports', 'toys', 'all'];
 const MAX_RESULTS = 60;
-const QUERIES_PER_SOURCE = 2;
+const QUERIES_PER_SOURCE = 3;
 
 const CATEGORY_QUERIES: Record<ProductCategory, string[]> = {
   electronics: ['headphones', 'laptop', 'smart tv', 'tablet', 'gaming console'],
@@ -253,6 +254,65 @@ function interleaveBySource(products: UnifiedProduct[]): UnifiedProduct[] {
 }
 
 /**
+ * No single product type may fill more than a third of the shelf.
+ *
+ * The category queries are not equally productive: "headphones" returns dozens
+ * of overlapping listings from four retailers while "gaming console" returns a
+ * handful. One type filling the whole page is the complement of one *query*
+ * filling the whole page, and it is the difference between a shelf and a
+ * keyword search. Trimmed items are dropped rather than delayed — the shelf
+ * gets shorter rather than lying about what it covers.
+ */
+function capByProductType(products: UnifiedProduct[], limit: number): UnifiedProduct[] {
+  const max_per_type = Math.max(4, Math.ceil(limit / 3));
+  const counts = new Map<string, number>();
+  return products.filter((product) => {
+    const { type } = classifyProductType({
+      name: product.name,
+      ...(product.category ? { category: product.category } : {}),
+    });
+    const used = counts.get(type) ?? 0;
+    if (used >= max_per_type) return false;
+    counts.set(type, used + 1);
+    return true;
+  });
+}
+
+/**
+ * Round-robin across product *types*. Grouping by category still stacks a
+ * shelf — every headphone shares one category, so the page opens with a wall of
+ * them even when laptops were fetched. Types are the unit a shopper perceives,
+ * so they are the unit the shelf alternates on.
+ */
+function interleaveByType(products: UnifiedProduct[]): UnifiedProduct[] {
+  const buckets = new Map<string, UnifiedProduct[]>();
+  for (const product of products) {
+    const { type } = classifyProductType({
+      name: product.name,
+      ...(product.category ? { category: product.category } : {}),
+    });
+    const bucket = buckets.get(type) ?? [];
+    bucket.push(product);
+    buckets.set(type, bucket);
+  }
+  const types = [...buckets.keys()];
+  const out: UnifiedProduct[] = [];
+  for (let round = 0; out.length < products.length; round++) {
+    let pushed = false;
+    for (const type of types) {
+      const bucket = buckets.get(type)!;
+      const next = bucket[round];
+      if (next) {
+        out.push(next);
+        pushed = true;
+      }
+    }
+    if (!pushed) break;
+  }
+  return out;
+}
+
+/**
  * Round-robin across inferred product categories. A retailer-only browse
  * otherwise front-loads whichever category query happened to return first
  * (e.g. a wall of earbuds), so this mixes product types while preserving the
@@ -374,7 +434,9 @@ export async function GET(request: NextRequest) {  const searchParams = request.
       });
     }
 
-    products = diversifyByCategory(interleaveBySource(dedupe(products))).slice(0, MAX_RESULTS);
+    products = interleaveByType(
+      capByProductType(diversifyByCategory(interleaveBySource(dedupe(products))), MAX_RESULTS)
+    ).slice(0, MAX_RESULTS);
 
     // Session context: what this shopper just looked at, via co-visitation.
     const covisited = await applyCovisitation(products, seeds);

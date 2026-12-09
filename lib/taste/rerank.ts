@@ -66,6 +66,7 @@ export function tasteFacetsForUnified(product: UnifiedProduct): TasteFacets {
     brand: product.brand,
     retailer: product.source,
     price: product.price,
+    ...(product.category ? { category: product.category } : {}),
   });
 }
 
@@ -73,9 +74,69 @@ interface Entry<T> {
   item: T;
   id: string;
   name: string;
+  /** Product type, used only to keep the top of a list from becoming one shelf. */
+  type: string;
   affinity: number;
+  /** The shopper voted for this exact product, so it outranks the type cap. */
+  pinned: boolean;
   reason?: string;
   index: number;
+}
+
+/** The narrowest cap a page can be held to: three cards of one type up front. */
+const MAX_PER_TYPE_IN_HEAD = 3;
+/** How far down the list that cap is defended. */
+const HEAD_SIZE = 12;
+
+/**
+ * Affinity alone turns a page into the thing the shopper just liked: one
+ * headphones vote pushed every headphone above every laptop on a 60-item
+ * electronics page. This spreads the visible head across product types instead
+ * — the same soft diversity rule the search rows use, applied where affinity is
+ * strongest.
+ *
+ * The cap is `max(3, headSize / types present)`: a page with two types cannot
+ * show 3 + 3 and still fill twelve slots, and starving the head until nothing
+ * is left to interleave would be worse than repeating a type. Supply still
+ * decides the tail — this only stops one type from owning the whole viewport.
+ */
+function spreadByType<T>(ordered: Entry<T>[]): Entry<T>[] {
+  const buckets = new Map<string, Entry<T>[]>();
+  for (const entry of ordered) {
+    const bucket = buckets.get(entry.type) ?? [];
+    bucket.push(entry);
+    buckets.set(entry.type, bucket);
+  }
+  const cap = Math.max(MAX_PER_TYPE_IN_HEAD, Math.ceil(HEAD_SIZE / Math.max(1, buckets.size)));
+  // Bucket order follows affinity (the liked type's bucket is created first),
+  // and taking one card per bucket per round interleaves the head — three rows
+  // of headphones still read as "all headphones" even when a laptop is sixth.
+  const typeOrder = [...buckets.keys()];
+  const taken = new Map<string, number>();
+  const head: Entry<T>[] = [];
+  const pinned = ordered.filter((entry) => entry.pinned);
+  head.push(...pinned.slice(0, MAX_PER_TYPE_IN_HEAD));
+  for (const entry of pinned.slice(0, MAX_PER_TYPE_IN_HEAD)) {
+    taken.set(entry.type, (taken.get(entry.type) ?? 0) + 1);
+  }
+  let exhausted = false;
+  while (head.length < HEAD_SIZE && !exhausted) {
+    exhausted = true;
+    for (const type of typeOrder) {
+      if (head.length >= HEAD_SIZE) break;
+      const used = taken.get(type) ?? 0;
+      if (used >= cap) continue;
+      const bucket = buckets.get(type)!;
+      const next = bucket[used];
+      if (!next) continue;
+      head.push(next);
+      taken.set(type, used + 1);
+      exhausted = false;
+    }
+  }
+  const consumed = new Set(head);
+  const tail = ordered.filter((entry) => !consumed.has(entry));
+  return [...head, ...tail];
 }
 
 function settle<T>(
@@ -101,7 +162,7 @@ function settle<T>(
     if (a.entry.index !== b.entry.index) return a.entry.index - b.entry.index;
     return a.entry.id < b.entry.id ? -1 : a.entry.id > b.entry.id ? 1 : 0;
   });
-  const ordered = scored.map((row) => row.entry);
+  const ordered = spreadByType(scored.map((row) => row.entry));
 
   const movements: Movement[] = [];
   ordered.forEach((entry, position) => {
@@ -164,6 +225,8 @@ export function personaliseRanked(
       item: ranked,
       id: facets.productId,
       name: ranked.product.title,
+      type: facets.type,
+      pinned: (vector?.products?.[facets.productId] ?? 0) > 0,
       affinity: affinity.contribution,
       ...(affinity.reasons[0] ? { reason: affinity.reasons[0] } : {}),
       index,
@@ -205,6 +268,8 @@ export function personaliseGeneric<T>(
       item,
       id: facets.productId,
       name: select.name(item),
+      type: facets.type,
+      pinned: (vector?.products?.[facets.productId] ?? 0) > 0,
       affinity: affinity.contribution,
       ...(affinity.reasons[0] ? { reason: affinity.reasons[0] } : {}),
       index,

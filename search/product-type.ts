@@ -57,7 +57,11 @@ export const PRODUCT_TYPE_RULES: readonly TypeRule[] = [
   // ── Electronics ───────────────────────────────────────────────────────
   { type: 'tv-mounts', label: 'TV mounts', department: 'electronics', patterns: ['tv mount', 'tv wall mount', 'tv bracket', 'wall mount for tv'] },
   { type: 'phone-cases', label: 'Phone cases', department: 'electronics', patterns: ['phone case', 'iphone case', 'case for iphone', 'galaxy case', 'silicone case'] },
-  { type: 'headphones', label: 'Headphones & earbuds', department: 'electronics', patterns: ['headphones?', 'earbuds?', 'earphones?', 'airpods?', 'gaming headset', 'in-ear monitors?'] },
+  // Brand-only Shopify titles ("Crusher® ANC 2", "Dime® Evo") carry no product
+  // noun at all, so the audio-only brands are named here. Without them those
+  // listings fall to `other` and every per-type cap counts them as a different
+  // product type — a shelf of twelve Skullcandy headphones looks diverse.
+  { type: 'headphones', label: 'Headphones & earbuds', department: 'electronics', patterns: ['headphones?', 'earbuds?', 'earphones?', 'airpods?', 'gaming headset', 'in-ear monitors?', 'skullcandy', 'raycon', 'shokz'] },
   { type: 'speakers', label: 'Speakers', department: 'electronics', patterns: ['speakers?', 'sound ?bars?', 'subwoofers?', 'bluetooth speaker', 'home audio'] },
   { type: 'laptops', label: 'Laptops', department: 'electronics', patterns: ['laptops?', 'chromebooks?', 'macbooks?', 'notebook comput(er|ers)', 'gaming laptop'] },
   { type: 'tablets', label: 'Tablets', department: 'electronics', patterns: ['tablets?', 'ipads?', 'e-?readers?', 'kindles?'] },

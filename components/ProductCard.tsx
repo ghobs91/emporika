@@ -89,8 +89,7 @@ export default function ProductCard({ product, rank, ranked, onClick, hideFeedba
     !hideFeedback && Math.abs(affinity.contribution) >= REASON_THRESHOLD
       ? affinity.reasons[0]
       : undefined;
-  const showReason =
-    Boolean(reason) && ((typeof movement === 'number' && movement > 0) || currentVote !== 0);
+  const showReason = Boolean(reason) && currentVote !== 0;
 
   const discount = product.originalPrice && typeof product.price === 'number' && product.originalPrice > product.price
     ? Math.round(((product.originalPrice - product.price) / product.originalPrice) * 100)
