@@ -7,7 +7,7 @@ import SearchBar from '@/components/SearchBar';
 import ProductGrid, { RESULTS_GRID_CLASS } from '@/components/ProductGrid';
 import ProductCard from '@/components/ProductCard';
 import ProductModal from '@/components/ProductModal';
-import ProviderStatusBar from '@/components/ProviderStatusBar';
+import ResultsHeader from '@/components/ResultsHeader';
 import TrendingFeed from '@/components/TrendingFeed';
 import ThemeToggle from '@/components/ThemeToggle';
 import PWAInstallPrompt from '@/components/PWAInstallPrompt';
@@ -37,7 +37,6 @@ import { useIntelligentSearch } from '@/hooks/useIntelligentSearch';
 import SortSelect, { SortOption } from '@/components/SortSelect';
 import Pagination from '@/components/Pagination';
 import ClarificationPrompt from '@/components/ClarificationPrompt';
-import SearchPromptPills from '@/components/SearchPromptPills';
 import PersonalisationBanner from '@/components/PersonalisationBanner';
 import TastePanel from '@/components/TastePanel';
 import { useTaste, useRecentVote } from '@/hooks/useTaste';
@@ -83,7 +82,6 @@ export default function EmporikaApp() {
 
   const [products, setProducts] = useState<UnifiedProduct[]>([]);
   const [isLoading, setIsLoading] = useState(false);
-  const [totalResults, setTotalResults] = useState(0);
   const [selectedShoeSize, setSelectedShoeSize] = useState<string | null>(null);
   const [selectedClothingSize, setSelectedClothingSize] = useState<string | null>(null);
   const [isFiltersOpen, setIsFiltersOpen] = useState(false);
@@ -200,7 +198,6 @@ export default function EmporikaApp() {
       
       if (response.ok) {
         setProducts(data.items || []);
-        setTotalResults(data.totalResults || 0);
         // Classic mode has no AI metadata; map the per-source summary.
         if (!aiState.aiEnabled && data.sources) {
           setProviderStatus(
@@ -216,12 +213,10 @@ export default function EmporikaApp() {
       } else {
         console.error('Search error:', data.error);
         setProducts([]);
-        setTotalResults(0);
       }
     } catch (error) {
       console.error('Search failed:', error);
       setProducts([]);
-      setTotalResults(0);
     } finally {
       setIsLoading(false);
     }
@@ -605,12 +600,16 @@ export default function EmporikaApp() {
                 <div className="mb-6">
                   {!aiState.aiEnabled && (
                     <div className="mb-4">
-                      <SearchPromptPills query={searchQuery} onChange={(q) => handleSearch(q)} />
-                      {totalResults > 0 && (
-                        <span className="text-xs text-gray-400 dark:text-gray-500">
-                          {filteredProducts.length.toLocaleString()} items
-                        </span>
-                      )}
+                      <ResultsHeader
+                        query={searchQuery}
+                        onQueryChange={(q) => handleSearch(q)}
+                        itemCount={filteredProducts.length}
+                        statuses={providerStatus}
+                        {...(aiState.streaming ? { streaming: true } : {})}
+                        {...(taste.hasSignal
+                          ? { tuned: { votes: taste.votes, onOpen: () => setTasteOpen(true) } }
+                          : {})}
+                      />
                     </div>
                   )}
                   <div className="flex items-center justify-between gap-3 mb-4">
@@ -670,14 +669,24 @@ export default function EmporikaApp() {
                 </div>
               )}
 
-              {/* Per-retailer status — makes silent degradation visible */}
-              <ProviderStatusBar statuses={providerStatus} streaming={aiState.streaming} />
+              {/* Per-retailer status used to sit here as a row of coloured pills;
+                  it is now the second row of ResultsHeader, next to the query it
+                  belongs to. */}
 
               {/* AI mode: show ranked intelligent results; otherwise classic grid */}
               {aiState.aiEnabled && aiState.response?.results && aiState.response.results.length > 0 ? (
                 <div className="space-y-3">
                   <div className="mb-4">
-                    <SearchPromptPills query={aiState.query} onChange={(q) => handleSearch(q)} />
+                    <ResultsHeader
+                      query={searchQuery}
+                      onQueryChange={(q) => handleSearch(q)}
+                      itemCount={personalisedAiProducts.length}
+                      statuses={providerStatus}
+                      {...(aiState.streaming ? { streaming: true } : {})}
+                      {...(taste.hasSignal
+                        ? { tuned: { votes: taste.votes, onOpen: () => setTasteOpen(true) } }
+                        : {})}
+                    />
                   </div>
 
                   {aiState.streaming && (
@@ -720,20 +729,6 @@ export default function EmporikaApp() {
                       onOpenProfile={() => setTasteOpen(true)}
                       className="flex-1"
                     />
-                    <button
-                      type="button"
-                      onClick={() => setTasteOpen(true)}
-                      className={[
-                        'inline-flex shrink-0 items-center gap-1.5 rounded-full border px-3 py-1.5 text-[11.5px] font-medium transition-colors',
-                        taste.hasSignal
-                          ? 'border-emerald-300/70 bg-emerald-50/70 text-emerald-700 hover:bg-emerald-100/70 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300 dark:hover:bg-emerald-500/20'
-                          : 'border-zinc-300/80 bg-white/70 text-zinc-600 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-900/60 dark:text-zinc-300 dark:hover:bg-zinc-800',
-                      ].join(' ')}
-                      aria-label="What Emporika has learned about your taste"
-                    >
-                      <Sparkles size={12} strokeWidth={2.4} />
-                      {taste.hasSignal ? `Tuned · ${taste.votes} vote${taste.votes === 1 ? '' : 's'}` : 'Personalise'}
-                    </button>
                   </div>
 
                   {/* The general reason, stated once instead of on every card. */}
@@ -794,17 +789,6 @@ export default function EmporikaApp() {
                       onOpenProfile={() => setTasteOpen(true)}
                       className="flex-1"
                     />
-                    {taste.hasSignal && (
-                      <button
-                        type="button"
-                        onClick={() => setTasteOpen(true)}
-                        aria-label="What Emporika has learned about your taste"
-                        className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-emerald-300/70 bg-emerald-50/70 px-3 py-1.5 text-[11.5px] font-medium text-emerald-700 transition-colors hover:bg-emerald-100/70 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300 dark:hover:bg-emerald-500/20"
-                      >
-                        <Sparkles size={12} strokeWidth={2.4} />
-                        Tuned · {taste.votes} vote{taste.votes === 1 ? '' : 's'}
-                      </button>
-                    )}
                   </div>
 
                   {personalisedClassic.reason && (

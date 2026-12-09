@@ -9,20 +9,28 @@ interface ProviderStatusBarProps {
   statuses: ProviderStatus[];
   /** True while providers are still running (progressive results). */
   streaming?: boolean;
+  /**
+   * Per-retailer counts. Off when the header already states the grid size and
+   * only one retailer answered — "87 items · Shopify 87" says one thing twice.
+   */
+  showCounts?: boolean;
 }
 
 /**
- * Compact per-retailer result summary. Makes provider degradation explicit:
- * a retailer that returned 0 results, errored, or could not be reached at all
- * is shown, rather than silently omitted (which reads as "this retailer has
- * nothing").
+ * Per-retailer coverage, stated as one line of text rather than a row of
+ * coloured pills.
+ *
+ * The pills this replaced competed with the query chip and the personalisation
+ * chip for the same visual weight, so a shopper could not tell which was a
+ * filter, which was a status and which was an action. Coverage is a status: a
+ * retailer name, a count, and colour only where something needs attention.
  *
  * `unavailable` is deliberately distinct from `count: 0`. Target and Costco are
  * edge-blocked server-side and collected in the browser, so "the extension did
  * not supply them" is a configuration problem the shopper can act on, not an
  * absence of matching products.
  */
-export default function ProviderStatusBar({ statuses, streaming }: ProviderStatusBarProps) {
+export default function ProviderStatusBar({ statuses, streaming, showCounts = true }: ProviderStatusBarProps) {
   if (statuses.length === 0 && !streaming) return null;
 
   // One actionable line for the most likely cause, instead of repeating it per
@@ -32,8 +40,15 @@ export default function ProviderStatusBar({ statuses, streaming }: ProviderStatu
   );
 
   return (
-    <div className="mb-3">
-      <div className="flex flex-wrap items-center gap-1.5" role="status" aria-label="Retailer results">
+    <div>
+      <div
+        className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[11.5px] leading-tight"
+        role="status"
+        aria-label="Retailer results"
+      >
+        <span className="text-[9.5px] font-semibold uppercase tracking-wide text-gray-400 dark:text-gray-500">
+          Retailers
+        </span>
         {statuses.map(({ providerId, count, error, unavailable }) => {
           const info = getRetailerInfo(providerId);
           const label = unavailable
@@ -42,49 +57,58 @@ export default function ProviderStatusBar({ statuses, streaming }: ProviderStatu
               ? `${info.label}: ${error}`
               : `${info.label}: ${count} results`;
 
-          const chip = unavailable
-            ? 'border-amber-300 dark:border-amber-800 text-amber-700 dark:text-amber-400 bg-amber-50 dark:bg-amber-900/20'
+          const tone = unavailable
+            ? 'text-amber-700 dark:text-amber-400'
             : error
-              ? 'border-red-200 dark:border-red-800 text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-900/20'
+              ? 'text-red-600 dark:text-red-400'
               : count === 0
-                ? 'border-gray-200 dark:border-gray-700 text-gray-400 dark:text-gray-500 bg-white dark:bg-[#242424]'
-                : 'border-green-200 dark:border-green-800 text-green-700 dark:text-green-400 bg-green-50 dark:bg-green-900/20';
+                ? 'text-gray-400 dark:text-gray-500'
+                : 'text-gray-600 dark:text-gray-300';
 
           return (
-            <span
-              key={providerId}
-              title={label}
-              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] border ${chip}`}
-            >
-              {info.favicon && (
-                <Image src={info.favicon} alt="" width={12} height={12} className="rounded-sm" unoptimized />
+            <span key={providerId} className="inline-flex items-center gap-1" title={label}>
+              {info.favicon ? (
+                <Image
+                  src={info.favicon}
+                  alt=""
+                  width={11}
+                  height={11}
+                  className="rounded-sm opacity-80"
+                  unoptimized
+                />
+              ) : (
+                <span
+                  aria-hidden="true"
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    unavailable ? 'bg-amber-500' : error ? 'bg-red-500' : count === 0 ? 'bg-gray-300 dark:bg-gray-600' : 'bg-emerald-500'
+                  }`}
+                />
               )}
-              {info.label}
+              <span className={tone}>{info.label}</span>
               {unavailable ? (
                 unavailable.kind === 'browser_required' ? (
-                  <PlugZap size={11} aria-hidden />
+                  <PlugZap size={10} aria-hidden className="text-amber-600 dark:text-amber-400" />
                 ) : (
-                  <ShieldAlert size={11} aria-hidden />
+                  <ShieldAlert size={10} aria-hidden className="text-amber-600 dark:text-amber-400" />
                 )
               ) : error ? (
-                <AlertCircle size={11} aria-hidden />
-              ) : (
-                <span className="font-semibold">{count}</span>
-              )}
+                <AlertCircle size={10} aria-hidden className="text-red-600 dark:text-red-400" />
+              ) : showCounts ? (
+                <span className={`tabular-nums font-semibold ${tone}`}>{count}</span>
+              ) : null}
             </span>
           );
         })}
         {streaming && (
-          <span className="inline-flex items-center gap-1 text-[11px] text-gray-500 dark:text-gray-400">
-            <Loader2 size={11} className="animate-spin" />
+          <span className="inline-flex items-center gap-1 text-gray-400 dark:text-gray-500">
+            <Loader2 size={10} className="animate-spin" aria-hidden />
             searching…
           </span>
         )}
       </div>
-
       {needsBrowser && (
         <p className="mt-1.5 flex items-start gap-1.5 text-[11px] text-amber-700 dark:text-amber-400">
-          <PlugZap size={12} className="mt-0.5 shrink-0" aria-hidden />
+          <PlugZap size={11} className="mt-0.5 shrink-0" aria-hidden />
           <span>
             {getRetailerInfo(needsBrowser.providerId).label} can only be searched
             from your own browser. Install or reload the Emporika extension to

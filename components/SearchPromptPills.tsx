@@ -58,8 +58,13 @@ function parseQuery(query: string): { product: string; qualities: string[]; pric
 
   const foundQualities: { label: string; term: string }[] = [];
   const seen = new Set<string>();
+  // Word boundaries, not substring: "bluetooth" contains "blue", and the
+  // header restates these terms as if the shopper had typed them.
+  const hasWord = (kw: string) =>
+    new RegExp(`(^|[^a-z0-9])${kw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}([^a-z0-9]|$)`, 'i').test(lower);
+
   for (const kw of qualityKeywords) {
-    if (lower.includes(kw) && !seen.has(kw)) {
+    if (hasWord(kw) && !seen.has(kw)) {
       seen.add(kw);
       foundQualities.push({ label: kw.charAt(0).toUpperCase() + kw.slice(1), term: kw });
     }
@@ -105,7 +110,7 @@ function parseQuery(query: string): { product: string; qualities: string[]; pric
   // Build pills list
   const pills: ParsedPill[] = [];
   if (product) {
-    pills.push({ type: 'product', label: product, term: productWords.join(' ') });
+    pills.push({ type: 'product', label: product, term: productWords.join(' ') || product.toLowerCase() });
   }
   for (const q of foundQualities) {
     pills.push({ type: 'quality', label: q.label, term: q.term });
@@ -122,6 +127,17 @@ export default function SearchPromptPills({ query, onChange }: SearchPromptPills
 
   const { pills } = parseQuery(query);
   if (pills.length === 0) return null;
+
+  // Keep the shopper's own word order: the parse emits the product noun first
+  // and its qualifiers after, so "running shoes" would otherwise be restated as
+  // "shoes · running" — which reads like the search was rewritten.
+  const orderOf = (pill: ParsedPill) => {
+    const needle = (pill.term || pill.label).toLowerCase();
+    if (!needle) return Number.MAX_SAFE_INTEGER;
+    const at = query.toLowerCase().indexOf(needle);
+    return at === -1 ? Number.MAX_SAFE_INTEGER : at;
+  };
+  const orderedPills = [...pills].sort((a, b) => orderOf(a) - orderOf(b));
 
   const handleRemove = (pill: ParsedPill) => {
     if (!onChange) return;
@@ -152,29 +168,31 @@ export default function SearchPromptPills({ query, onChange }: SearchPromptPills
     onChange(newQuery || query);
   };
 
-  const colors = {
-    product: 'bg-blue-100 dark:bg-blue-900/40 text-blue-700 dark:text-blue-400 border-blue-200 dark:border-blue-800',
-    quality: 'bg-orange-100 dark:bg-orange-900/40 text-orange-700 dark:text-orange-400 border-orange-200 dark:border-orange-800',
-    price: 'bg-green-100 dark:bg-green-900/40 text-green-700 dark:text-green-400 border-green-200 dark:border-green-800',
-  };
-
   return (
-    <div className="flex flex-wrap items-center gap-2">
-      <Tag size={14} className="text-gray-400 dark:text-gray-500 shrink-0" />
-      {pills.map((pill, i) => (
+    // One line of interpreted terms, not a row of coloured pills: the query is
+    // text the shopper typed, and it should read as one statement with editable
+    // parts rather than as four competing controls.
+    <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+      <Tag size={13} className="shrink-0 text-gray-400 dark:text-gray-500" aria-hidden />
+      {orderedPills.map((pill, i) => (
         <span
           key={`${pill.type}-${i}`}
-          className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-sm font-medium border ${colors[pill.type]} ${onChange ? 'group' : ''}`}
+          className="inline-flex min-w-0 items-center gap-0.5 text-[13px] font-medium text-gray-900 dark:text-gray-50"
         >
-          {pill.label}
+          {i > 0 && (
+            <span aria-hidden="true" className="mr-1 text-gray-300 dark:text-gray-700">
+              ·
+            </span>
+          )}
+          <span className="truncate">{pill.label}</span>
           {onChange && (
             <button
               type="button"
               onClick={() => handleRemove(pill)}
-              className="ml-0.5 p-0.5 rounded-full hover:bg-black/10 dark:hover:bg-white/10 transition-colors"
+              className="rounded p-0.5 text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-700 dark:text-gray-500 dark:hover:bg-white/10 dark:hover:text-gray-200"
               aria-label={`Remove ${pill.label}`}
             >
-              <X size={12} />
+              <X size={11} />
             </button>
           )}
         </span>

@@ -192,45 +192,84 @@ export default function ProductCard({ product, rank, ranked, onClick, hideFeedba
 
       {/* Caption — merchant, title, rating, price, then the vote bar. */}
       <div className="flex min-w-0 grow flex-col gap-1 px-0.5 pt-2.5">
-        <div className="flex min-w-0 items-center gap-1 text-[11px] text-gray-500 dark:text-gray-400">
-          {hasMerchant ? (
-            <Link
-              href={merchantExploreHref(product.sellerName!, product.sellerDomain)}
-              onClick={handleExternalLinkClick}
-              className="flex min-w-0 items-center gap-1 hover:underline"
-              title={`Explore ${product.sellerName}`}
-            >
-              <MerchantLogo
-                domain={product.sellerDomain}
-                alt={product.sellerName!}
-                size={13}
-                className="rounded-sm shrink-0"
-              />
-              <span className="truncate">{product.sellerName}</span>
-            </Link>
-          ) : (
-            <Link
-              href={retailerExploreHref(product.source)}
-              onClick={handleExternalLinkClick}
-              className="flex min-w-0 items-center gap-1 hover:underline"
-              title={`Explore ${sourceLabel}`}
-            >
-              {sourceFavicon && (
-                <Image
-                  src={sourceFavicon}
-                  alt=""
-                  width={13}
-                  height={13}
+        {/* Provenance block: the merchant on its own line (it is the thing the
+            shopper reads), the selling rail beneath it. Keeping the rail out of
+            the merchant's line stops a two-word storefront from being truncated
+            to "shoeca…" just to make room for a badge. */}
+        <div className="flex min-w-0 flex-col gap-0.5 text-[11px] text-gray-500 dark:text-gray-400">
+          <div className="flex min-w-0 items-center gap-1">
+            {hasMerchant ? (
+              <Link
+                href={merchantExploreHref(product.sellerName!, product.sellerDomain)}
+                onClick={handleExternalLinkClick}
+                className="flex min-w-0 items-center gap-1 hover:underline"
+                title={`Explore ${product.sellerName}`}
+              >
+                <MerchantLogo
+                  domain={product.sellerDomain}
+                  alt={product.sellerName!}
+                  size={13}
                   className="rounded-sm shrink-0"
-                  unoptimized
                 />
+                <span className="truncate">{product.sellerName}</span>
+              </Link>
+            ) : (
+              <Link
+                href={retailerExploreHref(product.source)}
+                onClick={handleExternalLinkClick}
+                className="flex min-w-0 items-center gap-1 hover:underline"
+                title={`Explore ${sourceLabel}`}
+              >
+                {sourceFavicon && (
+                  <Image
+                    src={sourceFavicon}
+                    alt=""
+                    width={13}
+                    height={13}
+                    className="rounded-sm shrink-0"
+                    unoptimized
+                  />
+                )}
+                <span className="truncate">{sourceLabel}</span>
+              </Link>
+            )}
+            {multipleStores && (
+              <span className="shrink-0 text-gray-400 dark:text-gray-500">
+                · {storeCount} stores
+              </span>
+            )}
+
+          </div>
+
+          {/* Shopify is the rail, not the shop: a merchant on it is checkoutable
+              in-app, while an external brand is not and must be told apart
+              before the shopper opens anything. */}
+          {hasMerchant && (
+            <span
+              data-merchant-source={product.shopifySource ?? 'shopify'}
+              title={
+                product.shopifySource === 'external'
+                  ? `${product.sellerName} does not sell through Shopify checkout — the purchase finishes on their site`
+                  : `Sold and fulfilled through Shopify`
+              }
+              className={`inline-flex items-center gap-1 self-start text-[9.5px] font-semibold uppercase tracking-wide ${
+                product.shopifySource === 'external'
+                  ? 'text-amber-700 dark:text-amber-400'
+                  : 'text-gray-400 dark:text-gray-500'
+              }`}
+            >
+              <Image
+                src="/shopify-logo.svg"
+                alt=""
+                width={10}
+                height={10}
+                className="rounded-sm"
+                unoptimized
+              />
+              {product.shopifySource === 'external' ? 'External' : 'Shopify'}
+              {product.shopifySource === 'external' && (
+                <ExternalLink size={9} strokeWidth={2.6} aria-hidden />
               )}
-              <span className="truncate">{sourceLabel}</span>
-            </Link>
-          )}
-          {multipleStores && (
-            <span className="shrink-0 text-gray-400 dark:text-gray-500">
-              · {storeCount} stores
             </span>
           )}
         </div>
@@ -298,7 +337,11 @@ export default function ProductCard({ product, rank, ranked, onClick, hideFeedba
 
         {/* The learning control itself: two equal pills spanning the card foot,
             pushed to the bottom so cards of unequal title length still line up. */}
-        {!hideFeedback && <FeedbackButtons facets={facets} className="mt-auto pt-2" />}
+        {/* A hairline separates what the product is from what the shopper can do
+            about it: provenance/title/price above, the vote controls below. */}
+        {!hideFeedback && (
+          <FeedbackButtons facets={facets} className="mt-auto border-t border-gray-100 pt-2 dark:border-[#333]" />
+        )}
       </div>
     </div>
   );
