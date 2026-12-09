@@ -1,0 +1,110 @@
+// ── Local AI capability policy ──────────────────────────────────────────
+//
+// Loading the on-device model is not free: `Qwen3-1.7B-q4f16_1-MLC` writes
+// ~0.9 GB into Cache Storage (measured: 934.2 MB across 32 shards) and then
+// holds the weights in GPU memory. Doing that on page load is what Safari
+// answered with "A problem repeatedly occurred" on an iPhone, so the policy
+// lives here as a pure function:
+//
+//   * page load may only warm weights that are ALREADY on disk (no network),
+//   * the download itself needs an explicit tap,
+//   * a browser we know cannot hold the model never downloads it.
+//
+// Keeping it pure means the matrix is unit-testable without WebGPU, a cache,
+// or a browser.
+
+/** Everything the policy needs, read from the device in `readDeviceSignals`. */
+export interface DeviceSignals {
+  /** `navigator.gpu` with a callable `requestAdapter` — WebLLM cannot run without it. */
+  hasWebGPU: boolean;
+  /** iOS/iPadOS (including iPadOS reporting a desktop UA). */
+  isIosLike: boolean;
+  /** `navigator.connection.saveData` — the shopper asked to save data. */
+  saveData: boolean;
+  /** Model shards already present in Cache Storage. */
+  modelCached: boolean;
+}
+
+/** Why local AI is unavailable, or why it is not automatic. */
+export type LocalAIReason =
+  /** No WebGPU: the engine cannot start at all. */
+  | 'webgpu'
+  /** Known not to fit in this browser's memory budget. */
+  | 'memory'
+  /** Data saver is on: a ~0.9 GB download is not offered. */
+  | 'data-saver'
+  /** Downloadable, but only after the shopper asks for it. */
+  | 'download-needed';
+
+export interface LocalAIPolicy extends DeviceSignals {
+  /** The engine can run on this device. */
+  supported: boolean;
+  /** Warming on page load costs no network because the weights are on disk. */
+  autoWarm: boolean;
+  /** The UI should offer the download as an explicit action. */
+  offerDownload: boolean;
+  reason: LocalAIReason | null;
+}
+
+/**
+ * Decide what may happen without asking the shopper.
+ *
+ * Order matters: a browser that cannot hold the model is refused before the
+ * cache is even consulted (weights cached under a different build must not be
+ * warmed into a tab that will be killed), then cached weights make the rest
+ * moot, then data saver decides whether the download can be offered.
+ */
+export function localAIPolicy(signals: DeviceSignals): LocalAIPolicy {
+  if (!signals.hasWebGPU) {
+    return { ...signals, supported: false, autoWarm: false, offerDownload: false, reason: 'webgpu' };
+  }
+
+  if (signals.isIosLike) {
+    // Safari's web process does not survive a 1.7B-parameter model: the tab is
+    // killed mid-load and iOS reports it as a repeated problem. Never load it.
+    return { ...signals, supported: false, autoWarm: false, offerDownload: false, reason: 'memory' };
+  }
+
+  if (signals.modelCached) {
+    return { ...signals, supported: true, autoWarm: true, offerDownload: false, reason: null };
+  }
+
+  if (signals.saveData) {
+    return { ...signals, supported: true, autoWarm: false, offerDownload: false, reason: 'data-saver' };
+  }
+
+  return { ...signals, supported: true, autoWarm: false, offerDownload: true, reason: 'download-needed' };
+}
+
+/** Cache Storage name WebLLM uses for model shards. */
+export const WEBLLM_MODEL_CACHE = 'webllm/model';
+
+/** True when the model weights are already on disk (no network needed). */
+export async function isModelCached(): Promise<boolean> {
+  if (typeof caches === 'undefined') return false;
+  try {
+    if (!(await caches.has(WEBLLM_MODEL_CACHE))) return false;
+    const cache = await caches.open(WEBLLM_MODEL_CACHE);
+    return (await cache.keys()).length > 0;
+  } catch {
+    return false;
+  }
+}
+
+/** Read the device signals this policy needs. Browser-only. */
+export async function readDeviceSignals(): Promise<DeviceSignals> {
+  const nav = typeof navigator === 'undefined' ? null : (navigator as Navigator & {
+    gpu?: { requestAdapter?: unknown };
+    connection?: { saveData?: boolean };
+  });
+
+  const hasWebGPU = Boolean(nav && nav.gpu && typeof nav.gpu.requestAdapter === 'function');
+  const isIosLike = Boolean(
+    nav &&
+      (/iPad|iPhone|iPod/.test(nav.userAgent) ||
+        (nav.platform === 'MacIntel' && nav.maxTouchPoints > 1))
+  );
+  const saveData = nav?.connection?.saveData === true;
+
+  return { hasWebGPU, isIosLike, saveData, modelCached: await isModelCached() };
+}

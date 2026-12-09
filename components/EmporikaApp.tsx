@@ -17,6 +17,7 @@ import CategoryPillRail from '@/components/CategoryPillRail';
 import PopularCarousel from '@/components/PopularCarousel';
 import DealsCarousel from '@/components/DealsCarousel';
 import CartSummarySection from '@/components/CartSummarySection';
+import LocalAIButton from '@/components/LocalAIButton';
 import { UnifiedProduct, RetailerSource, ProviderStatus } from '@/types/unified';
 import { ShoppingBag, SlidersHorizontal } from 'lucide-react';
 import { useTargetStore } from '@/hooks/useTargetStore';
@@ -88,7 +89,7 @@ export default function EmporikaApp() {
 
   const [selectedProduct, setSelectedProduct] = useState<UnifiedProduct | null>(null);
   const { storeInfo } = useTargetStore();
-  const { state: aiState, search: aiSearch } = useIntelligentSearch();
+  const { state: aiState, search: aiSearch, enableLocalAI } = useIntelligentSearch();
 
   // Detect if search query is shoe-related
   const isShoeSearch = searchQuery.toLowerCase().match(/\b(shoe|shoes|sneaker|sneakers|boot|boots|sandal|sandals|slipper|slippers|heel|heels|loafer|loafers|oxford|oxfords|moccasin|moccasins|clog|clogs)\b/);
@@ -602,7 +603,13 @@ export default function EmporikaApp() {
                         </span>
                       )}
                     </button>
-                    <div className="ml-auto">
+                    <div className="ml-auto flex items-center gap-2">
+                      <LocalAIButton
+                        policy={aiState.localAI}
+                        status={aiState.webllmStatus.status}
+                        progress={aiState.webllmStatus.progress}
+                        onEnable={enableLocalAI}
+                      />
                       <SortSelect value={sortBy} onChange={handleSortChange} />
                     </div>
                   </div>

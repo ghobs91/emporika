@@ -38,7 +38,9 @@ export class RealWebLLMAdapter implements WebLLMAdapter {
   /** Check if WebGPU is supported in this browser. */
   static isSupported(): boolean {
     if (typeof navigator === 'undefined') return false;
-    return 'gpu' in navigator;
+    const gpu = (navigator as Navigator & { gpu?: { requestAdapter?: unknown } }).gpu;
+    // `'gpu' in navigator` alone is not enough: some builds expose a stub.
+    return Boolean(gpu && typeof gpu.requestAdapter === 'function');
   }
 
   async status(): Promise<WebLLMStatus> {

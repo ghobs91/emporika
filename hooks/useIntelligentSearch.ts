@@ -18,6 +18,7 @@ import type {
   SearchMetadata,
 } from '@/search/types';
 import { getWebLLMClient } from '@/lib/webllm/client';
+import type { LocalAIPolicy } from '@/lib/webllm/capability';
 import { derivePreferences, loadLearnedProfile, mergePreferences } from '@/lib/learning';
 import { compactVector } from '@/lib/taste/ledger';
 import { tasteVectorSnapshot } from '@/lib/taste/client';
@@ -48,6 +49,11 @@ export interface IntelligentSearchState {
     error?: string;
   };
   aiEnabled: boolean;
+  /**
+   * What this device may do with the ~0.9 GB on-device model. `null` until
+   * the first capability probe resolves.
+   */
+  localAI: LocalAIPolicy | null;
 }
 
 interface StreamPartialFrame {
@@ -96,53 +102,63 @@ export function useIntelligentSearch() {
     query: '',
     webllmStatus: { status: 'idle', progress: 0 },
     aiEnabled: true,
+    localAI: null,
   });
 
   const abortRef = useRef<AbortController | null>(null);
   const client = getWebLLMClient();
 
-  /** Pre-warm WebLLM in the background (non-blocking). */
-  const prewarmWebLLM = useCallback(async () => {
-    if (!state.aiEnabled) return;
-
-    // Already ready or already loading
-    const currentStatus = await client.getStatus().catch(() => null);
-    if (currentStatus?.state === 'ready' || currentStatus?.state === 'loading') return;
-
+  /**
+   * Warm the local model. Without `allowDownload` this only loads weights that
+   * are already cached — the download itself must come from a user tap, because
+   * 0.9 GB is not something a page may start on its own (it crashed Safari on
+   * an iPhone).
+   */
+  const warmWebLLM = useCallback(async (options?: { allowDownload?: boolean }) => {
     setState(s => ({ ...s, webllmStatus: { status: 'loading', progress: 0 } }));
 
     try {
-      await client.initialize((progress, text) => {
+      await client.initialize((progress) => {
         setState(s => ({
           ...s,
           webllmStatus: { status: progress >= 1 ? 'ready' : 'loading', progress },
         }));
-      });
+      }, options);
 
       const status = await client.getStatus();
+      const localAI = await client.getCapabilities();
       setState(s => ({
         ...s,
+        localAI,
         webllmStatus: {
           status: status.available ? 'ready' : 'fast',
-          progress: 1,
+          progress: status.available ? 1 : 0,
         },
       }));
     } catch {
-      setState(s => ({
-        ...s,
-        webllmStatus: { status: 'fast', progress: 0 },
-      }));
+      setState(s => ({ ...s, webllmStatus: { status: 'fast', progress: 0 } }));
     }
-  }, [state.aiEnabled, client]);
+  }, [client]);
 
-  // Pre-warm on mount
+  // Probe the device once. Cached weights are warmed silently (no network);
+  // everything else waits for the shopper to ask for it.
   useEffect(() => {
-    if (state.aiEnabled) {
-      // Delay pre-warm slightly so the page renders first
-      const timer = setTimeout(() => prewarmWebLLM(), 1000);
-      return () => clearTimeout(timer);
-    }
-  }, [state.aiEnabled, prewarmWebLLM]);
+    let cancelled = false;
+    void (async () => {
+      const localAI = await client.getCapabilities();
+      if (cancelled) return;
+      await Promise.resolve();
+      if (cancelled) return;
+      setState(s => ({ ...s, localAI }));
+      if (localAI.autoWarm) void warmWebLLM();
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [client, warmWebLLM]);
+
+  /** Explicit opt-in from the "enable on-device AI" control. */
+  const enableLocalAI = useCallback(() => warmWebLLM({ allowDownload: true }), [warmWebLLM]);
 
   /** Batched POST search (fallback when streaming is unavailable). */
   const runBatched = useCallback(async (
@@ -375,5 +391,6 @@ export function useIntelligentSearch() {
   return {
     state,
     search,
+    enableLocalAI,
   };
 }

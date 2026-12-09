@@ -12,7 +12,7 @@ Emporika is a universal shopping search engine that federates product discovery 
 - **Testing**: Vitest 4 (Node environment, no browser/WebGPU needed)
 - **Linting**: ESLint 9 via `eslint-config-next` (flat config in `eslint.config.mjs`)
 - **PWA**: `@ducanh2912/next-pwa`, disabled when `NODE_ENV === "development"`
-- **Browser AI**: `@mlc-ai/web-llm` — currently behind a mock adapter (`lib/webllm/mock-adapter.ts`); falls back to deterministic planning
+- **Browser AI**: `@mlc-ai/web-llm`. `lib/webllm/client.ts` picks the real adapter when the browser exposes WebGPU (`navigator.gpu.requestAdapter`) and the mock adapter otherwise. Loading is gated by `lib/webllm/capability.ts` (`localAIPolicy`): page load only warms weights already in Cache Storage, the ~0.9 GB download requires an explicit tap on `components/LocalAIButton.tsx`, and iOS/iPadOS plus `saveData` connections never download it. Everything falls back to deterministic planning
 - **Package manager**: npm (use `package-lock.json`; do not add yarn/pnpm lockfiles)
 
 ## Directory map
@@ -28,7 +28,7 @@ Emporika is a universal shopping search engine that federates product discovery 
 | `types/` | Retailer-specific type definitions (`unified.ts`, `cart.ts`, etc.) |
 | `tests/search/` | Vitest suites: `schemas`, `ranker`, `entity-resolution`, `provider-selection`, `product-type`, `department`, `diversity`, `covisitation`, `bandit`, `shopify-head`, `lowes-provider` |
 | `data/` | Runtime state, git-ignored: `data/events/` (JSONL behavioural event log) |
-| `scripts/` | `diagnose-ebay.mjs` (eBay integration diagnostics), `gift-learning-check.cjs` (real-browser check of per-recipient gift learning, needs `node scripts/...` against `npm run dev -- --port 3001`) |
+| `scripts/` | `diagnose-ebay.mjs` (eBay integration diagnostics), `gift-learning-check.cjs` (real-browser check of per-recipient gift learning, needs `node scripts/...` against `npm run dev -- --port 3001`), `check-local-ai-model.mjs` (real-browser check that a page load downloads no model shards and the opt-in click does) |
 | `public/` | Static assets, PWA icons, generated `sw.js` (git-ignored) |
 
 The `@/` import alias resolves to the repository root (see `tsconfig.json` `paths`).
@@ -78,7 +78,7 @@ Gift Genie learns **per recipient**, not per shopper: `lib/gift/ledger.ts` recor
 
 - **TypeScript strict mode** is on; avoid `any` in new code.
 - **Deterministic ranking**: the LLM never determines final rank — `search/ranker.ts` is the single source of truth. Do not make ranking depend on LLM output or randomness.
-- **Progressive enhancement**: WebLLM is optional. Everything must work via `search/planner.ts` (deterministic fallback).
+- **Progressive enhancement**: WebLLM is optional. Everything must work via `search/planner.ts` (deterministic fallback). **Never start the model download from a page load** — it is ~0.9 GB (measured 934.2 MB) and a 1.7B-parameter model in a Safari web process is what iOS reported as "A problem repeatedly occurred"; the download belongs to an explicit tap (`localAIPolicy` in `lib/webllm/capability.ts`).
 - **Unsupported filters are reported, never faked**: adapters set `metadata.unsupportedFilters` rather than pretending a filter was applied (`search/providers/capabilities.ts`).
 - **Server-only credentials**: retailer API keys, tokens, and provider URLs are read server-side only and must never reach the browser bundle or client components.
 - **Git**: Conventional Commits (`type(scope): subject`, e.g. `feat(search):`, `fix(costco):`), matching the repo history. Two remotes exist: `origin` (GitHub) and `rad` (Radicle). **Push only to `origin`** — Radicle is intentionally not used.
@@ -119,7 +119,7 @@ Gift Genie learns **per recipient**, not per shopper: `lib/gift/ledger.ts` recor
 | `SHOPIFY_CLIENT_ID` / `SHOPIFY_CLIENT_SECRET` | Shopify MCP auth | server-side only |
 | `SHOPIFY_BUYER_TOKEN` | Buyer-linked JWT for personalized Shopify catalog + checkout auto-discounts | optional; server-side only; preferred over client credentials when set |
 | `SHOPIFY_AGENT_PROFILE` | Shopify agent profile | fetched during MCP negotiation |
-| `NEXT_PUBLIC_WEBLLM_ENABLED` | Toggle WebLLM | optional; default enabled unless `"false"` |
+| `NEXT_PUBLIC_WEBLLM_ENABLED` | Toggle WebLLM | optional; default enabled unless `"false"`. Enabled only means the opt-in control is offered — the model downloads on a tap, never on load |
 | `NEXT_PUBLIC_GIFT_EMBEDDING_MODEL` | Local embedding model for Gift Genie semantic search | optional; one of `arctic-xs` (default, 22.6 MB), `gte-small` (33.1 MB), `minilm-l6` |
 | `NEXT_PUBLIC_WEBLLM_DEFAULT_MODEL` | WebLLM model | default `Qwen3-1.7B-q4f16_1-MLC` |
 | `NEXT_PUBLIC_WEBLLM_LOW_MEMORY_MODEL` | Low-memory fallback model | default `Qwen3-4B-q4f16_1-MLC` |
@@ -158,3 +158,4 @@ Defaults for models live in `lib/webllm/types.ts`; search-tuning defaults are re
 - No CI is configured; nothing currently gates `npm test`, `npx tsc --noEmit`, or lint on push.
 - Personalisation state (co-visitation snapshot, bandit arms, pinned row decisions) is durable in `data/state/emporika-recommendations.json` on a writable local filesystem, and in Netlify Blobs when `NETLIFY_BLOBS_CONTEXT` exists. On a host with an ephemeral or read-only filesystem (Vercel functions) it silently degrades to the **memory** driver, where a cron rebuild and the serving route only agree inside one process — set `EMPORIKA_STATE_DRIVER`/`EMPORIKA_STATE_DIR` (or use Netlify Blobs) before relying on learning there. Verified: a learned arm and a rebuilt co-visitation snapshot both survived a `next dev` restart locally.
 - Local Node version observed: v26.0.0; Netlify builds pin Node 20 (`netlify.toml`). The minimum supported local Node version is not documented.
+- **iPhone Safari crash (2026-12-09)**: https://emporika.netlify.app/ showed "A problem repeatedly occurred" on the user's iPhone. Measured on the deployed build (Chromium, iPhone 14 emulation, real network): the home page started the WebLLM worker ~1 s after paint and wrote **934.2 MB** of model shards into Cache Storage (`webllm/model`, 32 entries) plus 5.3 MB `webllm/wasm`, with no user action. Fixed by `lib/webllm/capability.ts` + `components/LocalAIButton.tsx`: after the fix a page load issues zero model requests (phone and desktop verified against the local dev server) and the download starts only on an explicit tap. NOT verified on a physical iPhone — the WebLLM auto-download is the leading cause, not a proven one, and re-verification needs a deploy plus a real device load. Secondary risk if it recurs: the home page renders ~220 remote images / 4,489 DOM nodes.
