@@ -25,11 +25,11 @@ import {
 
 const NOW = new Date('2026-12-08T12:00:00.000Z').getTime();
 
-const headphones = { id: 'h1', name: 'Wireless Headphones', brand: 'Sony', retailer: 'bestbuy', price: 199 };
-const otherHeadphones = { id: 'h2', name: 'Noise Cancelling Headphones', brand: 'Bose', retailer: 'bestbuy', price: 279 };
-const toaster = { id: 't1', name: 'Stainless Toaster', brand: 'Cuisinart', retailer: 'target', price: 49 };
+const headphones = { id: 'h1', name: 'Wireless Headphones', brand: 'Sony', price: 199 };
+const otherHeadphones = { id: 'h2', name: 'Noise Cancelling Headphones', brand: 'Bose', price: 279 };
+const toaster = { id: 't1', name: 'Stainless Toaster', brand: 'Cuisinart', price: 49 };
 
-function facets(input: { id: string; name: string; brand?: string; retailer?: string; price?: number }) {
+function facets(input: { id: string; name: string; brand?: string; price?: number }) {
   return facetsFor({ ...input, type: undefined });
 }
 
@@ -167,9 +167,9 @@ describe('taste ledger', () => {
   });
 
   it('one thumbs-down demotes a group, two hide it', () => {
-    const rugA = { id: 'r1', name: 'Washable Area Rug 5x7', brand: 'nuLOOM', retailer: 'walmart', price: 79 };
-    const rugB = { id: 'r2', name: 'Shag Area Rug 8x10', brand: 'Safavieh', retailer: 'walmart', price: 149 };
-    const rugC = { id: 'r3', name: 'Vintage Distressed Area Rug', brand: 'nuLOOM', retailer: 'walmart', price: 99 };
+    const rugA = { id: 'r1', name: 'Washable Area Rug 5x7', brand: 'nuLOOM', price: 79 };
+    const rugB = { id: 'r2', name: 'Shag Area Rug 8x10', brand: 'Safavieh', price: 149 };
+    const rugC = { id: 'r3', name: 'Vintage Distressed Area Rug', brand: 'nuLOOM', price: 99 };
 
     let ledger = recordVote(emptyLedger(), facets(rugA), 'down', { now: NOW });
     let vector = buildTasteVector(ledger, undefined, { now: NOW });
@@ -200,8 +200,8 @@ describe('taste ledger', () => {
 
   it('forgetDimension lifts a group without deleting the votes', () => {
     let ledger = emptyLedger();
-    const rugA = facets({ id: 'r1', name: 'Washable Area Rug 5x7', retailer: 'walmart', price: 79 });
-    const rugB = facets({ id: 'r2', name: 'Shag Area Rug 8x10', retailer: 'walmart', price: 149 });
+    const rugA = facets({ id: 'r1', name: 'Washable Area Rug 5x7', price: 79 });
+    const rugB = facets({ id: 'r2', name: 'Shag Area Rug 8x10', price: 149 });
     ledger = recordVote(ledger, rugA, 'down', { now: NOW });
     ledger = recordVote(ledger, rugB, 'down', { now: NOW });
     expect(isSuppressed(rugB, buildTasteVector(ledger, undefined, { now: NOW }))).toBe(true);

@@ -39,7 +39,7 @@ export interface PersonalisationOutcome<T> {
   hidden: string[];
   /**
    * Groups removed from this list because the shopper asked not to see them
-   * ("rugs", a brand, a retailer). Empty when only single products were hidden.
+   * ("rugs", a brand). Empty when only single products were hidden.
    */
   suppressions: Suppression[];
   /** Strongest reason that fired, for the banner ("More headphones…"). */
@@ -54,7 +54,6 @@ export function tasteFacetsForRanked(ranked: RankedProduct): TasteFacets {
     id: ranked.product.canonicalId,
     name: ranked.product.title,
     brand: ranked.product.brand,
-    retailer: best?.providerId,
     price: best?.price?.amount,
   });
 }
@@ -64,7 +63,6 @@ export function tasteFacetsForUnified(product: UnifiedProduct): TasteFacets {
     id: product.id,
     name: product.name,
     brand: product.brand,
-    retailer: product.source,
     price: product.price,
     ...(product.category ? { category: product.category } : {}),
   });

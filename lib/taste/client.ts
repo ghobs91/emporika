@@ -4,9 +4,11 @@
 // `useSyncExternalStore` compares snapshots by identity, so rebuilding the
 // vector on every read would re-render every card on every keystroke.
 //
-// The vector folds in the implicit profile from `lib/learning.ts` (clicks,
-// cart adds) at half strength, which is the only place the two learning
-// channels are joined — so the sheet and the ranker cannot disagree.
+// The vector folds in the implicit profile from `lib/learning.ts` (brands,
+// product types, price bands) at half strength, which is the only place the two
+// learning channels are joined — so the sheet and the ranker cannot disagree.
+// The retailer is absent from both channels on purpose: which retailers are
+// searched is the shopper's filter, never a learned guess.
 
 import {
   TASTE_STORAGE_KEY,

@@ -126,7 +126,8 @@ export const shopperPreferencesSchema = z.object({
       version: z.number().optional(),
       types: z.record(z.string(), z.number()).optional(),
       brands: z.record(z.string(), z.number()).optional(),
-      retailers: z.record(z.string(), z.number()).optional(),
+      // A legacy `retailers` bucket is accepted and dropped by
+      // `sanitizeVector`: the retailer is not a learned dimension.
       priceBands: z.record(z.string(), z.number()).optional(),
       products: z.record(z.string(), z.number()).optional(),
       labels: z.record(z.string(), z.string()).optional(),

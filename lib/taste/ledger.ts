@@ -1,9 +1,17 @@
 // ── Shopper taste ledger (deterministic, on-device, shared by server ranker) ──
 //
 // Every thumbs up / thumbs down outside Gift Genie lands here. A vote is
-// aggregated into four dimensions — product type (the shared taxonomy from
-// `search/product-type.ts`), brand, retailer and price band — and also kept as
-// an explicit per-product record so "not this one" is immediate and undoable.
+// aggregated into three dimensions — product type (the shared taxonomy from
+// `search/product-type.ts`), brand and price band — and also kept as an
+// explicit per-product record so "not this one" is immediate and undoable.
+//
+// The retailer is deliberately *not* a learned dimension. A shopper's vote is
+// about a product, not about who sold it, and the one legitimate input to
+// which retailers are searched is the shopper's own filter
+// (`ShopperPreferences.includedProviders` / `excludedProviders`). Learning a
+// retailer preference would mean a thumbs-down at Walmart quietly demotes
+// every other Walmart offer — and, at the suppression threshold, hides the
+// retailer outright — which turns a coverage promise into a guess.
 //
 // Why a separate store from `lib/learning.ts`:
 //   · `lib/learning.ts` learns from *implicit* signals (a click, a cart add)
@@ -46,7 +54,6 @@ export const DOWN_WEIGHT = -1.6;
 export const TASTE_WEIGHT = {
   type: 0.3,
   brand: 0.15,
-  retailer: 0.08,
   priceBand: 0.12,
   explicitUp: 0.45,
   explicitDown: -1.2,
@@ -59,7 +66,7 @@ export const TASTE_WEIGHT = {
  */
 export const REASON_THRESHOLD = 0.03;
 
-export type TasteDimension = 'type' | 'brand' | 'retailer' | 'priceBand';
+export type TasteDimension = 'type' | 'brand' | 'priceBand';
 
 export interface TasteFacets {
   /** Canonical id (search) or provider id (browse). Stable within a surface. */
@@ -71,7 +78,6 @@ export interface TasteFacets {
   /** Product name, kept so the profile can list what was voted on. */
   name?: string;
   brand?: string;
-  retailer?: string;
   priceBand?: PriceBandId;
 }
 
@@ -107,7 +113,6 @@ export interface TasteVector {
   /** Dimension → key → normalised weight in [-1, 1]. */
   types: Record<string, number>;
   brands: Record<string, number>;
-  retailers: Record<string, number>;
   priceBands: Record<string, number>;
   /** Explicit votes: product id → 1 | -1. */
   products: Record<string, number>;
@@ -135,7 +140,6 @@ export function emptyVector(): TasteVector {
     version: 1,
     types: {},
     brands: {},
-    retailers: {},
     priceBands: {},
     products: {},
     labels: {},
@@ -148,12 +152,14 @@ function normalizeKey(value: string): string {
   return value.trim().toLowerCase().replace(/\s+/g, ' ');
 }
 
-/** Facets for a card. Classification uses the name first, never a description. */
+/**
+ * Facets for a card. Classification uses the name first, never a description.
+ * No retailer facet on purpose — see the header.
+ */
 export function facetsFor(input: {
   id: string;
   name: string;
   brand?: string | undefined;
-  retailer?: string | undefined;
   price?: number | undefined;
   /** Pre-classified type, when the caller already has it. */
   type?: string | undefined;
@@ -186,7 +192,6 @@ export function facetsFor(input: {
     label: label || type.replace(/-/g, ' '),
     ...(input.name ? { name: input.name.slice(0, 200) } : {}),
     ...(brand ? { brand } : {}),
-    ...(input.retailer ? { retailer: normalizeKey(input.retailer) } : {}),
     ...(band ? { priceBand: band } : {}),
   };
 }
@@ -256,7 +261,6 @@ export function recordVote(
 
   if (facets.type && facets.type !== 'other') bump('type', facets.type);
   bump('brand', facets.brand);
-  bump('retailer', facets.retailer);
   bump('priceBand', facets.priceBand);
 
   const products: Record<string, TasteVote> = { ...base.products };
@@ -303,7 +307,6 @@ export function revertVote(
 
   if (facets.type && facets.type !== 'other') unbump('type', facets.type);
   unbump('brand', facets.brand);
-  unbump('retailer', facets.retailer);
   unbump('priceBand', facets.priceBand);
 
   const products = { ...base.products };
@@ -322,7 +325,6 @@ export interface ImplicitSignals {
   brands?: Record<string, number>;
   productTypes?: Record<string, number>;
   priceBands?: Record<string, number>;
-  providers?: Record<string, number>;
 }
 
 /**
@@ -362,7 +364,6 @@ export function buildTasteVector(
     const bucket =
       row.dimension === 'type' ? vector.types
       : row.dimension === 'brand' ? vector.brands
-      : row.dimension === 'retailer' ? vector.retailers
       : vector.priceBands;
     add(bucket, row.key, weight);
     if (row.dimension === 'type') vector.labels[row.key] = row.key.replace(/-/g, ' ');
@@ -378,9 +379,6 @@ export function buildTasteVector(
     for (const [key, weight] of Object.entries(implicit.priceBands ?? {})) {
       add(vector.priceBands, key, weight * 0.5);
     }
-    for (const [key, weight] of Object.entries(implicit.providers ?? {})) {
-      add(vector.retailers, normalizeKey(key), weight * 0.5);
-    }
   }
 
   const normalise = (bucket: Record<string, number>, k: number) => {
@@ -392,7 +390,6 @@ export function buildTasteVector(
   };
   normalise(vector.types, 1.5);
   normalise(vector.brands, 2);
-  normalise(vector.retailers, 2);
   normalise(vector.priceBands, 2);
 
   return vector;
@@ -403,7 +400,6 @@ export function vectorIsEmpty(vector: TasteVector | null | undefined): boolean {
   return (
     Object.keys(vector.types).length === 0 &&
     Object.keys(vector.brands).length === 0 &&
-    Object.keys(vector.retailers).length === 0 &&
     Object.keys(vector.priceBands).length === 0 &&
     Object.keys(vector.products).length === 0
   );
@@ -471,16 +467,6 @@ export function tasteAffinity(
     }
   }
 
-  const retailerWeight = weightOf(vector.retailers, facets.retailer);
-  if (retailerWeight !== 0) {
-    contribution += retailerWeight * TASTE_WEIGHT.retailer;
-    if (Math.abs(retailerWeight) >= REASON_THRESHOLD && facets.retailer) {
-      reasons.push(
-        retailerWeight > 0 ? `You shop at ${facets.retailer}` : `You've been skipping ${facets.retailer}`
-      );
-    }
-  }
-
   const explicit = vector.products[facets.productId];
   if (explicit === 1) {
     contribution += TASTE_WEIGHT.explicitUp;
@@ -519,17 +505,18 @@ export function isDownvoted(
  * The thresholds are the saturated weights those vote counts produce:
  *   types (k=1.5)   one vote -0.52, two -0.68  → -0.60 needs 2
  *   brands (k=2)    one vote -0.44, two -0.62  → -0.50 needs 2
- *   retailer        two votes -0.62, three -0.71 → -0.65 needs 3
  *
  * Price band is deliberately absent: "I don't want this rug" is not "I never
  * shop under $25", and hiding a whole band would empty half the store on
  * evidence the shopper never gave.
+ *
+ * Retailer is not just absent but unlearnable (see the header): which retailers
+ * are searched is the shopper's filter, never a guess.
  */
 export const SUPPRESSION_THRESHOLDS: Record<TasteDimension, number> = {
   type: -0.6,
   brand: -0.5,
   priceBand: -2,
-  retailer: -0.65,
 };
 
 export interface Suppression {
@@ -542,14 +529,13 @@ export interface Suppression {
 function dimensionLabel(dimension: TasteDimension, key: string, vector: TasteVector): string {
   if (dimension === 'type') return vector.labels[key] ?? key.replace(/-/g, ' ');
   if (dimension === 'brand') return key.replace(/\b\w/g, (c) => c.toUpperCase());
-  if (dimension === 'retailer') return key.replace(/\b\w/g, (c) => c.toUpperCase());
   return key;
 }
 
 /**
  * The group this product belongs to that the shopper has asked not to see.
  * Checked most-specific first, so the reason shown in the UI names the thing the
- * shopper would name ("rugs", not "walmart").
+ * shopper would name ("rugs", not "for sale").
  */
 export function suppressionFor(
   facets: TasteFacets,
@@ -569,7 +555,6 @@ export function suppressionFor(
   return (
     check('type', facets.type !== 'other' ? facets.type : undefined, vector.types) ??
     check('brand', facets.brand, vector.brands) ??
-    check('retailer', facets.retailer, vector.retailers) ??
     check('priceBand', facets.priceBand, vector.priceBands)
   );
 }
@@ -592,7 +577,6 @@ export function summarizeSuppressed(vector: TasteVector): Suppression[] {
   };
   push('type', vector.types);
   push('brand', vector.brands);
-  push('retailer', vector.retailers);
   push('priceBand', vector.priceBands);
   return out.sort((a, b) => a.weight - b.weight);
 }
@@ -648,7 +632,6 @@ export function summarizeTaste(vector: TasteVector): TasteSummaryEntry[] {
   push('type', vector.types);
   push('brand', vector.brands);
   push('priceBand', vector.priceBands);
-  push('retailer', vector.retailers);
   return entries.sort((a, b) => Math.abs(b.weight) - Math.abs(a.weight)).slice(0, 12);
 }
 
@@ -670,7 +653,8 @@ export function sanitizeVector(raw: unknown): TasteVector {
   };
   vector.types = copy(source.types);
   vector.brands = copy(source.brands);
-  vector.retailers = copy(source.retailers);
+  // A legacy `retailers` bucket from storage is ignored, not migrated: the
+  // retailer is not a learned dimension any more.
   vector.priceBands = copy(source.priceBands);
   vector.products = copy(source.products);
   if (source.labels && typeof source.labels === 'object') {
@@ -694,7 +678,7 @@ export function sanitizeLedgerLike(raw: unknown): TasteLedger {
   const ledger = emptyLedger();
   if (!raw || typeof raw !== 'object') return ledger;
   const source = raw as Partial<TasteLedger>;
-  const dimensions: TasteDimension[] = ['type', 'brand', 'retailer', 'priceBand'];
+  const dimensions: TasteDimension[] = ['type', 'brand', 'priceBand'];
   if (Array.isArray(source.rows)) {
     for (const candidate of source.rows) {
       if (!candidate || typeof candidate !== 'object') continue;
@@ -745,7 +729,6 @@ export function compactVector(vector: TasteVector, perDimension = 6): TasteVecto
     ...vector,
     types: top(vector.types),
     brands: top(vector.brands),
-    retailers: top(vector.retailers),
     priceBands: top(vector.priceBands),
     products: Object.fromEntries(Object.entries(vector.products).slice(-40)),
   };

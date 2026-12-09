@@ -37,7 +37,7 @@ export interface UseTasteResult {
   vector: TasteVector;
   /** Top dimensions, strongest first — drives the summary sheet. */
   summary: TasteSummaryEntry[];
-  /** Groups currently hidden from the lists ("rugs", a brand, a retailer). */
+  /** Groups currently hidden from the lists ("rugs", a brand). */
   hiddenGroups: Suppression[];
   /** Number of explicit votes on record. */
   votes: number;

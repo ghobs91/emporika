@@ -75,9 +75,9 @@ export default function ProductModal({ product, isOpen, onClose }: ProductModalP
   // Deterministic learning: opening a product is a weak "click" signal.
   useEffect(() => {
     if (isOpen) {
-      recordInteraction({ kind: 'click', providerId: product.source, brand: product.brand });
+      recordInteraction({ kind: 'click', brand: product.brand });
     }
-  }, [isOpen, product.id, product.source, product.brand]);
+  }, [isOpen, product.id, product.brand]);
 
   if (!isOpen) return null;
 
@@ -211,7 +211,7 @@ export default function ProductModal({ product, isOpen, onClose }: ProductModalP
           cartId: data.cart!.id,
           source: 'shopify',
         });
-        recordInteraction({ kind: 'add_to_cart', providerId: 'shopify', brand: product.brand });
+        recordInteraction({ kind: 'add_to_cart', brand: product.brand });
       } else {
         // Cart MCP failed — fall back to cart permalink
         console.warn('Cart MCP failed, falling back to permalink:', data.error);
@@ -229,7 +229,7 @@ export default function ProductModal({ product, isOpen, onClose }: ProductModalP
   const handleProceedToCheckout = () => {
     const checkoutUrl = cartResult?.cart?.continueUrl;
     if (!checkoutUrl) return;
-    recordInteraction({ kind: 'purchase', providerId: 'shopify', brand: product.brand });
+    recordInteraction({ kind: 'purchase', brand: product.brand });
     const cartId = cartResult?.cart?.id;
     const shopDomain = product.sellerDomain;
     // Convert the Cart MCP cart into a Checkout MCP session and hand off;
@@ -267,7 +267,7 @@ export default function ProductModal({ product, isOpen, onClose }: ProductModalP
       continueUrl: product.productUrl,
       source: product.source,
     });
-    recordInteraction({ kind: 'add_to_cart', providerId: product.source, brand: product.brand });
+    recordInteraction({ kind: 'add_to_cart', brand: product.brand });
     setCartOpen(true);
   };
 

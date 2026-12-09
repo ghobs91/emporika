@@ -338,7 +338,6 @@ export default function GiftGenie() {
         ...(idea.productKind ? { productKind: idea.productKind } : {}),
         brands: idea.product.product.brand ? [idea.product.product.brand] : [],
         intentId: idea.intentId,
-        retailer: idea.product.bestOffer?.offer.providerId,
         ...(typeof idea.price === 'number' ? { price: idea.price } : {}),
       });
 

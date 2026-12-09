@@ -284,10 +284,12 @@ describe('ledger', () => {
       productType: 'accessory',
       brands: ['breville'],
       intentId: 'interest/coffee/x',
-      retailer: 'walmart',
     });
     expect(signals.map((signal) => signal.dimension)).toContain('productType');
     expect(signals.map((signal) => signal.key)).toContain('coffee');
+    // The retailer is not a ledger dimension: which stores are searched is the
+    // shopper's filter, never something a vote can teach.
+    expect(signals.map((signal) => signal.dimension)).not.toContain('retailer');
   });
 });
 

@@ -175,7 +175,7 @@ describe('taste re-ranking', () => {
   });
 
   it('hides a whole product type once it has two downvotes, and says which', () => {
-    const rug = (id: string) => facetsFor({ id, name: 'Washable Area Rug 5x7', retailer: 'walmart', price: 79 });
+    const rug = (id: string) => facetsFor({ id, name: 'Washable Area Rug 5x7', price: 79 });
     let ledger = recordVote(emptyLedger(), rug('r1'), 'down', { now: NOW });
     ledger = recordVote(ledger, rug('r2'), 'down', { now: NOW });
     const vector = buildTasteVector(ledger, undefined, { now: NOW });
@@ -198,7 +198,7 @@ describe('taste re-ranking', () => {
   it('a single downvote hides one card and leaves the rest of the type visible', () => {
     const ledger = recordVote(
       emptyLedger(),
-      facetsFor({ id: 'r1', name: 'Washable Area Rug 5x7', retailer: 'walmart', price: 79 }),
+      facetsFor({ id: 'r1', name: 'Washable Area Rug 5x7', price: 79 }),
       'down',
       { now: NOW }
     );
@@ -247,7 +247,7 @@ describe('Taste re-rank — diversity of the visible head', () => {
   const headphoneLover = buildTasteVector(
     recordVote(
       emptyLedger(),
-      facetsFor({ id: 'liked-hp', name: 'AirPods Pro 3', brand: 'Apple', price: 149, retailer: 'walmart' }),
+      facetsFor({ id: 'liked-hp', name: 'AirPods Pro 3', brand: 'Apple', price: 149 }),
       'up',
       { now: NOW }
     ),

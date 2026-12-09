@@ -32,6 +32,12 @@ export type LedgerAction = 'clicked' | 'saved' | 'dismissed';
  * `priceBand` reuses the same bands as the shopper's own profile
  * (`lib/learning.ts`), so "this person's gifts should feel substantial" is
  * learned from votes rather than assumed.
+ *
+ * The retailer is deliberately absent. Which retailers are searched is the
+ * shopper's filter (`search/gift/types.ts` → `excludedProviders`), and a vote
+ * on a gift idea is a statement about the gift, not about who stocked it:
+ * learning a retailer preference here would demote every later idea from that
+ * store on evidence nobody gave.
  */
 export const LEDGER_DIMENSIONS = [
   'interest',
@@ -40,7 +46,6 @@ export const LEDGER_DIMENSIONS = [
   'productKind',
   'priceBand',
   'intent',
-  'retailer',
 ] as const;
 
 export type LedgerDimension = (typeof LEDGER_DIMENSIONS)[number];
@@ -458,7 +463,6 @@ export function signalsForIdea(input: {
   productKind?: string;
   brands: readonly string[];
   intentId: string;
-  retailer?: string;
   /** Absolute price, turned into a band with the profile's own bands. */
   price?: number;
 }): Array<{ dimension: LedgerDimension; key: string }> {
@@ -469,7 +473,6 @@ export function signalsForIdea(input: {
   if (input.productKind) signals.push({ dimension: 'productKind', key: input.productKind });
   for (const interest of input.interests) signals.push({ dimension: 'interest', key: interest });
   for (const brand of input.brands) signals.push({ dimension: 'brand', key: brand });
-  if (input.retailer) signals.push({ dimension: 'retailer', key: input.retailer });
   const band = priceBand(input.price);
   if (band) signals.push({ dimension: 'priceBand', key: band });
   return signals;

@@ -28,7 +28,6 @@ const DIMENSION_META: Record<TasteDimension, { label: string; hint: string }> = 
   type: { label: 'Product types', hint: 'Shapes which category rises first' },
   brand: { label: 'Brands', hint: 'A gentle pull, never a filter' },
   priceBand: { label: 'Price bands', hint: 'Where your budget usually lands' },
-  retailer: { label: 'Retailers', hint: 'Who wins close calls' },
 };
 
 export interface TastePanelProps {

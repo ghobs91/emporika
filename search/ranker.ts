@@ -156,7 +156,12 @@ function scoreOffer(
       }
 
       case 'retailer': {
-        // Score based on retailer preference
+        // Score based on the shopper's *explicit* retailer selection. Learned
+        // retailer affinity does not exist on purpose: a vote is about a
+        // product, not about who sold it, and which stores are searched is the
+        // shopper's filter (`includedProviders` / `excludedProviders`).
+        // With no selection every retailer scores the same 0.7, so none is
+        // advantaged by learning.
         const preferredProviders = preferences?.includedProviders;
         if (preferredProviders?.length) {
           raw = preferredProviders.includes(offer.providerId) ? 1 : 0.3;
@@ -300,8 +305,7 @@ const RELEVANCE_WEIGHT_SHARE = 0.5;
  */
 function learnedAffinity(
   product: CanonicalProduct,
-  preferences?: ShopperPreferences,
-  retailer?: string
+  preferences?: ShopperPreferences
 ): { value: number; contribution: number; reason?: string } {
   const types = preferences?.preferredProductTypes ?? [];
   const bands = preferences?.preferredPriceBands ?? [];
@@ -323,7 +327,6 @@ function learnedAffinity(
         id: product.canonicalId,
         name: product.title,
         brand: product.brand,
-        retailer: retailer ?? product.sourceProviders[0],
         price: cheapest,
       }),
       taste
@@ -453,7 +456,7 @@ function scoreProduct(
 
   // Learned affinity is reported only when it actually applies, so unaffected
   // products carry no extra breakdown row.
-  const affinity = learnedAffinity(product, preferences, bestOffer?.offer.providerId);
+  const affinity = learnedAffinity(product, preferences);
   if (affinity.contribution !== 0 && affinity.reason) {
     productBreakdown.push({
       criterion: 'learnedAffinity',
@@ -506,19 +509,18 @@ export function rankProducts(
     // shopper told us this product is not what they wanted, so re-ordering it
     // lower would be ignoring them. Dropped before scoring so the ranking (and
     // any "N results" count) reflects what will be shown. Repeated downvotes on
-    // the same type/brand/retailer suppress the whole group, and that decision
-    // has to happen here too — otherwise a re-fetch would resurrect exactly the
-    // cards the client just hid.
+    // the same type/brand suppress the whole group, and that decision has to
+    // happen here too — otherwise a re-fetch would resurrect exactly the cards
+    // the client just hid. The retailer is never part of this: a vote about a
+    // product must not take a whole retailer's results off the page.
     .filter((product) => {
       const taste = effectivePreferences?.taste;
       if (!taste) return true;
-      const best = product.offers[0];
       const facets = facetsFor({
         id: product.canonicalId,
         name: product.title,
         brand: product.brand,
-        retailer: best?.providerId,
-        price: best?.price?.amount,
+        price: product.offers[0]?.price?.amount,
       });
       return !isDownvoted(taste, product.canonicalId) && !isSuppressed(facets, taste);
     })

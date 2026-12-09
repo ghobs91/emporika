@@ -3,19 +3,26 @@
 // The gift grid has to learn *for the person being shopped for*, not just for
 // the shopper. These tests pin the properties that make that possible:
 //
-//  1. every dimension a vote records is also read back (brand and retailer used
-//     to be written and never scored, so upvoting a brand changed nothing),
+//  1. every dimension a vote records is also read back (brand used to be
+//     written and never scored, so upvoting a brand changed nothing),
 //  2. one vote is worth something — the old fixed 0.45/0.35/0.2 blend meant a
 //     dismissal on a dimension worth 0.2 landed at a fifth of its effect,
-//  3. a narrow signal cannot own the score (a single retailer dismissal must not
-//     wipe out every idea from that retailer),
+//  3. a narrow signal cannot own the score (one price-band vote must not wipe
+//     out every idea in that band), and the retailer is not a dimension at all —
+//     which stores are searched is the shopper's filter, never learned,
 //  4. suppression needs a dimension that generalises (kind/search/interest), so
 //     two downvotes on a brand never hide it,
 //  5. the grid keeps a few slots for kinds the recipient has never voted on,
 //     deterministically per day and per recipient.
 
 import { describe, it, expect } from 'vitest';
-import { emptyLedger, evidence, recordSignal, type Ledger } from '@/lib/gift/ledger';
+import {
+  emptyLedger,
+  evidence,
+  recordSignal,
+  LEDGER_DIMENSIONS,
+  type Ledger,
+} from '@/lib/gift/ledger';
 import {
   AFFINITY_WEIGHTS,
   priceBandLabel,
@@ -91,7 +98,7 @@ function options(overrides: Partial<Parameters<typeof rankGiftIdeas>[1]> = {}) {
 
 /** Build a ledger by voting `times` on one dimension/key. */
 function voted(
-  dimension: 'productKind' | 'brand' | 'retailer' | 'intent' | 'interest' | 'priceBand' | 'productType',
+  dimension: 'productKind' | 'brand' | 'intent' | 'interest' | 'priceBand' | 'productType',
   key: string,
   action: 'clicked' | 'saved' | 'dismissed',
   times = 1,
@@ -145,21 +152,26 @@ describe('learned affinity dimensions', () => {
     expect(sony?.affinity).toBe(0);
   });
 
-  it('scores the retailer of the best offer, but keeps it a weak hint', () => {
-    const dismissed = voted('retailer', 'walmart', 'dismissed', 5);
-    const result = rankGiftIdeas(
-      [idea(0, espresso()), idea(1, headphones())],
-      options({ ledger: dismissed })
-    );
-    const walmart = result.ideas.find((entry) => entry.product.product.canonicalId === 'espresso');
-    expect(walmart?.affinity).toBeLessThan(0);
+  it('never learns a retailer: other ideas from the same store are untouched', () => {
+    // The retailer is deliberately not a ledger dimension — a vote is about a
+    // product, not about who sold it, and the only input to which stores are
+    // searched is the shopper's own filter. Pin that at both levels: the
+    // dimension does not exist, and a dismissal at one store says nothing about
+    // another product that store happens to stock.
+    expect(LEDGER_DIMENSIONS).not.toContain('retailer');
+    expect(Object.keys(AFFINITY_WEIGHTS)).not.toContain('retailer');
 
-    // A retailer is the narrowest signal in the ledger: even five dismissals
-    // only reach ~0.11 (−1 × 0.03 / (0.03 + 0.25)), so no shopper loses a whole
-    // retailer because of two taps.
-    expect(walmart?.affinity).toBeCloseTo(-0.107, 2);
-    // ...and it never hides the idea.
-    expect(result.hidden.dismissed).toBe(0);
+    const ledger = recordSignal(emptyLedger(), {
+      recipientId: 'r1',
+      dimension: 'productKind',
+      key: 'coffee-makers',
+      action: 'dismissed',
+      at: NOW,
+    });
+    const sameStore = idea(2, product('walmart-lamp', 'Ceramic Table Lamp', 39, { providerId: 'walmart' }));
+    const result = rankGiftIdeas([idea(0, espresso()), sameStore], options({ ledger }));
+    const lamp = result.ideas.find((entry) => entry.product.product.canonicalId === 'walmart-lamp');
+    expect(lamp?.affinity).toBe(0);
   });
 
   it('scores the price band, using the profile bands', () => {
@@ -179,7 +191,7 @@ describe('learned affinity dimensions', () => {
       expect(weight, dimension).toBeGreaterThan(0);
     }
     expect(Object.keys(AFFINITY_WEIGHTS).sort()).toEqual(
-      ['brand', 'intent', 'interest', 'priceBand', 'productKind', 'productType', 'retailer'].sort()
+      ['brand', 'intent', 'interest', 'priceBand', 'productKind', 'productType'].sort()
     );
   });
 

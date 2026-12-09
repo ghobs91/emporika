@@ -23,9 +23,11 @@ describe('recordSignal', () => {
     expect(profile.brands.nike).toBe(KIND_WEIGHT.click * 2 + KIND_WEIGHT.add_to_cart);
   });
 
-  it('tracks provider affinity separately', () => {
-    const profile = recordSignal(emptyProfile(), { kind: 'purchase', providerId: 'target' });
-    expect(profile.providers.target).toBe(KIND_WEIGHT.purchase);
+  it('learns no retailer affinity at all', () => {
+    // Retailers are searched because the shopper asked for them, not because a
+    // profile guessed — `InteractionSignal` has no provider field to write.
+    const profile = recordSignal(emptyProfile(), { kind: 'purchase', brand: 'Sony' });
+    expect(Object.keys(profile)).toEqual(['brands', 'productTypes', 'priceBands', 'updatedAt']);
   });
 
   it('ignores blank brands', () => {

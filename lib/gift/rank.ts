@@ -92,14 +92,15 @@ const SEMANTIC_NEUTRAL = 0.5;
  * How the learned affinity is composed.
  *
  * These sum to 1, and the blend is a *weighted mean over the dimensions that
- * have evidence* — not over all seven. That distinction matters: dividing by
- * seven meant a single downvote on "candles" landed at 0.26 of the intended
+ * have evidence* — not over all six. That distinction matters: dividing by
+ * six meant a single downvote on "candles" landed at 0.26 of the intended
  * effect, and the shopper could vote five times without the order changing.
  *
  * Weights follow how far a signal generalises: the kind of thing ("televisions")
  * and the search ("gifts for a movie buff") transfer to products you have not
- * seen; a brand transfers within itself; a retailer or price band is the weakest
- * hint available and stays a tiebreak.
+ * seen; a brand transfers within itself; a price band is the weakest hint
+ * available and stays a tiebreak. The retailer is not a dimension at all (see
+ * `lib/gift/ledger.ts`): which stores are searched is the shopper's filter.
  */
 export const AFFINITY_WEIGHTS: Record<LedgerDimension, number> = {
   productKind: 0.26,
@@ -107,8 +108,7 @@ export const AFFINITY_WEIGHTS: Record<LedgerDimension, number> = {
   interest: 0.2,
   brand: 0.16,
   productType: 0.08,
-  priceBand: 0.05,
-  retailer: 0.03,
+  priceBand: 0.08,
 };
 
 /** Dimension where repeated downvotes hide the idea, not just demote it. */
@@ -146,7 +146,6 @@ const EXPLAINED_DIMENSIONS: ReadonlySet<LedgerDimension> = new Set<LedgerDimensi
   'interest',
   'brand',
   'priceBand',
-  'retailer',
 ]);
 
 /** Value at which a vote is worth explaining to the shopper. */
@@ -156,10 +155,11 @@ const REASON_THRESHOLD = 0.25;
  * Fixed mass in the affinity denominator, in the same units as
  * `AFFINITY_WEIGHTS`.
  *
- * Normalising by the evidence that *exists* would give a single retailer vote
- * the full score (its own 0.03/0.03 = 1), so one "not from Walmart" would wipe
- * out every Walmart idea. A constant prior instead means: one kind vote reaches
- * ~0.5, a retailer vote ~0.1, and all six dimensions together ~0.8.
+ * Normalising by the evidence that *exists* would give the narrowest single
+ * vote the full score (its own weight over itself = 1), so one "not this" would
+ * wipe out everything that matched it. A constant prior instead means: one kind
+ * vote reaches ~0.51, a price-band vote ~0.24, and all six dimensions together
+ * ~0.8.
  */
 const PRIOR_WEIGHT = 0.25;
 
@@ -290,9 +290,10 @@ export function rankGiftIdeas(input: IdeaInput[], options: RankOptions): RankRes
     const productKind = kindOf === 'other' ? undefined : kindOf;
     const band = priceBand(price);
 
-    // Every dimension a vote can touch, scored here. Brand and retailer used to
-    // be *recorded* by `signalsForIdea` and never read, so upvoting a brand had
-    // no effect on that brand's other products.
+    // Every dimension a vote can touch, scored here. Brand used to be
+    // *recorded* by `signalsForIdea` and never read, so upvoting a brand had
+    // no effect on that brand's other products. The retailer is not scored:
+    // which stores are searched is the shopper's filter, never learned.
     const parts: Array<{ dimension: LedgerDimension; key: string; label: string; value: number }> = [];
     const push = (dimension: LedgerDimension, key: string, label: string, value: number): void => {
       if (Number.isFinite(value)) parts.push({ dimension, key, label, value });
@@ -309,8 +310,6 @@ export function rankGiftIdeas(input: IdeaInput[], options: RankOptions): RankRes
     if (brand) push('brand', brand, brand, score('brand', brand));
     push('productType', type, PRODUCT_TYPE_LABELS[type].toLowerCase(), score('productType', type));
     if (band) push('priceBand', band, priceBandLabel(band), score('priceBand', band));
-    const retailer = idea.product.bestOffer?.offer.providerId;
-    if (retailer) push('retailer', retailer, retailer, score('retailer', retailer));
 
     // Weighted mean over the dimensions that have evidence, softened by a fixed
     // prior so one narrow signal cannot own the whole score.
@@ -374,9 +373,9 @@ export function rankGiftIdeas(input: IdeaInput[], options: RankOptions): RankRes
     let hiddenBy: RankedIdea['hiddenBy'];
     // Suppression is intentionally narrow: one "not for them" hides that idea
     // (the UI filters it immediately), while hiding a whole search, interest or
-    // kind needs repeated evidence. Brand, retailer, price band and gift shape
-    // only ever demote — hiding a brand outright on two votes is how a good
-    // brand disappears for a year.
+    // kind needs repeated evidence. Brand, price band and gift shape only ever
+    // demote — hiding a brand outright on two votes is how a good brand
+    // disappears for a year.
     const lowerTitle = title.toLowerCase();
     const ageExcluded = (options.exclusions ?? []).some((term) =>
       lowerTitle.includes(term.toLowerCase())

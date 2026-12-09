@@ -15,7 +15,11 @@ export type InteractionKind = 'click' | 'add_to_cart' | 'purchase';
 
 export interface InteractionSignal {
   kind: InteractionKind;
-  providerId?: string;
+  /**
+   * Deliberately no retailer: which retailers are searched is the shopper's
+   * filter (`ShopperPreferences.includedProviders` / `excludedProviders`), not
+   * something the profile is allowed to learn. See `lib/taste/ledger.ts`.
+   */
   brand?: string;
   /** Taxonomy id from search/product-type.ts (`headphones`, `shoes`, …). */
   productType?: string;
@@ -26,8 +30,6 @@ export interface InteractionSignal {
 export interface LearnedProfile {
   /** Normalized brand token → accumulated weight. */
   brands: Record<string, number>;
-  /** Retailer/provider id → accumulated weight. */
-  providers: Record<string, number>;
   /** Product-type id → accumulated weight. */
   productTypes: Record<string, number>;
   /** Price band label → accumulated weight. */
@@ -43,7 +45,6 @@ export const KIND_WEIGHT: Record<InteractionKind, number> = {
 };
 
 const MAX_BRAND_ENTRIES = 50;
-const MAX_PROVIDER_ENTRIES = 10;
 const MAX_TYPE_ENTRIES = 25;
 const MAX_PRICE_BAND_ENTRIES = 6;
 
@@ -91,7 +92,7 @@ export function priceBand(price: number | undefined): PriceBandId | undefined {
 }
 
 export function emptyProfile(): LearnedProfile {
-  return { brands: {}, providers: {}, productTypes: {}, priceBands: {}, updatedAt: 0 };
+  return { brands: {}, productTypes: {}, priceBands: {}, updatedAt: 0 };
 }
 
 /** Halve every accumulated weight once per elapsed half-life. */
@@ -142,16 +143,12 @@ export function recordSignal(
   }
 
   const brands = decayed({ ...profile.brands }, ageFactor);
-  const providers = decayed({ ...profile.providers }, ageFactor);
   const productTypes = decayed({ ...profile.productTypes }, ageFactor);
   const priceBands = decayed({ ...profile.priceBands }, ageFactor);
 
   if (signal.brand) {
     const key = normalizeBrandKey(signal.brand);
     if (key) brands[key] = (brands[key] ?? 0) + weight;
-  }
-  if (signal.providerId) {
-    providers[signal.providerId] = (providers[signal.providerId] ?? 0) + weight;
   }
   if (signal.productType) {
     const key = signal.productType.trim().toLowerCase();
@@ -162,7 +159,6 @@ export function recordSignal(
 
   return {
     brands: capEntries(brands, MAX_BRAND_ENTRIES),
-    providers: capEntries(providers, MAX_PROVIDER_ENTRIES),
     productTypes: capEntries(productTypes, MAX_TYPE_ENTRIES),
     priceBands: capEntries(priceBands, MAX_PRICE_BAND_ENTRIES),
     updatedAt: now,
@@ -271,7 +267,8 @@ export function loadLearnedProfile(): LearnedProfile {
     const parsed = JSON.parse(raw) as Partial<LearnedProfile>;
     return {
       brands: parsed.brands ?? {},
-      providers: parsed.providers ?? {},
+      // A legacy `providers` bucket (retailer affinity) is dropped on read:
+      // the retailer is not a learned dimension any more.
       productTypes: parsed.productTypes ?? {},
       priceBands: parsed.priceBands ?? {},
       updatedAt: parsed.updatedAt ?? 0,
