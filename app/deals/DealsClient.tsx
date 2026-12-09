@@ -3,8 +3,13 @@
 import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
-import { ArrowLeft, BadgePercent, ShoppingBag } from 'lucide-react';
+import { ArrowLeft, BadgePercent, ShoppingBag, Sparkles } from 'lucide-react';
 import DealCard from '@/components/DealCard';
+import PersonalisationBanner from '@/components/PersonalisationBanner';
+import TastePanel from '@/components/TastePanel';
+import { useRecentVote, useTaste } from '@/hooks/useTaste';
+import { useReorderAnimation, flipSignature } from '@/hooks/useReorderAnimation';
+import { personaliseGeneric, tasteFacetsForUnified } from '@/lib/taste/rerank';
 import { UnifiedProduct } from '@/types/unified';
 import { PRODUCT_CATEGORIES, ProductCategory } from '@/types/categories';
 import type { DealHistory } from '@/lib/deal-snapshots';
@@ -142,17 +147,45 @@ export default function DealsClient() {
     return deals.filter((deal) => ids.has(deal.product.id));
   }, [deals, facets, facet]);
 
+  // ── Taste ────────────────────────────────────────────────────────────
+  //
+  // Deals are a browse surface, so a vote has to do the same two things it does
+  // everywhere else: re-order the list it happened in, and remove what the
+  // shopper rejected. Personalising each rail and each section separately keeps
+  // a vote inside the row that showed it, instead of reshuffling the page.
+  const taste = useTaste();
+  const recentVote = useRecentVote();
+  const [tasteOpen, setTasteOpen] = useState(false);
+
+  const personaliseDeals = useMemo(
+    () =>
+      (items: DealItem[]) =>
+        personaliseGeneric(items, taste.vector, {
+          id: (deal) => deal.product.id,
+          name: (deal) => deal.product.name,
+          facets: (deal) => tasteFacetsForUnified(deal.product),
+        }),
+    [taste.vector]
+  );
+
   // Group into sections. Uncategorized deals (categorizeProduct → 'all') land in
   // a trailing "More deals" section instead of being dropped.
   const sections = useMemo(() => {
     const wanted: ProductCategory[] = category ? [category] : [...SECTION_ORDER, 'all'];
     return wanted
-      .map((cat) => ({
-        category: cat,
-        deals: filteredDeals.filter((deal) => deal.category === cat),
-      }))
+      .map((cat) => {
+        const outcome = personaliseDeals(filteredDeals.filter((deal) => deal.category === cat));
+        return {
+          category: cat,
+          deals: outcome.items,
+          movements: outcome.movements,
+          hiddenIds: outcome.hidden,
+          suppressions: outcome.suppressions,
+          ...(outcome.reason ? { reason: outcome.reason } : {}),
+        };
+      })
       .filter((section) => section.deals.length > 0);
-  }, [filteredDeals, category]);
+  }, [filteredDeals, category, personaliseDeals]);
 
   // Rails resolve lane ids back into the deals already on the page, so a rail
   // can never introduce a card the feed did not select.
@@ -160,28 +193,93 @@ export default function DealsClient() {
     const byId = new Map(deals.map((deal) => [deal.product.id, deal]));
     const resolve = (ids: string[]) =>
       ids.map((id) => byId.get(id)).filter((deal): deal is DealItem => Boolean(deal));
+    // Each rail is a list in its own right: a vote inside a rail must move that
+    // rail, not silently re-sort the page below it.
+    const personalise = (items: DealItem[]) => personaliseDeals(items);
 
     return [
       {
         key: 'popular',
         title: 'Most popular',
         blurb: 'Voted up by the community that found them',
-        deals: resolve(lanes.popular),
+        ...(() => {
+          const outcome = personalise(resolve(lanes.popular));
+          return {
+            deals: outcome.items,
+            movements: outcome.movements,
+            hiddenIds: outcome.hidden,
+            suppressions: outcome.suppressions,
+            ...(outcome.reason ? { reason: outcome.reason } : {}),
+          };
+        })(),
       },
       {
         key: 'endingSoon',
         title: 'Ending soon',
         blurb: 'Merchant-published end times in the next 48 hours',
-        deals: resolve(lanes.endingSoon),
+        ...(() => {
+          const outcome = personalise(resolve(lanes.endingSoon));
+          return {
+            deals: outcome.items,
+            movements: outcome.movements,
+            hiddenIds: outcome.hidden,
+            suppressions: outcome.suppressions,
+            ...(outcome.reason ? { reason: outcome.reason } : {}),
+          };
+        })(),
       },
       {
         key: 'newToday',
         title: 'New today',
         blurb: 'Posted by the source, or first spotted by us, in the last 24 hours',
-        deals: resolve(lanes.newToday),
+        ...(() => {
+          const outcome = personalise(resolve(lanes.newToday));
+          return {
+            deals: outcome.items,
+            movements: outcome.movements,
+            hiddenIds: outcome.hidden,
+            suppressions: outcome.suppressions,
+            ...(outcome.reason ? { reason: outcome.reason } : {}),
+          };
+        })(),
       },
     ].filter((rail) => rail.deals.length > 0);
-  }, [deals, lanes]);
+  }, [deals, lanes, personaliseDeals]);
+
+  // ── Movement badges and FLIP ─────────────────────────────────────────
+  //
+  // "Moved up 3" only makes sense right after a vote: kept permanently it reads
+  // as a property of the deal rather than a reaction to the shopper.
+  const movementById = useMemo(() => {
+    const map = new Map<string, number>();
+    if (!recentVote) return map;
+    for (const list of [...rails, ...sections]) {
+      for (const movement of list.movements) map.set(movement.id, movement.from - movement.to);
+    }
+    return map;
+  }, [rails, sections, recentVote]);
+
+  const strongest = useMemo(() => {
+    const lists = [...rails, ...sections];
+    return [...lists].sort(
+      (a, b) =>
+        (b.movements[0] ? Math.abs(b.movements[0].from - b.movements[0].to) : 0) -
+        (a.movements[0] ? Math.abs(a.movements[0].from - a.movements[0].to) : 0)
+    )[0];
+  }, [rails, sections]);
+
+  // A deal can sit in a rail and in its category section at the same time, so
+  // the count has to be de-duplicated by id — otherwise one downvote reads as two.
+  const hiddenCount = useMemo(
+    () => new Set([...rails, ...sections].flatMap((list) => list.hiddenIds)).size,
+    [rails, sections]
+  );
+
+  const gridSignature = useMemo(
+    () => flipSignature(sections.flatMap((section) => section.deals.map((deal) => deal.product.id))),
+    [sections]
+  );
+  const gridRef = useReorderAnimation(gridSignature);
 
   const visibleCount = sections.reduce((total, section) => total + section.deals.length, 0);
   const totalSavings = sections.reduce(
@@ -304,6 +402,27 @@ export default function DealsClient() {
           );
         })()}
 
+        <div className="mb-6 flex flex-wrap items-start gap-2">
+          <PersonalisationBanner
+            movements={strongest?.movements ?? []}
+            hiddenCount={hiddenCount}
+            {...(strongest?.reason ? { reason: strongest.reason } : {})}
+            onOpenProfile={() => setTasteOpen(true)}
+            className="flex-1"
+          />
+          {taste.hasSignal && (
+            <button
+              type="button"
+              onClick={() => setTasteOpen(true)}
+              aria-label="What Emporika learned about your taste"
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-emerald-300/70 bg-emerald-50/70 px-3 py-1.5 text-[11.5px] font-medium text-emerald-700 transition-colors hover:bg-emerald-100/70 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300 dark:hover:bg-emerald-500/20"
+            >
+              <Sparkles size={13} />
+              Tuned · {taste.votes} {taste.votes === 1 ? 'vote' : 'votes'}
+            </button>
+          )}
+        </div>
+
         {!isLoading && !category && !facet && rails.length > 0 && (
           <div className="mb-10 space-y-8">
             {rails.map((rail) => (
@@ -323,6 +442,7 @@ export default function DealsClient() {
                       key={deal.product.id}
                       product={deal.product}
                       history={deal.history}
+                      movement={movementById.get(deal.product.id)}
                       className="w-60 shrink-0"
                     />
                   ))}
@@ -344,8 +464,21 @@ export default function DealsClient() {
         ) : sections.length === 0 ? (
           <div className="text-center py-16">
             <p className="text-gray-500 dark:text-gray-400">
-              {error ?? 'No deals right now — check back shortly.'}
+              {error ??
+                (hiddenCount > 0
+                  ? 'Every deal here was hidden by your votes.'
+                  : 'No deals right now — check back shortly.')}
             </p>
+            {hiddenCount > 0 && (
+              <button
+                type="button"
+                onClick={() => setTasteOpen(true)}
+                className="mt-3 inline-flex items-center gap-1.5 rounded-full border border-emerald-300/70 bg-emerald-50/70 px-3 py-1.5 text-[12px] font-medium text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300"
+              >
+                <Sparkles size={13} />
+                Review what&apos;s hidden
+              </button>
+            )}
           </div>
         ) : (
           sections.map((section) => (
@@ -361,12 +494,16 @@ export default function DealsClient() {
                   {section.deals.length} {section.deals.length === 1 ? 'deal' : 'deals'}
                 </span>
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+              <div
+                ref={section.category === sections[0]?.category ? gridRef : undefined}
+                className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4"
+              >
                 {section.deals.map((deal) => (
                   <DealCard
                     key={deal.product.id}
                     product={deal.product}
                     history={deal.history}
+                    movement={movementById.get(deal.product.id)}
                     className="w-full"
                   />
                 ))}
@@ -375,6 +512,15 @@ export default function DealsClient() {
           ))
         )}
       </main>
+
+      <TastePanel
+        open={tasteOpen}
+        onClose={() => setTasteOpen(false)}
+        appliedReasons={[
+          ...(strongest?.reason ? [strongest.reason] : []),
+          ...taste.summary.slice(0, 3).map((entry) => entry.label),
+        ]}
+      />
     </div>
   );
 }

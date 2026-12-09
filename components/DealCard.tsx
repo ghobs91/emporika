@@ -2,7 +2,7 @@
 
 import Image from 'next/image';
 import Link from 'next/link';
-import { ArrowDown, Clock, Star, ThumbsUp, Ticket, Timer } from 'lucide-react';
+import { ArrowDown, Clock, Star, ThumbsUp, Ticket, Timer, TrendingDown, TrendingUp } from 'lucide-react';
 import { UnifiedProduct } from '@/types/unified';
 import MerchantLogo from '@/components/MerchantLogo';
 import { relativeTime, saleComparisonPrice, saleLabel, timeLeft } from '@/lib/sale-label';
@@ -25,6 +25,11 @@ interface DealCardProps {
    * `/deals` page passes `w-full` so cards fill their grid cell.
    */
   className?: string;
+  /**
+   * Places this card just moved after a vote (positive = up). Shown for a few
+   * seconds so the reaction is visible even when the card lands off-screen.
+   */
+  movement?: number;
 }
 
 /**
@@ -32,7 +37,7 @@ interface DealCardProps {
  * Shows the dollar savings, retailer logo, rating + review count, and price.
  * The image and title open the product; the retailer row opens its explore page.
  */
-export default function DealCard({ product, history, className }: DealCardProps) {
+export default function DealCard({ product, history, className, movement }: DealCardProps) {
   const { label: sourceLabel, favicon: sourceFavicon } = getRetailerInfo(product.source);
   // Target publishes no price, so `price` is optional; without one there is no
   // saving to compute.
@@ -86,6 +91,19 @@ export default function DealCard({ product, history, className }: DealCardProps)
         {savings > 0 && (
           <span className="absolute top-3 left-3 bg-red-600 text-white text-xs font-bold px-2.5 py-1 rounded-full shadow-sm">
             Save ${savings.toFixed(0)}
+          </span>
+        )}
+        {typeof movement === 'number' && movement !== 0 && (
+          <span
+            className={`taste-rise absolute bottom-3 right-3 inline-flex items-center gap-1 rounded-full px-2 py-1 text-[11px] font-semibold shadow-sm ${
+              movement > 0
+                ? 'bg-emerald-500/95 text-white'
+                : 'bg-zinc-500/90 text-white'
+            }`}
+            data-taste-movement=""
+          >
+            {movement > 0 ? <TrendingUp size={12} /> : <TrendingDown size={12} />}
+            {movement > 0 ? `+${movement}` : movement}
           </span>
         )}
         {promotion && (

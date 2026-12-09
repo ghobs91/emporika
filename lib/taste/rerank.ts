@@ -176,30 +176,57 @@ export function personaliseRanked(
   return outcome;
 }
 
-/** Same maths for the browse surfaces, which carry `UnifiedProduct`s. */
-export function personaliseUnified(
-  products: readonly UnifiedProduct[],
+/**
+ * The generic core: anything with an id, a name and taste facets can be
+ * personalised. Every surface (search results, browse grids, deal rails) goes
+ * through this one function so they cannot disagree about what a vote means.
+ */
+export function personaliseGeneric<T>(
+  items: readonly T[],
   vector: TasteVector | null | undefined,
+  select: {
+    id: (item: T) => string;
+    name: (item: T) => string;
+    facets: (item: T) => TasteFacets;
+  },
   options?: { reorder?: boolean }
-): PersonalisationOutcome<UnifiedProduct> {
+): PersonalisationOutcome<T> {
   const reorder = options?.reorder ?? true;
-  const originalOrder = products.map((product) => product.id);
+  const originalOrder = items.map((item) => select.id(item));
   const hiddenIds: string[] = [];
   const suppressions = new Map<string, Suppression>();
-  const entries: Entry<UnifiedProduct>[] = products.map((product, index) => {
-    const facets = tasteFacetsForUnified(product);
+  const entries: Entry<T>[] = items.map((item, index) => {
+    const facets = select.facets(item);
     const suppressed = suppressionFor(facets, vector);
     if (suppressed) suppressions.set(`${suppressed.dimension}:${suppressed.key}`, suppressed);
     if (isDownvoted(vector, facets.productId) || suppressed) hiddenIds.push(facets.productId);
     const affinity = reorder ? tasteAffinity(facets, vector) : { contribution: 0, reasons: [] };
     return {
-      item: product,
+      item,
       id: facets.productId,
-      name: product.name,
+      name: select.name(item),
       affinity: affinity.contribution,
       ...(affinity.reasons[0] ? { reason: affinity.reasons[0] } : {}),
       index,
     };
   });
   return settle(entries, hiddenIds, originalOrder, [...suppressions.values()]);
+}
+
+/** Same maths for the browse surfaces, which carry `UnifiedProduct`s. */
+export function personaliseUnified(
+  products: readonly UnifiedProduct[],
+  vector: TasteVector | null | undefined,
+  options?: { reorder?: boolean }
+): PersonalisationOutcome<UnifiedProduct> {
+  return personaliseGeneric(
+    products,
+    vector,
+    {
+      id: (product) => product.id,
+      name: (product) => product.name,
+      facets: tasteFacetsForUnified,
+    },
+    options
+  );
 }
