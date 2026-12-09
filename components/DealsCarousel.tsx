@@ -1,11 +1,12 @@
 'use client';
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { ChevronLeft, ChevronRight, BadgePercent, ArrowRight } from 'lucide-react';
 import { UnifiedProduct } from '@/types/unified';
 import DealCard from './DealCard';
 import { useTaste } from '@/hooks/useTaste';
+import { useRegisterRefresh } from '@/hooks/useRegisterRefresh';
 import { useReorderAnimation, flipSignature } from '@/hooks/useReorderAnimation';
 import { personaliseUnified } from '@/lib/taste/rerank';
 
@@ -26,6 +27,14 @@ export default function DealsCarousel() {
   const [deals, setDeals] = useState<UnifiedProduct[]>([]);  const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const mounted = useRef(true);
+
+  useEffect(
+    () => () => {
+      mounted.current = false;
+    },
+    []
+  );
 
   // Votes taken here re-order this row immediately, exactly like the grids.
   const taste = useTaste();
@@ -35,30 +44,27 @@ export default function DealsCarousel() {
   );
   const trackRef = useReorderAnimation(flipSignature(visibleDeals.map((product) => product.id)));
 
-  useEffect(() => {
-    let cancelled = false;
-
-    const loadDeals = async () => {
-      try {
-        const response = await fetch('/api/deals');
-        const data = await response.json();
-
-        if (cancelled) return;
-
-        setDeals(((data.deals ?? []) as DealItem[]).map((deal) => deal.product));
-      } catch (err) {
-        console.error('Failed to fetch deals:', err);
-        if (!cancelled) setError('Could not load deals');
-      } finally {
-        if (!cancelled) setIsLoading(false);
-      }
-    };
-
-    loadDeals();
-    return () => {
-      cancelled = true;
-    };
+  const loadDeals = useCallback(async () => {
+    try {
+      const response = await fetch('/api/deals', { cache: 'no-store' });
+      const data = await response.json();
+      if (!mounted.current) return;
+      setDeals(((data.deals ?? []) as DealItem[]).map((deal) => deal.product));
+      setError(null);
+    } catch (err) {
+      console.error('Failed to fetch deals:', err);
+      if (mounted.current) setError('Could not load deals');
+    } finally {
+      if (mounted.current) setIsLoading(false);
+    }
   }, []);
+
+  useEffect(() => {
+    void loadDeals();
+  }, [loadDeals]);
+
+  // Pull-to-refresh re-fetches this row instead of reloading the document.
+  useRegisterRefresh(loadDeals);
 
   if (error || (!isLoading && deals.length === 0)) return null;
 

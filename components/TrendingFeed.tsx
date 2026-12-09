@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { UnifiedProduct } from '@/types/unified';
 import { ChevronRight, Sparkles } from 'lucide-react';
@@ -10,6 +10,7 @@ import { getAllCategories, ProductCategory } from '@/types/categories';
 import { useTaste, useRecentVote } from '@/hooks/useTaste';
 import { personaliseUnified } from '@/lib/taste/rerank';
 import { useReorderAnimation } from '@/hooks/useReorderAnimation';
+import { useRegisterRefresh } from '@/hooks/useRegisterRefresh';
 import PersonalisationBanner from '@/components/PersonalisationBanner';
 import TastePanel from '@/components/TastePanel';
 import {
@@ -75,7 +76,9 @@ function TrendingRow({
 }
 
 export default function TrendingFeed() {
-  const categories = getAllCategories().filter(cat => cat.id !== 'all');
+  // The catalogue taxonomy is static; memoising it keeps `loadTrending` stable,
+  // which in turn keeps the refresh registration from churning every render.
+  const categories = useMemo(() => getAllCategories().filter(cat => cat.id !== 'all'), []);
   const [selectedProduct, setSelectedProduct] = useState<UnifiedProduct | null>(null);
   const [tasteOpen, setTasteOpen] = useState(false);
   const taste = useTaste();
@@ -91,67 +94,72 @@ export default function TrendingFeed() {
     }))
   );
 
-  useEffect(() => {
-    const fetchTrendingProducts = async () => {
-      try {
-        // Personalisation inputs: the session id seeds the bandit's arm choice
-        // and `seeds` (recently engaged products, most recent first) drives the
-        // co-visitation row. Both are best-effort — the route serves the
-        // cold-start rows when either is missing.
-        const sessionId = getSessionId();
-        const seeds = recentSeedIds(8);
-        const query = new URLSearchParams({ sessionId });
-        if (seeds.length > 0) query.set('seeds', seeds.join(','));
+  const fetchTrendingProducts = useCallback(async () => {
+    try {
+      // Personalisation inputs: the session id seeds the bandit's arm choice
+      // and `seeds` (recently engaged products, most recent first) drives the
+      // co-visitation row. Both are best-effort — the route serves the
+      // cold-start rows when either is missing.
+      const sessionId = getSessionId();
+      const seeds = recentSeedIds(8);
+      const query = new URLSearchParams({ sessionId });
+      if (seeds.length > 0) query.set('seeds', seeds.join(','));
 
-        const response = await fetch(`/api/trending?${query.toString()}`);
-        const data = await response.json();
+      const response = await fetch(`/api/trending?${query.toString()}`, { cache: 'no-store' });
+      const data = await response.json();
 
-        const rows: Record<string, RowMeta> = data.rows ?? {};
-        
-        if (data.categorizedProducts) {
-          const updatedCategories = categories.map(cat => ({
-            category: cat.id,
-            name: cat.name,
-            description: cat.description,
-            items: data.categorizedProducts[cat.id] || [],
-            isLoading: false,
-            error: data.error || null,
-            ...(rows[cat.id]?.armId ? { armId: rows[cat.id].armId as string } : {}),
-          }));
-          
-          setCategoryData(updatedCategories);
-        } else {
-          const errorCategories = categories.map(cat => ({
-            category: cat.id,
-            name: cat.name,
-            description: cat.description,
-            items: [],
-            isLoading: false,
-            error: data.error || 'Failed to load items',
-          }));
-          
-          setCategoryData(errorCategories);
-        }
-      } catch (err) {
-        console.error('Failed to fetch trending products:', err);
+      const rows: Record<string, RowMeta> = data.rows ?? {};
+
+      if (data.categorizedProducts) {
+        const updatedCategories = categories.map(cat => ({
+          category: cat.id,
+          name: cat.name,
+          description: cat.description,
+          items: data.categorizedProducts[cat.id] || [],
+          isLoading: false,
+          error: data.error || null,
+          ...(rows[cat.id]?.armId ? { armId: rows[cat.id].armId as string } : {}),
+        }));
+
+        setCategoryData(updatedCategories);
+      } else {
         const errorCategories = categories.map(cat => ({
           category: cat.id,
           name: cat.name,
           description: cat.description,
           items: [],
           isLoading: false,
-          error: 'Failed to load items',
+          error: data.error || 'Failed to load items',
         }));
-        
+
         setCategoryData(errorCategories);
       }
-    };
+    } catch (err) {
+      console.error('Failed to fetch trending products:', err);
+      const errorCategories = categories.map(cat => ({
+        category: cat.id,
+        name: cat.name,
+        description: cat.description,
+        items: [],
+        isLoading: false,
+        error: 'Failed to load items',
+      }));
 
-    fetchTrendingProducts();
+      setCategoryData(errorCategories);
+    }
+  }, [categories]);
+
+  useEffect(() => {
+    // One microtask later: the loader's first act after fetching is a state
+    // update, and scheduling it as a callback keeps this effect free of the
+    // synchronous setState that `react-hooks/set-state-in-effect` rejects.
+    void Promise.resolve().then(fetchTrendingProducts);
     // Flush queued events when the tab is hidden or navigated away from.
     installEventFlush();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [fetchTrendingProducts]);
+
+  // Pull-to-refresh rebuilds the shelves (and their bandit draws) in place.
+  useRegisterRefresh(fetchTrendingProducts);
 
   // Log what each row actually painted — once per (row, product) per page —
   // after data arrives. Impressions are what the bandit measures its rows

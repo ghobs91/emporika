@@ -74,6 +74,12 @@ Behavioural events (`types/events.ts`, `lib/events/store.ts`, `app/api/events/ro
 
 Gift Genie learns **per recipient**, not per shopper: `lib/gift/ledger.ts` records every vote against seven dimensions (interest, brand, product type, product kind, price band, search intent, retailer) and `lib/gift/rank.ts` scores all seven back. `productKind` comes from the shared taxonomy in `search/product-type.ts`, which is the axis that generalises across searches (a dismissed TV teaches nothing about headphones, but it does count against the next television). Affinity is a weighted mean over the dimensions that have evidence, softened by a fixed prior (`weightAffinity`), so one narrow signal cannot own the score. Hiding a search/kind/interest needs repeated downvotes (`SUPPRESSION_MIN_DOWNVOTES`) — demotion happens on the first vote. `lib/gift/explore.ts` reserves a few grid slots for kinds the recipient has never voted on, pinned per recipient per UTC day. Everything stays in `localStorage`; the recipient is never sent to a server.
 
+## Tracked searches and pull-to-refresh
+
+A tracked search is the shopper's own question pinned to the home page. `lib/tracked-searches.ts` owns the store (`localStorage` key `emporika-tracked-searches:v1`, max 6 entries, 12-item snapshot, 80 remembered ids): the id is the search state itself (`buildSearchUrl`), so re-tracking the same query and filters updates that row instead of adding a duplicate, and each row holds exactly the products the grid was showing, in the grid's order — snapshotting a different set than the shopper saw would make the row a claim about a search they never ran. `components/TrackedSearches.tsx` renders the rows at the top of the home empty state and revalidates a snapshot older than 15 minutes through the same `/api/search`; when a retailer fails the old items stay and are topped up, never blanked. `components/TrackSearchButton.tsx` is the toggle beside the sort control.
+
+Pull-to-refresh is a bus, not a page reload: pages register their own refetch with `hooks/useRegisterRefresh.ts` (home rows, deals, explore, gift ideas, the current search) and `components/PullToRefresh.tsx`, mounted in `components/AppShell.tsx`, owns the gesture and calls them together — a reload would lose scroll position, cart state and any in-flight search. `html { overscroll-behavior-y: contain }` in `app/globals.css` keeps the browser's native pull-to-refresh from racing it.
+
 ## Conventions
 
 - **TypeScript strict mode** is on; avoid `any` in new code.

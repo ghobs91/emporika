@@ -43,6 +43,18 @@ body {
   transition: background-color 0.3s ease, color 0.3s ease;
 }
 
+/*
+ * Pull-to-refresh owns the document's vertical overscroll.
+ *
+ * Without this, iOS/Android run their own browser refresh (or rubber-band the
+ * whole page) at the same moment `PullToRefresh` is translating its indicator,
+ * which reads as two refreshes firing from one gesture. `contain` keeps the
+ * scroll chain inside the document and leaves horizontal carousels untouched.
+ */
+html {
+  overscroll-behavior-y: contain;
+}
+
 @layer utilities {
   .target-logo-bg {
     background-color: #0d0d0d;

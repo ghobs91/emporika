@@ -17,6 +17,8 @@ import CategoryPillRail from '@/components/CategoryPillRail';
 import PopularCarousel from '@/components/PopularCarousel';
 import DealsCarousel from '@/components/DealsCarousel';
 import CartSummarySection from '@/components/CartSummarySection';
+import TrackedSearches from '@/components/TrackedSearches';
+import TrackSearchButton from '@/components/TrackSearchButton';
 import LocalAIButton from '@/components/LocalAIButton';
 import { UnifiedProduct, RetailerSource, ProviderStatus } from '@/types/unified';
 import { ShoppingBag, SlidersHorizontal } from 'lucide-react';
@@ -41,6 +43,7 @@ import TastePanel from '@/components/TastePanel';
 import { useTaste, useRecentVote } from '@/hooks/useTaste';
 import { personaliseRanked, personaliseUnified } from '@/lib/taste/rerank';
 import { useReorderAnimation, flipSignature } from '@/hooks/useReorderAnimation';
+import { useRegisterRefresh } from '@/hooks/useRegisterRefresh';
 import { Sparkles } from 'lucide-react';
 
 // Maps the UI sort to the server's ordering key (applied before the result cap).
@@ -478,6 +481,23 @@ export default function EmporikaApp() {
     classicPage * RESULTS_PER_PAGE
   );
 
+  /**
+   * What "track this search" snapshots: exactly the products the grid is
+   * showing, in the grid's order — in AI mode the ranked products, otherwise
+   * the classically ranked ones. Tracking a different set here than the shopper
+   * is looking at would make the home row a claim about a search they never saw.
+   */
+  const trackableItems = aiState.aiEnabled
+    ? personalisedAiProducts.map((entry) => entry.product)
+    : personalisedClassic.items;
+
+  // Pull-to-refresh reruns the current search instead of reloading the page,
+  // so the grid, retailer status and counts all come back together.
+  useRegisterRefresh(() => {
+    if (!searchQuery) return;
+    return runSearch(searchQuery, { sources: selectedSources, sort: sortBy });
+  });
+
   return (
     <>
       {/* Header — search row + category rail. Both rows live in one sticky
@@ -524,6 +544,10 @@ export default function EmporikaApp() {
         {/* Empty state: starts straight at the curated feeds */}
         {!searchQuery && !isLoading && !aiState.isLoading && (
           <>
+            {/* Remembered searches come first: a shopper's own question beats
+                the retailer's trending shelf. Renders nothing when empty. */}
+            <TrackedSearches />
+
             <PopularCarousel />
 
             <DealsCarousel />
@@ -609,6 +633,11 @@ export default function EmporikaApp() {
                         status={aiState.webllmStatus.status}
                         progress={aiState.webllmStatus.progress}
                         onEnable={enableLocalAI}
+                      />
+                      <TrackSearchButton
+                        state={urlState}
+                        items={trackableItems}
+                        disabled={isLoading || aiState.isLoading}
                       />
                       <SortSelect value={sortBy} onChange={handleSortChange} />
                     </div>

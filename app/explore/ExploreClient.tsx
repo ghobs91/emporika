@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { ArrowLeft, ShoppingBag, Sparkles } from 'lucide-react';
@@ -11,6 +11,7 @@ import { UnifiedProduct, RetailerSource } from '@/types/unified';
 import { getRetailerInfo } from '@/lib/retailer';
 import { PRODUCT_CATEGORIES, ProductCategory } from '@/types/categories';
 import { useTaste, useRecentVote } from '@/hooks/useTaste';
+import { useRegisterRefresh } from '@/hooks/useRegisterRefresh';
 import { personaliseUnified } from '@/lib/taste/rerank';
 import { recentSeedIds } from '@/lib/events/recent';
 
@@ -61,39 +62,37 @@ export default function ExploreClient() {
   const taste = useTaste();
   const recentVote = useRecentVote();
 
-  useEffect(() => {
-    let cancelled = false;
-
-    const load = async () => {
-      try {
-        // Session context travels with the request: the co-visitation model can
-        // then order the shelf around what this shopper actually opened. The
-        // signed taste profile does NOT travel — it is applied in the browser
-        // below, so a vote never needs a refetch and can never be applied twice.
-        const seeds = recentSeedIds(8);
-        const query = new URLSearchParams(paramsKey);
-        if (seeds.length > 0 && !query.has('q')) query.set('seeds', seeds.join(','));
-        const response = await fetch(`/api/explore?${query.toString()}`);
-        const data = await response.json();
-        if (cancelled) return;
-        setProducts((data.products ?? []) as UnifiedProduct[]);
-        setBecauseYouViewed(data.personalisation?.becauseYouViewed ?? null);
-        setError(data.error ?? null);
-      } catch (err) {
-        console.error('Failed to load explore feed:', err);
-        if (cancelled) return;
-        setProducts([]);
-        setError('Could not load products');
-      } finally {
-        if (!cancelled) setLoadedKey(paramsKey);
-      }
-    };
-
-    load();
-    return () => {
-      cancelled = true;
-    };
+  const load = useCallback(async () => {
+    try {
+      // Session context travels with the request: the co-visitation model can
+      // then order the shelf around what this shopper actually opened. The
+      // signed taste profile does NOT travel — it is applied in the browser
+      // below, so a vote never needs a refetch and can never be applied twice.
+      const seeds = recentSeedIds(8);
+      const query = new URLSearchParams(paramsKey);
+      if (seeds.length > 0 && !query.has('q')) query.set('seeds', seeds.join(','));
+      const response = await fetch(`/api/explore?${query.toString()}`, { cache: 'no-store' });
+      const data = await response.json();
+      setProducts((data.products ?? []) as UnifiedProduct[]);
+      setBecauseYouViewed(data.personalisation?.becauseYouViewed ?? null);
+      setError(data.error ?? null);
+    } catch (err) {
+      console.error('Failed to load explore feed:', err);
+      setProducts([]);
+      setError('Could not load products');
+    } finally {
+      // Marking the key last is what drops the skeleton, so a failed load still
+      // shows its error instead of spinning forever.
+      setLoadedKey(paramsKey);
+    }
   }, [paramsKey]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  // Pull-to-refresh re-reads the current ?source/?merchant/?q shelf.
+  useRegisterRefresh(load);
 
   const isLoading = loadedKey !== paramsKey;
 

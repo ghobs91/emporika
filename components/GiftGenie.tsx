@@ -21,6 +21,7 @@ import ProductModal from '@/components/ProductModal';
 import GiftRecipientWizard from '@/components/GiftRecipientWizard';
 import GiftGenieResults, { type GiftRun, type TrendSurface } from '@/components/GiftGenieResults';
 import { useGiftRecipients, useHydrated } from '@/hooks/useGiftRecipients';
+import { useRegisterRefresh } from '@/hooks/useRegisterRefresh';
 import {
   AGE_BRACKET_LABELS,
   GENDER_LABELS,
@@ -318,6 +319,14 @@ export default function GiftGenie() {
     },
     [allowParts, context, ledger, semantic.status, trendSurfaceFor, trends]
   );
+
+  // Pull-to-refresh re-runs the searches behind the ideas on screen. Before a
+  // run exists there is nothing to refresh, and the gesture must not start a
+  // retailer fan-out the shopper never asked for.
+  useRegisterRefresh(() => {
+    if (!selected || busy || !activeRun) return;
+    return requestIdeas(selected);
+  });
 
   const interact = useCallback(
     (idea: RankedIdea, action: LedgerAction) => {

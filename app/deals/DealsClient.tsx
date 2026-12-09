@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { ArrowLeft, BadgePercent, ShoppingBag, Sparkles } from 'lucide-react';
@@ -8,6 +8,7 @@ import DealCard from '@/components/DealCard';
 import PersonalisationBanner from '@/components/PersonalisationBanner';
 import TastePanel from '@/components/TastePanel';
 import { useRecentVote, useTaste } from '@/hooks/useTaste';
+import { useRegisterRefresh } from '@/hooks/useRegisterRefresh';
 import { useReorderAnimation, flipSignature } from '@/hooks/useReorderAnimation';
 import { personaliseGeneric, tasteFacetsForUnified } from '@/lib/taste/rerank';
 import { UnifiedProduct } from '@/types/unified';
@@ -107,37 +108,34 @@ export default function DealsClient() {
   const [facets, setFacets] = useState<DealFacets>(EMPTY_FACETS);
   const [facet, setFacet] = useState<DealFacetId | null>(null);
 
-  useEffect(() => {
-    let cancelled = false;
-
-    const load = async () => {
-      try {
-        const response = await fetch('/api/deals');
-        const data = await response.json();
-        if (cancelled) return;
-        setDeals((data.deals ?? []) as DealItem[]);
-        setWarnings((data.warnings ?? []) as string[]);
-        setSources((data.sources ?? []) as DealSourceReport[]);
-        setLanes(
-          (data.lanes ?? { newToday: [], endingSoon: [], popular: [] }) as DealLanes
-        );
-        setFacets((data.facets ?? EMPTY_FACETS) as DealFacets);
-        setError(data.error ?? null);
-      } catch (err) {
-        console.error('Failed to load deals:', err);
-        if (cancelled) return;
-        setDeals([]);
-        setError('Could not load deals');
-      } finally {
-        if (!cancelled) setIsLoading(false);
-      }
-    };
-
-    load();
-    return () => {
-      cancelled = true;
-    };
+  const load = useCallback(async () => {
+    try {
+      const response = await fetch('/api/deals', { cache: 'no-store' });
+      const data = await response.json();
+      setDeals((data.deals ?? []) as DealItem[]);
+      setWarnings((data.warnings ?? []) as string[]);
+      setSources((data.sources ?? []) as DealSourceReport[]);
+      setLanes(
+        (data.lanes ?? { newToday: [], endingSoon: [], popular: [] }) as DealLanes
+      );
+      setFacets((data.facets ?? EMPTY_FACETS) as DealFacets);
+      setError(data.error ?? null);
+    } catch (err) {
+      console.error('Failed to load deals:', err);
+      setDeals([]);
+      setError('Could not load deals');
+    } finally {
+      setIsLoading(false);
+    }
   }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  // Pull-to-refresh: the deal feed is the page's only data, so this is the
+  // whole refresh on this route.
+  useRegisterRefresh(load);
 
   // A facet narrows the feed; it never fetches more. The API decides membership
   // so the page cannot disagree with itself about what "under $25" means.

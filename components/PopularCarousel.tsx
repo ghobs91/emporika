@@ -1,10 +1,11 @@
 'use client';
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, Flame } from 'lucide-react';
 import type { PopularItem } from '@/types/popular';
 import PopularCard from './PopularCard';
 import { useTaste } from '@/hooks/useTaste';
+import { useRegisterRefresh } from '@/hooks/useRegisterRefresh';
 import { useReorderAnimation, flipSignature } from '@/hooks/useReorderAnimation';
 import { personaliseUnified } from '@/lib/taste/rerank';
 
@@ -19,6 +20,36 @@ export default function PopularCarousel() {
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const mounted = useRef(true);
+
+  useEffect(
+    () => () => {
+      mounted.current = false;
+    },
+    []
+  );
+
+  const loadPopular = useCallback(async () => {
+    try {
+      const response = await fetch('/api/popular', { cache: 'no-store' });
+      const data = await response.json();
+      if (!mounted.current) return;
+      setItems((data.items ?? []) as PopularItem[]);
+      setError(null);
+    } catch (err) {
+      console.error('Failed to fetch popular items:', err);
+      if (mounted.current) setError('Could not load popular items');
+    } finally {
+      if (mounted.current) setIsLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadPopular();
+  }, [loadPopular]);
+
+  // Pull-to-refresh re-fetches this row instead of reloading the document.
+  useRegisterRefresh(loadPopular);
 
   // Votes taken here re-order this row immediately, exactly like the grids.
   const taste = useTaste();
@@ -35,29 +66,6 @@ export default function PopularCarousel() {
   const trackRef = useReorderAnimation(
     flipSignature(visibleItems.map((item) => item.product.id))
   );
-
-  useEffect(() => {
-    let cancelled = false;
-
-    const loadPopular = async () => {
-      try {
-        const response = await fetch('/api/popular');
-        const data = await response.json();
-        if (cancelled) return;
-        setItems((data.items ?? []) as PopularItem[]);
-      } catch (err) {
-        console.error('Failed to fetch popular items:', err);
-        if (!cancelled) setError('Could not load popular items');
-      } finally {
-        if (!cancelled) setIsLoading(false);
-      }
-    };
-
-    loadPopular();
-    return () => {
-      cancelled = true;
-    };
-  }, []);
 
   // Stay out of the way when there is nothing real to show.
   if (error || (!isLoading && items.length === 0)) return null;

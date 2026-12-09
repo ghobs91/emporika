@@ -3,6 +3,7 @@
 import Sidebar from '@/components/Sidebar';
 import CartDrawer from '@/components/CartDrawer';
 import EmbeddedCheckoutModal from '@/components/EmbeddedCheckoutModal';
+import PullToRefresh from '@/components/PullToRefresh';
 import { CartProvider } from '@/context/CartContext';
 import { EmbeddedCheckoutProvider } from '@/context/EmbeddedCheckoutContext';
 
@@ -17,11 +18,16 @@ import { EmbeddedCheckoutProvider } from '@/context/EmbeddedCheckoutContext';
  * mounting its own.
  *
  * Mounted once in `app/layout.tsx`, so children stay server components.
+ *
+ * `PullToRefresh` lives here for the same reason: the gesture is chrome, not a
+ * page feature. It only knows about the refresh bus, so every route (home,
+ * results, deals, explore, gift) inherits it without opting in.
  */
 export default function AppShell({ children }: { children: React.ReactNode }) {
   return (
     <CartProvider>
       <EmbeddedCheckoutProvider>
+        <PullToRefresh />
         <div className="min-h-screen flex bg-white dark:bg-[#131313] transition-colors duration-300">
           {/* Left icon rail on desktop, floating dock on mobile */}
           <Sidebar />
