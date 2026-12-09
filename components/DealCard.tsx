@@ -7,6 +7,8 @@ import { UnifiedProduct } from '@/types/unified';
 import MerchantLogo from '@/components/MerchantLogo';
 import { relativeTime, saleComparisonPrice, saleLabel, timeLeft } from '@/lib/sale-label';
 import type { DealHistory } from '@/lib/deal-snapshots';
+import FeedbackButtons from '@/components/FeedbackButtons';
+import { tasteFacetsForUnified } from '@/lib/taste/rerank';
 import {
   getRetailerInfo,
   decodeHtmlEntities,
@@ -62,7 +64,7 @@ export default function DealCard({ product, history, className }: DealCardProps)
   const retailerLabel = hasMerchant ? product.sellerName! : sourceLabel;
 
   return (
-    <div className={`group ${className ?? 'w-60 md:w-72 shrink-0 snap-start'} bg-white dark:bg-[#242424] rounded-3xl overflow-hidden flex flex-col border border-gray-200 dark:border-gray-800 hover:shadow-lg hover:-translate-y-0.5 transition-all duration-200`}>
+    <div className={`group ${className ?? 'w-60 md:w-72 shrink-0 snap-start'} bg-white dark:bg-[#242424] rounded-3xl overflow-hidden flex flex-col border border-gray-200 dark:border-gray-800 hover:shadow-lg hover:-translate-y-0.5 transition-all duration-200`} data-flip-id={product.id} data-product-id={product.id}>
       {/* Image */}
       <Link
         href={product.productUrl}
@@ -208,6 +210,9 @@ export default function DealCard({ product, history, className }: DealCardProps)
             </span>
           )}
         </div>
+
+        {/* Same control as every other card, so home is not a dead end for learning. */}
+        <FeedbackButtons facets={tasteFacetsForUnified(product)} className="mt-1" />
       </div>
     </div>
   );

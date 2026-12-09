@@ -4,6 +4,8 @@ import Image from 'next/image';
 import Link from 'next/link';
 import { Star } from 'lucide-react';
 import { getRetailerInfo, decodeHtmlEntities } from '@/lib/retailer';
+import FeedbackButtons from '@/components/FeedbackButtons';
+import { tasteFacetsForUnified } from '@/lib/taste/rerank';
 import type { PopularItem } from '@/types/popular';
 
 interface PopularCardProps {
@@ -24,6 +26,8 @@ export default function PopularCard({ item, className }: PopularCardProps) {
   return (
     <div
       className={`group ${className ?? 'w-60 md:w-72 shrink-0 snap-start'} bg-white dark:bg-[#242424] rounded-3xl overflow-hidden flex flex-col border border-gray-200 dark:border-gray-800 hover:shadow-lg hover:-translate-y-0.5 transition-all duration-200`}
+      data-flip-id={product.id}
+      data-product-id={product.id}
     >
       <Link
         href={product.productUrl}
@@ -96,6 +100,9 @@ export default function PopularCard({ item, className }: PopularCardProps) {
               </span>
             )}
         </div>
+
+        {/* Same control as every other card, so home is not a dead end for learning. */}
+        <FeedbackButtons facets={tasteFacetsForUnified(product)} className="mt-1" />
       </div>
     </div>
   );

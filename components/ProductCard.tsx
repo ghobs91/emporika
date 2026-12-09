@@ -129,7 +129,7 @@ export default function ProductCard({ product, rank, ranked, onClick, hideFeedba
 
   return (
     <div
-      className="group flex min-w-0 cursor-pointer flex-col"
+      className="group flex min-w-0 cursor-pointer flex-col rounded-2xl border border-gray-200 bg-white p-2 transition-colors hover:border-gray-300 dark:border-gray-800 dark:bg-[#242424] dark:hover:border-gray-700"
       onClick={onClick}
       data-flip-id={product.id}
       data-product-id={product.id}
@@ -191,8 +191,8 @@ export default function ProductCard({ product, rank, ranked, onClick, hideFeedba
         </a>
       </div>
 
-      {/* Caption — merchant, title, rating, price. Nothing else. */}
-      <div className="flex min-w-0 flex-col gap-1 px-0.5 pt-2.5">
+      {/* Caption — merchant, title, rating, price, then the vote bar. */}
+      <div className="flex min-w-0 grow flex-col gap-1 px-0.5 pt-2.5">
         <div className="flex min-w-0 items-center gap-1 text-[11px] text-gray-500 dark:text-gray-400">
           {hasMerchant ? (
             <Link
@@ -297,15 +297,9 @@ export default function ProductCard({ product, rank, ranked, onClick, hideFeedba
           </div>
         )}
 
-        {/* The learning control itself. Deliberately last: the vote is about
-            the card above it, not the first thing to compete with the price. */}
-        {!hideFeedback && (
-          <FeedbackButtons
-            facets={facets}
-            compact
-            className="mt-1.5"
-          />
-        )}
+        {/* The learning control itself: two equal pills spanning the card foot,
+            pushed to the bottom so cards of unequal title length still line up. */}
+        {!hideFeedback && <FeedbackButtons facets={facets} className="mt-auto pt-2" />}
       </div>
     </div>
   );

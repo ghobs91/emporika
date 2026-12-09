@@ -1,10 +1,13 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { ChevronLeft, ChevronRight, BadgePercent, ArrowRight } from 'lucide-react';
 import { UnifiedProduct } from '@/types/unified';
 import DealCard from './DealCard';
+import { useTaste } from '@/hooks/useTaste';
+import { useReorderAnimation, flipSignature } from '@/hooks/useReorderAnimation';
+import { personaliseUnified } from '@/lib/taste/rerank';
 
 /** One deal as served by /api/deals (see `DealItem` in the route). */
 export interface DealItem {
@@ -23,6 +26,14 @@ export default function DealsCarousel() {
   const [deals, setDeals] = useState<UnifiedProduct[]>([]);  const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
+
+  // Votes taken here re-order this row immediately, exactly like the grids.
+  const taste = useTaste();
+  const visibleDeals = useMemo(
+    () => personaliseUnified(deals, taste.vector).items,
+    [deals, taste.vector]
+  );
+  const trackRef = useReorderAnimation(flipSignature(visibleDeals.map((product) => product.id)));
 
   useEffect(() => {
     let cancelled = false;
@@ -96,7 +107,10 @@ export default function DealsCarousel() {
       </div>
 
       <div
-        ref={scrollRef}
+        ref={(node) => {
+          scrollRef.current = node;
+          trackRef.current = node;
+        }}
         className="flex gap-4 overflow-x-auto scrollbar-hide snap-x snap-mandatory pb-2 -mx-4 px-4 md:mx-0 md:px-0"
       >
         {isLoading
@@ -106,7 +120,12 @@ export default function DealsCarousel() {
                 className="w-60 md:w-72 shrink-0 snap-start bg-white dark:bg-[#242424] border border-gray-200 dark:border-gray-800 rounded-3xl h-96 animate-pulse"
               />
             ))
-          : deals.map((product) => <DealCard key={product.id} product={product} />)}
+          : visibleDeals.map((product) => <DealCard key={product.id} product={product} />)}
+        {!isLoading && deals.length > 0 && visibleDeals.length === 0 && (
+          <p className="py-6 text-sm text-gray-500 dark:text-gray-400">
+            Everything here was hidden by your votes — manage them in “What Emporika learned”.
+          </p>
+        )}
       </div>
     </section>
   );

@@ -123,9 +123,9 @@ export default function PersonalisationBanner({
         <Sparkles size={14} strokeWidth={2.3} />
       </span>
 
-      <div className="min-w-0 flex-1">
-        <p className="truncate font-medium text-zinc-900 dark:text-zinc-100">{headline}</p>
-        <p className="truncate text-[11.5px] text-zinc-500 dark:text-zinc-400">{detail}</p>
+      <div className="min-w-0 flex-1 basis-full sm:basis-0">
+        <p className="line-clamp-2 font-medium text-zinc-900 dark:text-zinc-100">{headline}</p>
+        <p className="line-clamp-2 text-[11.5px] text-zinc-500 dark:text-zinc-400">{detail}</p>
       </div>
 
       <div className="flex items-center gap-1.5">
