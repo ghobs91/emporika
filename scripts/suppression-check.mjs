@@ -182,20 +182,35 @@ try {
   check('search returns rugs to suppress', searchRugs.length >= 3, `${searchRugs.length} rugs`);
 
   // Re-read the grid between votes: streaming providers keep adding cards, and a
-  // stale id from the first snapshot may simply not be mounted yet.
-  for (let voteIndex = 0; voteIndex < 2; voteIndex += 1) {
+  // stale id from the first snapshot may not be mounted yet. `dispatchEvent`
+  // avoids Playwright's stability wait, which on a long stream can burn the
+  // whole timeout and then land the retry on a different card.
+  const voteDown = async (id) => {
+    await page.locator(`[data-flip-id="${id}"] [data-taste-thumb="down"]`).first().dispatchEvent('click');
+    await page.waitForTimeout(900);
+    return page.evaluate((productId) => {
+      const raw = localStorage.getItem('emporika-taste:v1');
+      if (!raw) return null;
+      const vote = JSON.parse(raw).products?.[productId];
+      return vote ? vote.vote : null;
+    }, id);
+  };
+
+  const voted = new Set();
+  for (let attempt = 0; attempt < 6 && voted.size < 2; attempt += 1) {
     const cards = await grid.evaluateAll((nodes) =>
       nodes.map((node) => ({
         id: node.getAttribute('data-flip-id'),
         name: (node.querySelector('h3')?.textContent ?? '').trim(),
-        down: Boolean(node.querySelector('[data-taste-thumb="down"]')),
       }))
     );
-    const next = cards.find((card) => RUG.test(card.name) && card.down);
+    const next = cards.find((card) => RUG.test(card.name) && !voted.has(card.id));
     if (!next) break;
-    await page.locator(`[data-flip-id="${next.id}"] [data-taste-thumb="down"]`).first().click();
-    await page.waitForTimeout(900);
+    if ((await voteDown(next.id)) === -1) voted.add(next.id);
+    else await page.waitForTimeout(1200);
   }
+  console.log(`[suppression] downvoted ${voted.size} distinct rugs in the search grid`);
+  check('two votes were recorded', voted.size === 2, [...voted].join(','));
   await settleGrid();
   const searchAfter = await grid.evaluateAll((nodes) =>
     nodes.map((node) => (node.querySelector('h3')?.textContent ?? '').trim())
