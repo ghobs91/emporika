@@ -7,7 +7,12 @@ import { costcoAPI } from '@/lib/costco';
 import { etsyAPI } from '@/lib/etsy';
 import { amazonAPI } from '@/lib/amazon';
 import { isLowesConfigured, lowesAPI } from '@/lib/lowes';
-import { searchShopifyProducts, convertShopifyToUnified } from '@/lib/shopify';
+import {
+  searchShopifyProducts,
+  searchShopifyWithExternalMerchants,
+  convertShopifyToUnified,
+} from '@/lib/shopify';
+import { SHOPIFY_SOURCES_MERCHANTS_ONLY } from '@/types/shopify';
 import {
   normalizeWalmartProduct,
   normalizeBestBuyProduct,
@@ -169,16 +174,23 @@ async function fetchFromSource({ source, queries, merchantDomain }: SourceParams
     }
     case 'shopify': {
       const runSearch = (query: string, shops?: string[]) =>
-        searchShopifyProducts({
-          query,
-          filters: {
-            ships_to: { country: 'US' },
-            available: true,
-            ...(shops ? { shops } : {}),
-          },
-          pagination: { limit: 50 },
-          context: { address_country: 'US' },
-        });
+        shops
+          ? // A merchant-scoped search names a Shopify shop, so it stays on
+            // the merchant catalog — an external brand has no shop to match.
+            searchShopifyProducts({
+              query,
+              sources: SHOPIFY_SOURCES_MERCHANTS_ONLY,
+              filters: { ships_to: { country: 'US' }, available: true, shops },
+              pagination: { limit: 50 },
+              context: { address_country: 'US' },
+            })
+          : // Discovery also covers brands that don't sell on Shopify.
+            searchShopifyWithExternalMerchants({
+              query,
+              filters: { ships_to: { country: 'US' }, available: true },
+              pagination: { limit: 50 },
+              context: { address_country: 'US' },
+            });
 
       const results = await Promise.allSettled(
         queries.map(async (query) => {

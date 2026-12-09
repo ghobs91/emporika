@@ -114,6 +114,7 @@ const productSchema = z.object({
   shippingCost: z.number().finite().nonnegative().optional(),
   sellerName: z.string().max(200).optional(),
   sellerDomain: z.string().max(200).optional(),
+  shopifySource: z.enum(['shopify', 'external']).optional(),
 });
 
 const trackedSearchSchema = z.object({
@@ -157,6 +158,7 @@ export function compactProduct(product: UnifiedProduct): UnifiedProduct {
   if (typeof product.shippingCost === 'number') compact.shippingCost = product.shippingCost;
   if (product.sellerName) compact.sellerName = product.sellerName;
   if (product.sellerDomain) compact.sellerDomain = product.sellerDomain;
+  if (product.shopifySource) compact.shopifySource = product.shopifySource;
   return compact;
 }
 

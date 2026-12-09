@@ -1,4 +1,5 @@
 import { searchShopifyProducts, convertShopifyToUnified } from '@/lib/shopify';
+import { SHOPIFY_SOURCES_MERCHANTS_ONLY } from '@/types/shopify';
 import type { ShopifySearchResponse } from '@/types/shopify';
 import { rotate } from '../rotate';
 import { toDealCandidate } from '../select';
@@ -46,6 +47,10 @@ export async function fetchShopifyDealCandidates(now = new Date()): Promise<Deal
     const response = (await searchShopifyProducts({
       query,
       context: { address_country: 'US' },
+      // Deals are Shopify-merchant markdowns: external brands publish no
+      // `list_price`, so paging them here could only push real markdowns out of
+      // the result window.
+      sources: SHOPIFY_SOURCES_MERCHANTS_ONLY,
       filters: { available: true },
       pagination: { limit: ITEMS_PER_QUERY },
     })) as ShopifySearchResponse | null;

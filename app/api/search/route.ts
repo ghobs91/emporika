@@ -6,7 +6,11 @@ import { costcoAPI } from '@/lib/costco';
 import { etsyAPI } from '@/lib/etsy';
 import { amazonAPI } from '@/lib/amazon';
 import { isLowesConfigured, lowesAPI } from '@/lib/lowes';
-import { searchShopifyProducts, convertShopifyToUnified } from '@/lib/shopify';
+import {
+  searchShopifyProducts,
+  searchShopifyWithExternalMerchants,
+  convertShopifyToUnified,
+} from '@/lib/shopify';
 import { WalmartSearchParams } from '@/types/walmart';
 import { 
   UnifiedSearchResponse, 
@@ -259,8 +263,10 @@ export async function GET(request: NextRequest) {
     fetchers.push(lowesPromise);
 
     const shopifyPromise = sources.includes('shopify')
-      ? searchShopifyProducts({
+      ? searchShopifyWithExternalMerchants({
           query,
+          // Brands that don't sell on Shopify join the Shopify slice; their
+          // offers link to the brand's own product page.
           pagination: { limit: itemsPerSource },
           filters: {
             ships_to: { country: 'US' },

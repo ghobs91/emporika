@@ -1,5 +1,9 @@
 import type { RankedProduct } from '@/search/types';
 import type { RetailerSource, UnifiedProduct } from '@/types/unified';
+import {
+  isExternalShopifySellerId,
+  isExternalShopifyVariantId,
+} from '@/types/shopify';
 
 /**
  * Project a server-ranked product into the unified shape the UI renders and
@@ -21,9 +25,19 @@ export function rankedProductToUnified(ranked: RankedProduct): UnifiedProduct {
   const availability = best?.availability;
   const condition =
     best && best.condition !== 'unknown' ? best.condition : undefined;
-  // Only Shopify has a Cart MCP; other providers add to the local cart.
-  const variantId =
-    best?.providerId === 'shopify' ? best.comparableVariant?.id : undefined;
+  // Shopify offers also carry the Catalog API source: a Shopify merchant can be
+  // added to a Shopify cart, while an external brand (a retailer that does not
+  // sell on Shopify) is proxied from its own site and must be bought there.
+  // The GID namespace is the marker the API itself routes on, so it survives
+  // even when a projection drops the `source` field.
+  const isShopify = best?.providerId === 'shopify';
+  const isExternal =
+    isShopify &&
+    (isExternalShopifyVariantId(best?.comparableVariant?.id) ||
+      isExternalShopifySellerId(best?.seller?.id));
+  // Only Shopify merchants have a Cart MCP; external brands and every other
+  // provider add to the local cart.
+  const variantId = isShopify && !isExternal ? best?.comparableVariant?.id : undefined;
 
   return {
     id: ranked.product.canonicalId,
@@ -37,6 +51,7 @@ export function rankedProductToUnified(ranked: RankedProduct): UnifiedProduct {
     productUrl: best?.productUrl ?? '#',
     source: (best?.providerId ?? 'shopify') as RetailerSource,
     variantId,
+    shopifySource: isShopify ? (isExternal ? 'external' : 'shopify') : undefined,
     brand: ranked.product.brand,
     category: ranked.product.category,
     condition,

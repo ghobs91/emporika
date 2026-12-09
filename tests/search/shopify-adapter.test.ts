@@ -14,12 +14,12 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
-  searchShopifyProducts: vi.fn(),
+  searchShopifyWithExternalMerchants: vi.fn(),
 }));
 
 vi.mock('@/lib/shopify', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/shopify')>();
-  return { ...actual, searchShopifyProducts: mocks.searchShopifyProducts };
+  return { ...actual, searchShopifyWithExternalMerchants: mocks.searchShopifyWithExternalMerchants };
 });
 
 import { getProvider } from '@/search/providers/adapter';
@@ -63,11 +63,11 @@ const search = async () => {
 
 describe('shopify adapter currency containment', () => {
   beforeEach(() => {
-    mocks.searchShopifyProducts.mockReset();
+    mocks.searchShopifyWithExternalMerchants.mockReset();
   });
 
   it('keeps the currency the destination quotes in and reports the rest', async () => {
-    mocks.searchShopifyProducts.mockResolvedValue({
+    mocks.searchShopifyWithExternalMerchants.mockResolvedValue({
       products: [
         listing({ id: 'p1', title: 'HP Smart Tank 5001', amount: 18_999, currency: 'USD' }),
         listing({ id: 'p2', title: 'HP Smart Tank 5101', amount: 16_999, currency: 'USD' }),
@@ -86,7 +86,7 @@ describe('shopify adapter currency containment', () => {
   });
 
   it('leaves a single-currency page untouched and silent', async () => {
-    mocks.searchShopifyProducts.mockResolvedValue({
+    mocks.searchShopifyWithExternalMerchants.mockResolvedValue({
       products: [
         listing({ id: 'p1', title: 'HP Smart Tank 5001', amount: 18_999, currency: 'USD' }),
         listing({ id: 'p2', title: 'HP Smart Tank 5101', amount: 16_999, currency: 'USD' }),
@@ -100,7 +100,7 @@ describe('shopify adapter currency containment', () => {
   });
 
   it('follows the modal currency for a non-US destination', async () => {
-    mocks.searchShopifyProducts.mockResolvedValue({
+    mocks.searchShopifyWithExternalMerchants.mockResolvedValue({
       products: [
         listing({ id: 'c1', title: 'HP Smart Tank 5001', amount: 26_000, currency: 'CAD' }),
         listing({ id: 'c2', title: 'HP Smart Tank 5101', amount: 23_000, currency: 'CAD' }),
@@ -120,7 +120,7 @@ describe('shopify adapter currency containment', () => {
   });
 
   it('keeps a page whose listings all share one non-USD currency', async () => {
-    mocks.searchShopifyProducts.mockResolvedValue({
+    mocks.searchShopifyWithExternalMerchants.mockResolvedValue({
       products: [listing({ id: 'z1', title: 'HP Smart Tank 500', amount: 349_440, currency: 'ZAR' })],
     });
 

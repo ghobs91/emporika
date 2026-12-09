@@ -1,6 +1,10 @@
 import { NextResponse } from 'next/server';
 import { walmartAPI } from '@/lib/walmart';
-import { searchShopifyProducts, convertShopifyToUnified, extractUPID } from '@/lib/shopify';
+import {
+  searchShopifyWithExternalMerchants,
+  convertShopifyToUnified,
+  extractUPID,
+} from '@/lib/shopify';
 import {
   fetchShopifyProductPool,
   type ShopifyProductPool,
@@ -192,8 +196,11 @@ export async function GET(request: Request) {
     // at 50). The pool is then ranked by review count before it becomes a head.
     const shopifyCalls = SHOPIFY_CATEGORY_QUERIES.map(({ query }) =>
       timeoutPromise(
-        fetchShopifyProductPool(searchShopifyProducts, {
+        fetchShopifyProductPool(searchShopifyWithExternalMerchants, {
           query,
+          // Home rows are discovery, not a Shopify-merchant list: brands that
+          // don't sell on Shopify are valid shelf candidates (their offers link
+          // out to the brand's own product page).
           filters: {
             ships_to: { country: 'US' },
             available: true,

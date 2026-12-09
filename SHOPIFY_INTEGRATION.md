@@ -176,6 +176,42 @@ When `SHOPIFY_BUYER_TOKEN` is set (server-side only), catalog search and checkou
 }
 ```
 
+### Catalog sources: brands that don't sell on Shopify (beta)
+
+`search_catalog` accepts a `sources` parameter **inside the `catalog` object**:
+omitting it (or `["shopify"]`) keeps Shopify merchants only, while
+`["shopify", "external"]` also returns brands that do not sell on Shopify.
+
+What the response looks like for an external brand (verified live 2026-12-09):
+
+| Field | Value |
+|---|---|
+| `variants[].source` | `"external"` (the product object itself does not repeat it) |
+| `variants[].id` | `gid://catalog/ExternalVariant/{hex}` |
+| `variants[].seller.id` | `gid://catalog/ExternalMerchant/{hex}` |
+| `variants[].seller.domain` | the brand's own site, e.g. `www.backcountry.com` |
+| `variants[].eligible.native_checkout` | `false` |
+| `variants[].url` | the brand's product page (there is no `checkout_url`) |
+
+`native_checkout: false` is **not** the external marker — anonymous requests report
+it for Shopify merchant variants too. Use `variants[].source === "external"` or
+the GID prefixes above (`isExternalShopifyVariantId` /
+`isExternalShopifySellerId` in `types/shopify.ts`).
+
+External offers therefore carry no cart identity: `convertShopifyToUnified` and
+`rankedProductToUnified` drop `variantId`/`checkoutUrl` and set
+`shopifySource: 'external'`, so the UI shows an "External" badge, a "purchase
+finishes on their site" note and the local cart instead of Cart MCP.
+
+The two sources cannot share one page. Measured against the live endpoint
+("running shoes", limit 50): `sources: ["shopify","external"]` page 1 held 0
+external products and page 2 held 1–2, while an `["external"]` page held 38–41.
+`searchShopifyWithExternalMerchants()` in `lib/shopify.ts` therefore issues two
+parallel calls (merchants at the caller's limit, external as a one-page top-up)
+and merges them merchants-first. It is the entry point used by the search
+adapter, the legacy `GET /api/search`, explore and trending; the deals feed
+stays merchant-only because external brands publish no `list_price`.
+
 ### Available Tools
 
 | Tool | Description | When to use |

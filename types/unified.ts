@@ -151,11 +151,17 @@ export interface UnifiedProduct {
   shippingCost?: number;
   /** Shopify only: direct checkout URL that adds the variant to cart */
   checkoutUrl?: string;
+  /**
+   * Shopify only: whether the offer is a Shopify merchant (`shopify`, addable
+   * to a Shopify cart) or a brand that does not sell on Shopify (`external`,
+   * proxied from the brand's site — checkout happens there).
+   */
+  shopifySource?: 'shopify' | 'external';
   /** Shopify only: seller's myshopify.com domain for Cart MCP calls */
   sellerDomain?: string;
   /** Shopify only: merchant/storefront display name */
   sellerName?: string;
-  /** Shopify only: variant GID for Cart MCP calls */
+  /** Shopify only: variant GID for Cart MCP calls (never an external variant) */
   variantId?: string;
 }
 

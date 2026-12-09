@@ -1,4 +1,10 @@
 import { UnifiedProduct, normalizeCondition } from '@/types/unified';
+import {
+  isExternalShopifySellerId,
+  isExternalShopifyVariantId,
+  SHOPIFY_SOURCES_EXTERNAL_ONLY,
+  SHOPIFY_SOURCES_MERCHANTS_ONLY,
+} from '@/types/shopify';
 import type {
   ShopifyProduct,
   ShopifyVariant,
@@ -28,6 +34,13 @@ import type {
 
 const SHOPIFY_MCP_ENDPOINT = 'https://catalog.shopify.com/api/ucp/mcp';
 const TOKEN_ENDPOINT = 'https://api.shopify.com/auth/access_token';
+
+/**
+ * Cap on the external-brand slice fetched alongside a merchant page. The
+ * Catalog API clamps a page at 50 anyway; external brands are a top-up, so a
+ * caller asking for more does not pay for a deeper external walk.
+ */
+const EXTERNAL_PAGE_LIMIT = 50;
 const SHOPIFY_CLIENT_ID = process.env.SHOPIFY_CLIENT_ID;
 const SHOPIFY_CLIENT_SECRET = process.env.SHOPIFY_CLIENT_SECRET;
 /**
@@ -263,11 +276,82 @@ export async function searchShopifyProducts(
         pagination: params.pagination ?? { limit: 10 },
         view: params.view,
         catalog_id: params.catalog_id,
+        // Omitted → Shopify merchant products only (the pre-beta behaviour).
+        // `['shopify', 'external']` also searches brands that do not sell on
+        // Shopify, in the same response.
+        sources: params.sources,
       },
     },
   }, 'token');
 
   return result?.structuredContent ?? null;
+}
+
+/**
+ * Search the Global Catalog including brands that don't sell on Shopify.
+ *
+ * `sources: ['shopify', 'external']` accepts both sources in one call, but the
+ * response orders Shopify merchants first: a single mixed page of N results
+ * contains no external products at all for mainstream queries (measured
+ * 2026-12-09 against the live endpoint, "running shoes", limit 50: page 1 had
+ * 0/50 external, page 2 had 1-2/50, while an external-only page returned 38-41
+ * of 41). Asking for both sources in one request would therefore buy nothing.
+ *
+ * So the two sources are fetched side by side — merchants at the caller's
+ * limit, external brands at their own — and merged, merchants first. The merged
+ * `pagination` describes the *merchant* page, so cursor paging keeps working;
+ * external brands are a one-page top-up per query.
+ */
+export async function searchShopifyWithExternalMerchants(
+  params: ShopifySearchParams
+): Promise<ShopifySearchResponse | null> {
+  const limit = Math.min(Math.max(params.pagination?.limit ?? 10, 1), 50);
+  const cursor = params.pagination?.cursor;
+
+  const [merchants, external] = await Promise.allSettled([
+    searchShopifyProducts({
+      ...params,
+      sources: SHOPIFY_SOURCES_MERCHANTS_ONLY,
+      pagination: { cursor, limit },
+    }),
+    // The external slice is a top-up, not a paging surface: it starts at page
+    // one every time, so a caller walking cursors keeps seeing the same
+    // external products, which their own de-duplication folds away.
+    searchShopifyProducts({
+      ...params,
+      sources: SHOPIFY_SOURCES_EXTERNAL_ONLY,
+      pagination: { limit: Math.min(limit, EXTERNAL_PAGE_LIMIT) },
+    }),
+  ]);
+
+  const merchantResponse =
+    merchants.status === 'fulfilled' ? merchants.value : null;
+  const externalResponse =
+    external.status === 'fulfilled' ? external.value : null;
+
+  // The beta can be unavailable (non-US shopper) or fail on its own — a failed
+  // external call must never cost the merchant results, and vice versa.
+  if (!merchantResponse) return externalResponse;
+  if (!externalResponse) return merchantResponse;
+
+  const seen = new Set(merchantResponse.products?.map((p) => p.id) ?? []);
+  const externalProducts = (externalResponse.products ?? []).filter((p) => {
+    if (seen.has(p.id)) return false;
+    seen.add(p.id);
+    return true;
+  });
+
+  return {
+    ucp: merchantResponse.ucp ?? externalResponse.ucp,
+    products: [...(merchantResponse.products ?? []), ...externalProducts],
+    pagination: {
+      cursor: merchantResponse.pagination?.cursor ?? '',
+      has_next_page: merchantResponse.pagination?.has_next_page ?? false,
+      total_count:
+        (merchantResponse.pagination?.total_count ?? 0) +
+        (externalResponse.pagination?.total_count ?? 0),
+    },
+  };
 }
 
 /**
@@ -772,6 +856,19 @@ export function convertShopifyToUnified(
     // Variant GID for Cart MCP calls
     const variantId = variant?.id;
 
+    /**
+     * External brands are proxied from their own website: the catalog reports
+     * `source: 'external'`, a `gid://catalog/ExternalMerchant/…` seller and a
+     * `gid://catalog/ExternalVariant/…` variant. No Shopify checkout exists for
+     * them, so the cart identity is dropped rather than handing the merchant
+     * endpoint an id it cannot accept; `productUrl` already points at the
+     * brand's own product page.
+     */
+    const isExternal =
+      variant?.source === 'external' ||
+      isExternalShopifyVariantId(variant?.id) ||
+      isExternalShopifySellerId(variant?.seller?.id);
+
     // Leaf category from the taxonomy path, when present
     const category = product.categories?.length
       ? product.categories[product.categories.length - 1].value
@@ -797,10 +894,11 @@ export function convertShopifyToUnified(
         : undefined,
       image: imageUrl,
       productUrl,
-      checkoutUrl,
+      checkoutUrl: isExternal ? undefined : checkoutUrl,
       sellerDomain,
       sellerName,
-      variantId,
+      variantId: isExternal ? undefined : variantId,
+      shopifySource: isExternal ? 'external' : 'shopify',
       source: 'shopify' as const,
       category,
       condition: normalizeCondition(variant?.condition?.[0]) ?? 'new',

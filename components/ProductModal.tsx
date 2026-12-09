@@ -152,6 +152,13 @@ export default function ProductModal({ product, isOpen, onClose }: ProductModalP
 
   const sourceColor = getSourceColor();
   const isShopify = product.source === 'shopify';
+  /**
+   * A Shopify merchant can be checked out through Cart MCP. An external brand
+   * cannot: the Catalog API proxies its own site (`shopifySource: 'external'`,
+   * no variant GID, no checkout URL), so the shopper finishes on that site.
+   */
+  const isShopifyNative = isShopify && product.shopifySource !== 'external';
+  const merchantLabel = product.sellerName ?? sourceLabel;
 
   const handleAddToCart = async () => {
     const unitPrice = product.price;
@@ -258,7 +265,7 @@ export default function ProductModal({ product, isOpen, onClose }: ProductModalP
     addItem({
       productId: product.id,
       shopDomain: product.source,
-      merchantName: retailer.label,
+      merchantName: product.sellerName ?? retailer.label,
       title: product.name,
       price: product.price,
       image: product.image,
@@ -294,11 +301,19 @@ export default function ProductModal({ product, isOpen, onClose }: ProductModalP
                 <span className="truncate">{product.sellerName}</span>
               </div>
               <span
-                className="inline-flex items-center gap-1 bg-green-50 dark:bg-green-900/20 text-green-700 dark:text-green-400 px-2 py-1 rounded-full text-xs font-medium shrink-0"
-                title="Fulfilled via Shopify"
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-full text-xs font-medium shrink-0 ${
+                  isShopifyNative
+                    ? 'bg-green-50 dark:bg-green-900/20 text-green-700 dark:text-green-400'
+                    : 'bg-gray-100 dark:bg-[#1a1a1a] text-gray-600 dark:text-gray-400'
+                }`}
+                title={
+                  isShopifyNative
+                    ? 'Fulfilled via Shopify'
+                    : `Sold by ${product.sellerName} — checkout happens on their site`
+                }
               >
                 <Image src="/shopify-logo.svg" alt="" width={12} height={12} className="rounded-sm" unoptimized />
-                Shopify
+                {isShopifyNative ? 'Shopify' : 'External'}
               </span>
             </div>
           ) : (
@@ -478,7 +493,12 @@ export default function ProductModal({ product, isOpen, onClose }: ProductModalP
 
             {/* Action buttons */}
             <div className="mt-auto space-y-2">
-              {isShopify ? (
+              {isShopify && !isShopifyNative && (
+                <p className="text-xs text-gray-500 dark:text-gray-400">
+                  {merchantLabel} sells outside Shopify, so this purchase finishes on their site.
+                </p>
+              )}
+              {isShopifyNative ? (
                 <>
                   {/* Shopify: Add to Cart via Cart MCP */}
                   {cartState === 'created' && cartResult?.cart ? (
@@ -579,7 +599,7 @@ export default function ProductModal({ product, isOpen, onClose }: ProductModalP
                     rel="noopener noreferrer"
                     className="w-full bg-white dark:bg-[#1a1a1a] hover:bg-gray-50 dark:hover:bg-gray-800 text-gray-700 dark:text-gray-300 font-medium py-3 px-6 rounded-lg border border-gray-300 dark:border-gray-600 transition-colors flex items-center justify-center gap-2"
                   >
-                    View on {sourceLabel}
+                    View on {isShopify ? merchantLabel : sourceLabel}
                     <ExternalLink size={18} />
                   </a>
                 </>

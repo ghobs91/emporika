@@ -25,7 +25,7 @@ import {
 } from '@/lib/target-precomputed';
 import { ebayAPI } from '@/lib/ebay';
 import { costcoAPI } from '@/lib/costco';
-import { searchShopifyProducts } from '@/lib/shopify';
+import { searchShopifyWithExternalMerchants } from '@/lib/shopify';
 import { etsyAPI, isEtsyConfigured, isEtsyAuthError } from '@/lib/etsy';
 import {
   amazonAPI,
@@ -671,8 +671,11 @@ const shopifyAdapter: RetailerSearchProvider = {
     if (categoryHint) applied.push('categoryHints');
 
     try {
-      const response = await searchShopifyProducts({
+      const response = await searchShopifyWithExternalMerchants({
         query: effectiveQuery,
+        // Brands that don't sell on Shopify join the same result set; their
+        // offers link to the brand's own product page (no Shopify checkout —
+        // see convertShopifyToUnified).
         pagination: { limit: Math.min(request.resultLimit, 50) },
         filters: {
           available: request.availabilityRequired || undefined,

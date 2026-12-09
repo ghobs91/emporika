@@ -1,6 +1,47 @@
 // Shopify Global Catalog MCP API Types
 // Based on: https://shopify.dev/docs/agents/catalog/global-catalog
 
+// ── Catalog sources ───────────────────────────────────────────────────
+
+/**
+ * Which catalog an offer came from. `external` means the brand does not sell on
+ * Shopify: the Catalog API proxies the brand's own website, the offer can never
+ * be checked out through Shopify (`eligible.native_checkout: false`) and the
+ * shopper finishes the purchase on the brand's product page.
+ */
+export type ShopifyCatalogSource = 'shopify' | 'external';
+
+/** Catalog sources for a discovery search: Shopify merchants plus brands that don't sell on Shopify. */
+export const SHOPIFY_SOURCES_WITH_EXTERNAL = ['shopify', 'external'] as const;
+
+/** Catalog sources for a Shopify-merchant-only search (the pre-beta behaviour). */
+export const SHOPIFY_SOURCES_MERCHANTS_ONLY = ['shopify'] as const;
+
+/** Catalog sources for brands that do not sell on Shopify only. */
+export const SHOPIFY_SOURCES_EXTERNAL_ONLY = ['external'] as const;
+
+/** Seller GID namespace the Catalog API uses for brands that do not sell on Shopify. */
+export const EXTERNAL_MERCHANT_GID_PREFIX = 'gid://catalog/ExternalMerchant/';
+
+/** Variant GID namespace for external brands — never a Shopify cart line item. */
+export const EXTERNAL_VARIANT_GID_PREFIX = 'gid://catalog/ExternalVariant/';
+
+/**
+ * True when a variant id belongs to an external brand.
+ *
+ * Kept as a prefix check because that is the only stable marker: `source` is
+ * emitted per variant and can be missing from projections, while the GID
+ * namespace is what the API itself uses to route `get_product`.
+ */
+export function isExternalShopifyVariantId(id?: string | null): boolean {
+  return typeof id === 'string' && id.startsWith(EXTERNAL_VARIANT_GID_PREFIX);
+}
+
+/** True when a seller id belongs to an external brand rather than a Shopify shop. */
+export function isExternalShopifySellerId(id?: string | null): boolean {
+  return typeof id === 'string' && id.startsWith(EXTERNAL_MERCHANT_GID_PREFIX);
+}
+
 // ── Search / Lookup response ──────────────────────────────────────────
 
 export interface ShopifySearchResponse {
@@ -61,6 +102,12 @@ export interface ShopifyMessage {
 export interface ShopifyProduct {
   id: string; // gid://shopify/p/{UPID}
   title: string;
+  /**
+   * Which catalog the product came from. The current `search_catalog` response
+   * does not repeat it at product level (verified live 2026-12-09: absent on
+   * 10/10 external products), so read the variant's field instead.
+   */
+  source?: ShopifyCatalogSource;
   description: {
     html?: string;
     plain?: string;
@@ -138,7 +185,14 @@ export interface ShopifySelectedOption {
 // ── Variant ───────────────────────────────────────────────────────────
 
 export interface ShopifyVariant {
-  id: string; // gid://shopify/ProductVariant/{id}
+  /**
+   * `gid://shopify/ProductVariant/{id}` for a Shopify merchant, or
+   * `gid://catalog/ExternalVariant/{hex}` for a brand that does not sell on
+   * Shopify (those can never be added to a Shopify cart).
+   */
+  id: string;
+  /** Where this variant's offer came from. Absent means the Shopify catalog. */
+  source?: ShopifyCatalogSource;
   sku?: string;
   title: string;
   description?: {
@@ -189,7 +243,8 @@ export interface ShopifyInput {
 
 export interface ShopifySeller {
   name: string;
-  id: string; // gid://shopify/Shop/{id}
+  /** `gid://shopify/Shop/{id}`, or `gid://catalog/ExternalMerchant/{hex}` for an external brand. */
+  id: string;
   domain?: string;
   url?: string;
   links?: ShopifySellerLink[];
@@ -219,6 +274,18 @@ export interface ShopifyAttribute {
 
 export interface ShopifySearchParams {
   query: string;
+  /**
+   * Which catalogs to search (Catalog API beta, `search_catalog`):
+   * - omitted or `['shopify']` → Shopify merchants only (the old behaviour)
+   * - `['shopify', 'external']` → Shopify merchants plus brands that do not
+   *   sell on Shopify
+   * - `['external']` → only those external brands
+   *
+   * External offers always carry `eligible.native_checkout: false`, so their
+   * checkout happens on the brand's own site. During the beta they are only
+   * returned for US shoppers.
+   */
+  sources?: readonly ShopifyCatalogSource[];
   context?: {
     address_country?: string;
     address_region?: string;
