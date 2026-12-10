@@ -6,7 +6,7 @@ Practical instructions for running, testing, and debugging this repository.
 
 - Node.js 20+ (Netlify builds pin Node 20 via `netlify.toml`; development has been observed on v26.0.0)
 - npm (lockfile: `package-lock.json`; use `npm install`, not yarn/pnpm)
-- No database, Docker, or local services required — the app is stateless except for an in-memory Costco cookie cache
+- No database, Docker, or local services required — the app is stateless
 
 ## Install
 
@@ -78,16 +78,6 @@ npx tsx scripts/fetch-trends.ts --verbose
 npx tsx --env-file=.env.local scripts/build-gift-momentum.ts --concurrency 4
 ```
 
-## Costco cookie maintenance
-
-Costco search requires session cookies, cached in memory for up to 2 hours (`lib/costco-cookie-cache.ts`, stored on a global in dev mode to survive hot reloads):
-
-- `POST /api/costco/set-cookie` — store a session cookie (guarded; see route)
-- `GET /api/costco/refresh-cookie` — refresh via `lib/costco-cookie-fetcher.ts`
-- `GET /api/cron/refresh-costco` — cron entry point; requires `Authorization: Bearer <CRON_SECRET>` when `CRON_SECRET` is set. Scheduled hourly by `vercel.json` crons; self-calls using `VERCEL_URL`/`NEXT_PUBLIC_BASE_URL`.
-
-When Costco results are missing, suspect an expired or missing `COSTCO_COOKIES` value.
-
 ## Debugging
 
 - **eBay**: `node scripts/diagnose-ebay.mjs` — exercises eBay OAuth/search; check `EBAY_SANDBOX` matches your key environment.
@@ -96,7 +86,6 @@ When Costco results are missing, suspect an expired or missing `COSTCO_COOKIES` 
 
 ## Common failure modes
 
-- **Costco empty results** — session cookies expired; refresh via the cookie routes (above).
 - **eBay auth errors** — sandbox vs production key mismatch, or OAuth token expired.
 - **A retailer silently missing from results** — check `metadata.unsupportedFilters`; adapters report unsupported filters instead of applying them wrongly.
 - **WebLLM never engages** — the default adapter is a mock (`lib/webllm/mock-adapter.ts`); intentional until a real adapter is enabled.
@@ -113,5 +102,5 @@ When Costco results are missing, suspect an expired or missing `COSTCO_COOKIES` 
 ## Deployment
 
 - Netlify: `netlify.toml` (headers, Node 20). See `DEPLOYMENT.md` for env setup.
-- Vercel: `vercel.json` (cron for Costco cookie refresh).
+- Vercel: `vercel.json` (cron for the co-visitation rebuild).
 - The primary production target is ambiguous between the two — confirm before changing either file.

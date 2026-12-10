@@ -24,9 +24,8 @@ WebLLM is progressive enhancement: the deterministic planner in `search/planner.
 | Gift Genie (index) | `search/gift/` (`index-data.ts`, `brands.ts`, `brief.ts`, `plan.ts`, `orchestrator.ts`, `request.ts`) | Trait matrix (age / gender / age×gender / interest / brand) compiled **in the browser** into search intents; the server only runs those searches |
 | Gift Genie (client) | `lib/gift/` (`rank.ts`, `semantic.ts`, `product-type.ts`, `budget.ts`, `dedupe.ts`, `ledger.ts`, `trends.ts`) | Local ranking, semantic matching, type filtering, dedupe, bundling, behavioural learning and trend matching. No profile data leaves the device — see `docs/gift-genie.md` |
 | Trend manifest | `scripts/fetch-trends.ts` → `public/data/trends.json` | Weekly GitHub Actions job scrapes free publication feeds into a static file the browser fetches. No API keys, no runtime cost |
-| Retailer clients | `lib/bestbuy.ts`, `lib/ebay.ts`, `lib/target.ts`, `lib/walmart.ts`, `lib/costco.ts`, `lib/shopify.ts` | API access, auth, and request signing (server-side only) |
+| Retailer clients | `lib/bestbuy.ts`, `lib/ebay.ts`, `lib/target.ts`, `lib/walmart.ts`, `lib/shopify.ts` | API access, auth, and request signing (server-side only) |
 | WebLLM adapters | `lib/webllm/` (`types.ts`, `client.ts`, `mock-adapter.ts`, `real-adapter.ts`, `prompts.ts`, `worker.ts`) | Browser-local query planning; mock adapter is active by default |
-| Costco cookie cache | `lib/costco-cookie-cache.ts`, `lib/costco-cookie-fetcher.ts` | In-memory session cookie cache (2h TTL, dev-mode global) |
 | Telemetry | `search/telemetry.ts` | Structured per-request logs: phases, provider errors, timing |
 | UI | `app/page.tsx`, `components/` | Search UI, filters, product cards, cart, trending, PWA |
 
@@ -48,9 +47,7 @@ WebLLM is progressive enhancement: the deterministic planner in `search/planner.
 | `/api/trending` | — | Trending products feed |
 | `/api/target/nearest-store` | — | Nearest Target store lookup |
 | `/api/shopify/cart` | — | Shopify cart operations |
-| `/api/costco/set-cookie` | POST | Store Costco session cookie |
-| `/api/costco/refresh-cookie` | GET | Refresh Costco session cookie |
-| `/api/cron/refresh-costco` | GET | Cron entry point; `Authorization: Bearer <CRON_SECRET>` when `CRON_SECRET` set |
+| `/api/cron/rebuild-covisitation` | GET | Cron entry point; `Authorization: Bearer <CRON_SECRET>` when `CRON_SECRET` set |
 
 ## Request flow
 
@@ -86,15 +83,14 @@ sequenceDiagram
 - **Gift recipients**: `localStorage` key `emporika-gift-recipients:v1` via `lib/gift-recipients.ts`; each entry is re-validated on read and dropped if stale. Recipients are never sent to the server — the browser compiles them into search intents.
 - **Gift interaction ledger**: `localStorage` key `emporika-gift-ledger:v1` via `lib/gift/ledger.ts`; per-recipient counts per action, 30-day half-life decay, capped at 60 rows per recipient.
 - **Learned preferences**: `localStorage` key `emporika-learned-profile` via `lib/learning.ts` (brand weights only).
-- **Costco cookies**: in-memory cache (module singleton + dev-mode `global.__costcoCookieCache`); not persisted across server restarts — hence the refresh cron.
 - **Trend manifest**: `public/data/trends.json`, committed weekly by `.github/workflows/update-trends.yml`; the browser caches it in `localStorage` under `emporika-trends:v1` and falls back to that copy offline.
 - **Everything else**: stateless request-scoped processing. No database, no cache service.
 
 ## External service integrations
 
-- Retailer APIs: Walmart, Best Buy, Target, eBay, Costco (all server-side clients in `lib/`).
+- Retailer APIs: Walmart, Best Buy, Target, eBay (all server-side clients in `lib/`).
 - Shopify Global Catalog MCP (`lib/shopify.ts`) — auth via `SHOPIFY_CLIENT_ID`/`SHOPIFY_CLIENT_SECRET`; agent profile fetched during negotiation (`SHOPIFY_AGENT_PROFILE`, source of truth `lib/ucp/profile.ts` served at `/ucp-agent-profile.json` and `/.well-known/ucp`). Truthful scope: cart + catalog search/lookup only.
-- Vercel Cron (defined in `vercel.json`) — hourly Costco cookie refresh.
+- Vercel Cron (defined in `vercel.json`) — hourly co-visitation snapshot rebuild.
 
 ## Authentication/authorization
 
@@ -111,6 +107,6 @@ sequenceDiagram
 
 ## Assumptions and unknowns
 
-- Primary hosting is ambiguous: Netlify config/docs exist, but `vercel.json` defines the Costco cron. See AGENTS.md "Known Unknowns".
+- Primary hosting is ambiguous: Netlify config/docs exist, but `vercel.json` defines the co-visitation cron. See AGENTS.md "Known Unknowns".
 - The tracked `WM_IO_my_rsa_key_pair` (encrypted RSA private key) has unknown provenance; its presence in history is a security concern.
 - WebLLM real adapter (`lib/webllm/real-adapter.ts`, `worker.ts`) exists but the mock adapter is active — the exact handoff to the real adapter is untested in this session.

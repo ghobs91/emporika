@@ -9,7 +9,6 @@ Emporika now searches across 6 major retailers including:
 - Best Buy
 - Target
 - eBay
-- Costco
 - **Shopify (Global Catalog MCP + Cart/Checkout MCP)**
 
 ## Architecture
@@ -20,7 +19,6 @@ User query → /api/search
   ├─ Best Buy API
   ├─ Target API
   ├─ eBay API
-  ├─ Costco API
   └─ Shopify Global Catalog MCP  ← search_catalog tool
        │
        │  Each request includes meta.ucp-agent.profile →

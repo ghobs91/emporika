@@ -41,7 +41,7 @@ The search engine works without WebLLM. WebLLM is **progressive enhancement**, n
 - **Icons**: Lucide React
 - **Validation**: Zod
 - **Testing**: Vitest
-- **API Integration**: Walmart, Best Buy, eBay, Shopify Global Catalog MCP (server-side) + Back Market, Costco (collected in the user's browser by `extension/`). **Target is disabled** — see below for why, and for what is parked rather than deleted.
+- **API Integration**: Walmart, Best Buy, eBay, Shopify Global Catalog MCP (server-side) + Back Market (collected in the user's browser by `extension/`). **Target is disabled** — see below for why, and for what is parked rather than deleted.
 - **AI**: WebLLM architecture (progressive enhancement, currently mock fallback)
 
 ## Retailer API Access
@@ -54,7 +54,7 @@ All retailer API credentials are **server-side only**. The browser never receive
 
 ### Retailers that cannot be searched from a server
 
-Costco's search endpoint is Kasada-guarded (`gdx-api.costco.com` returns HTTP 429 with challenge headers) and Back Market has never had a public search API, so both are collected in the user's own browser.
+Back Market has never had a public search API, so it is collected in the user's own browser.
 
 **Target is disabled (2026-11).** It was re-enabled once and served from a
 locally built catalog index, which worked for titles, images and ratings but
@@ -104,7 +104,6 @@ Each retailer has a dedicated adapter implementing `RetailerSearchProvider`:
 | **Best Buy** | server | Keyword search, brand/price filters, rich category/manufacturer data |
 | **Target** | — (**disabled**) | Vertex issue: price is only served by a PerimeterX-guarded host. Catalog index (titles/images/ratings) is built and parked; see above |
 | **eBay** | server | Keyword search, GTIN lookup, condition/price filters, marketplace seller data |
-| **Costco** | browser extension (server fallback) | Keyword search, availability |
 | **Shopify** | server | Full keyword search, category/brand/price/destination filters, variants, seller data (Global Catalog MCP) |
 | **Back Market** | browser extension only | Keyword search, refurbished condition, brand/model |
 
@@ -174,13 +173,7 @@ EBAY_CLIENT_ID=
 EBAY_CLIENT_SECRET=
 EBAY_SANDBOX=false   # set true when using eBay sandbox keys
 
-# Costco (enables the server-side fallback path; the API is edge-blocked)
-# Costco is normally collected by the browser extension instead.
-COSTCO_COOKIES=
-COSTCO_API_KEY=
-COSTCO_REFRESH_SECRET=
-
-# Cron auth (when set, /api/cron/refresh-costco requires this as Bearer token)
+# Cron auth (when set, /api/cron/rebuild-covisitation requires this as Bearer token)
 CRON_SECRET=
 
 # Shopify
@@ -274,10 +267,7 @@ emporika/
 │   │   ├── trending/route.ts             # Trending products feed
 │   │   ├── target/nearest-store/route.ts # Nearest Target store lookup
 │   │   ├── shopify/cart/route.ts         # Shopify cart operations
-│   │   ├── costco/
-│   │   │   ├── set-cookie/route.ts       # Store Costco session cookie
-│   │   │   └── refresh-cookie/route.ts   # Refresh Costco session cookie
-│   │   └── cron/refresh-costco/route.ts  # Cron entry point (Vercel Cron in vercel.json)
+│   │   └── cron/rebuild-covisitation/route.ts  # Cron entry point (Vercel Cron in vercel.json)
 │   ├── images/                           # Retailer favicons
 │   ├── offline/page.tsx                  # PWA offline page
 │   ├── layout.tsx                        # Root layout
@@ -315,9 +305,7 @@ emporika/
 │   │   ├── real-adapter.ts               # Real WebLLM adapter
 │   │   ├── worker.ts                     # WebLLM worker wiring
 │   │   └── prompts.ts                    # Versioned prompts
-│   ├── bestbuy.ts / ebay.ts / target.ts / walmart.ts / costco.ts / shopify.ts  # Retailer API clients
-│   ├── costco-cookie-cache.ts            # In-memory Costco cookie cache
-│   ├── costco-cookie-fetcher.ts          # Costco cookie fetcher
+│   ├── bestbuy.ts / ebay.ts / target.ts / walmart.ts / shopify.ts  # Retailer API clients
 │   └── retailer.ts                       # Retailer registry
 ├── tests/
 │   └── search/
@@ -330,7 +318,7 @@ emporika/
 │   └── diagnose-ebay.mjs                 # eBay integration diagnostics
 ├── public/                               # Static assets, PWA icons, sw.js (generated)
 ├── netlify.toml                          # Netlify config (headers, Node 20)
-├── vercel.json                           # Vercel config (Costco cookie refresh cron)
+├── vercel.json                           # Vercel config (co-visitation rebuild cron)
 ├── next.config.ts                        # Next.js + PWA config, image domains
 └── vitest.config.ts                      # Vitest (node env, @ → root alias)
 ```

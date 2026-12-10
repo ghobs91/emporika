@@ -2,7 +2,7 @@
 
 ## Project context
 
-Emporika is a Next.js 15 + Tailwind CSS app that aggregates products from Walmart, Best Buy, Target, eBay, Costco, and Shopify. The app already supports light/dark mode, AI-powered natural-language search, and a cart grouped by merchant.
+Emporika is a Next.js 15 + Tailwind CSS app that aggregates products from Walmart, Best Buy, Target, eBay, and Shopify. The app already supports light/dark mode, AI-powered natural-language search, and a cart grouped by merchant.
 
 ## Goal
 

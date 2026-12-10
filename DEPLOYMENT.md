@@ -35,13 +35,6 @@ Empty/optional vars can be skipped.
 | `TARGET_STORE_ID` | ❌ | `"1264"` |
 | `TARGET_ZIP` | ❌ | `"10001"` |
 
-### Costco (optional)
-| Variable | Required |
-|---|---|
-| `COSTCO_COOKIES` | ❌ |
-| `COSTCO_API_KEY` | ❌ |
-| `COSTCO_REFRESH_SECRET` | ❌ |
-
 ### Shopify (optional)
 | Variable | Required |
 |---|---|
@@ -71,7 +64,6 @@ netlify env:set WALMART_PRIVATE_KEY_BASE64 "your-base64-key"
 netlify env:set BESTBUY_API_KEY "your-api-key"
 
 # Optional retailers
-netlify env:set COSTCO_COOKIES "..."
 netlify env:set SHOPIFY_CLIENT_ID "..."
 netlify env:set SHOPIFY_CLIENT_SECRET "..."
 ```
