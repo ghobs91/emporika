@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { detectBrand, isKnownBrand } from '@/search/deals/brands';
+import { detectBrand, isKnownBrand, matchBrandInText } from '@/search/deals/brands';
 
 describe('detectBrand', () => {
   it('matches a brand anywhere in the title as a whole token', () => {
@@ -21,6 +21,32 @@ describe('detectBrand', () => {
   it('returns undefined for marketplace no-name sellers', () => {
     expect(detectBrand('PrettyCare Cordless Stick Vacuum Cleaner')).toBeUndefined();
     expect(detectBrand('KANFUAQ Cordless Vacuum Cleaner')).toBeUndefined();
+  });
+});
+
+describe('matchBrandInText', () => {
+  it('reports the leftmost brand, not the first one in the lexicon', () => {
+    // \"threshold\" is a known brand further down the list; the product is a
+    // Roborock either way.
+    expect(
+      matchBrandInText('Roborock Saros 20 – AdaptiLift Chassis for Smooth Threshold Climbing')
+    ).toMatchObject({ brand: 'roborock', index: 0 });
+    expect(matchBrandInText('Threshold Ramps for Doorways')).toMatchObject({
+      brand: 'threshold',
+      index: 0,
+    });
+  });
+
+  it('keeps the original casing of the matched text', () => {
+    expect(matchBrandInText('LEVIS 505 Regular Fit Jeans')).toMatchObject({
+      brand: 'levis',
+      text: 'LEVIS',
+    });
+  });
+
+  it('returns undefined when nothing matches', () => {
+    expect(matchBrandInText('Cordless Vacuum Cleaner')).toBeUndefined();
+    expect(matchBrandInText('')).toBeUndefined();
   });
 });
 

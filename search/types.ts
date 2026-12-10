@@ -4,6 +4,7 @@ import { RetailerSource } from '@/types/unified';
 import type { ProviderUnavailability, ProviderUnavailabilityKind } from '@/types/unified';
 import type { BrowserResults } from './browser-providers';
 import type { TasteVector } from '@/lib/taste/ledger';
+import type { ProductAttributes, ProductSpec } from './attributes';
 
 // ── Provider identity ──────────────────────────────────────────────────
 
@@ -84,8 +85,15 @@ export interface ProviderProductCandidate {
     model?: string;
   };
   title: string;
+  /** Plain-text description, HTML stripped (see `search/attributes.ts`). */
   description?: string;
   brand?: string;
+  /** Label/value properties parsed from the description (e.g. Mop Type: Roller). */
+  specifications?: ProductSpec[];
+  /** Slug-keyed view of `specifications`, plus the resolved brand. */
+  attributes?: ProductAttributes;
+  /** Feature tags derived from the specs (e.g. "Roller Mop"). */
+  features?: string[];
   categoryPath?: string[];
   imageUrls?: string[];
   productUrl?: string;
@@ -278,6 +286,14 @@ export interface NormalizedOffer {
   providerOfferId?: string;
   productUrl?: string;
   title: string;
+  /** Plain-text description carried from the provider (HTML stripped). */
+  description?: string;
+  /** Label/value properties parsed from the description or published by the provider. */
+  specifications?: ProductSpec[];
+  /** Slug-keyed view of `specifications`, plus the resolved brand. */
+  attributes?: ProductAttributes;
+  /** Feature tags derived from the specs (e.g. "Roller Mop"). */
+  features?: string[];
   condition: 'new' | 'used' | 'refurbished' | 'open_box' | 'unknown';
   /** Category path as reported by the provider (leaf last). Drives the category facet. */
   categoryPath?: string[];
@@ -358,6 +374,12 @@ export interface CanonicalProduct {
   description?: string;
   brand?: string;
   category?: string;
+  /** Merged label/value properties across offers, primary offer first. */
+  specifications?: ProductSpec[];
+  /** Slug-keyed view of `specifications`, plus the resolved brand. */
+  attributes?: ProductAttributes;
+  /** Feature tags across offers, deduplicated in offer order. */
+  features?: string[];
   /** Best available product rating across offers (from the most-reviewed offer). */
   rating?: number;
   /** Highest review count across offers. */

@@ -8,6 +8,7 @@ import type {
   NormalizedOffer,
   ProviderId,
 } from './types';
+import { extractProductAttributes } from './attributes';
 
 let offerIdCounter = 0;
 
@@ -17,14 +18,25 @@ export function normalizeCandidate(
 ): NormalizedOffer {
   const offerId = `offer-${candidate.providerId}-${++offerIdCounter}`;
 
+  // The description is the only place many listings state their brand and
+  // properties, so it is mined once here — deterministically — and carried on
+  // the offer as data rather than re-parsed by every downstream consumer.
+  const extracted = extractProductAttributes({
+    title: candidate.title,
+    description: candidate.description,
+    brand: candidate.brand,
+  });
+  const brand = extracted.brand;
+
   const fieldsProvided: string[] = [];
   if (candidate.title) fieldsProvided.push('title');
   if (candidate.price) fieldsProvided.push('price');
   if (candidate.listPrice) fieldsProvided.push('listPrice');
   if (candidate.imageUrls?.length) fieldsProvided.push('image');
   if (candidate.productUrl) fieldsProvided.push('url');
-  if (candidate.brand) fieldsProvided.push('brand');
-  if (candidate.description) fieldsProvided.push('description');
+  if (brand) fieldsProvided.push('brand');
+  if (extracted.description) fieldsProvided.push('description');
+  if (extracted.specifications.length > 0) fieldsProvided.push('specifications');
   if (candidate.availability && candidate.availability !== 'unknown') fieldsProvided.push('availability');
   if (candidate.condition && candidate.condition !== 'unknown') fieldsProvided.push('condition');
   if (candidate.rating !== undefined) fieldsProvided.push('rating');
@@ -39,7 +51,7 @@ export function normalizeCandidate(
   if (!candidate.price) uncertaintyFlags.push('price_missing');
   if (!candidate.availability || candidate.availability === 'unknown') uncertaintyFlags.push('availability_unknown');
   if (!candidate.condition || candidate.condition === 'unknown') uncertaintyFlags.push('condition_unknown');
-  if (!candidate.brand) uncertaintyFlags.push('brand_missing');
+  if (!brand) uncertaintyFlags.push('brand_missing');
   if (!candidate.fulfillment?.shippingSupported && candidate.fulfillment?.shippingSupported !== false) {
     uncertaintyFlags.push('shipping_unverified');
   }
@@ -50,14 +62,14 @@ export function normalizeCandidate(
   // Carry identity hints forward for entity resolution (first values only).
   const hints = candidate.canonicalProductHints;
   const identityHints =
-    hints || candidate.brand
+    hints || brand
       ? {
           ...(hints?.shopifyUpid ? { shopifyUpid: hints.shopifyUpid } : {}),
           ...(hints?.gtin?.[0] ? { gtin: hints.gtin[0] } : {}),
           ...(hints?.upc?.[0] ? { upc: hints.upc[0] } : {}),
           ...(hints?.ean?.[0] ? { ean: hints.ean[0] } : {}),
           ...(hints?.mpn?.[0] ? { mpn: hints.mpn[0] } : {}),
-          ...(candidate.brand || hints?.brand ? { brand: candidate.brand ?? hints!.brand } : {}),
+          ...(brand || hints?.brand ? { brand: brand ?? hints!.brand } : {}),
           ...(hints?.model ? { model: hints.model } : {}),
         }
       : undefined;
@@ -69,6 +81,10 @@ export function normalizeCandidate(
     providerOfferId: candidate.providerOfferId,
     productUrl: candidate.productUrl,
     title: candidate.title,
+    description: extracted.description,
+    specifications: extracted.specifications.length > 0 ? extracted.specifications : undefined,
+    attributes: Object.keys(extracted.attributes).length > 0 ? extracted.attributes : undefined,
+    features: extracted.features.length > 0 ? extracted.features : undefined,
     condition: candidate.condition || 'unknown',
     categoryPath: candidate.categoryPath,
     identityHints,

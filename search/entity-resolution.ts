@@ -8,6 +8,7 @@ import type {
   NormalizedOffer,
   ProviderId,
 } from './types';
+import type { ProductAttributes, ProductSpec } from './attributes';
 
 // ── Normalization helpers ──────────────────────────────────────────────
 
@@ -323,6 +324,37 @@ function buildCanonicalProduct(
     .map(o => leafCategory(o.categoryPath))
     .find(c => c !== undefined);
 
+  // Attributes travel with the offers now, so the cluster keeps the primary
+  // offer's label/value pairs and tops them up with any property another
+  // retailer states that the primary one omitted. First value per label wins:
+  // a merged product cannot show two conflicting "Mop Type" rows.
+  const brand = firstHint('brand');
+  const orderedOffers = [primaryOffer, ...offers.filter(o => o !== primaryOffer)];
+  const specifications: ProductSpec[] = [];
+  const seenLabels = new Set<string>();
+  for (const offer of orderedOffers) {
+    for (const spec of offer.specifications ?? []) {
+      if (specifications.length >= 16) break;
+      const label = spec.label.toLowerCase();
+      if (seenLabels.has(label)) continue;
+      seenLabels.add(label);
+      specifications.push(spec);
+    }
+  }
+
+  const attributes: ProductAttributes = {};
+  if (brand) attributes.brand = brand;
+  for (const offer of orderedOffers) {
+    for (const [key, value] of Object.entries(offer.attributes ?? {})) {
+      if (attributes[key] === undefined) attributes[key] = value;
+    }
+  }
+
+  const description = orderedOffers
+    .map(o => o.description)
+    .find((value): value is string => typeof value === 'string' && value.length > 0);
+  const features = [...new Set(orderedOffers.flatMap(o => o.features ?? []))].slice(0, 12);
+
   return {
     canonicalId: `cp-${index}`,
     identity: {
@@ -330,16 +362,19 @@ function buildCanonicalProduct(
       upc: firstHint('upc'),
       ean: firstHint('ean'),
       mpn: firstHint('mpn'),
-      brand: firstHint('brand'),
+      brand,
       model: firstHint('model'),
       title: primaryOffer.title,
       confidence: matchConfidence,
       matchMethod,
     },
     title: primaryOffer.title,
-    description: undefined,
-    brand: firstHint('brand'),
+    description,
+    brand,
     category,
+    specifications: specifications.length > 0 ? specifications : undefined,
+    attributes: Object.keys(attributes).length > 0 ? attributes : undefined,
+    features: features.length > 0 ? features : undefined,
     rating,
     reviewCount,
     imageUrls: imageUrls.length > 0 ? imageUrls : undefined,

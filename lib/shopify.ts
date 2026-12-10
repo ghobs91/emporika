@@ -1,4 +1,4 @@
-import { UnifiedProduct, normalizeCondition } from '@/types/unified';
+import { UnifiedProduct, normalizeCondition, withProductAttributes } from '@/types/unified';
 import {
   isExternalShopifySellerId,
   isExternalShopifyVariantId,
@@ -874,7 +874,7 @@ export function convertShopifyToUnified(
       ? product.categories[product.categories.length - 1].value
       : undefined;
 
-    return {
+    return withProductAttributes({
       id: `shopify-${extractUPID(product.id)}`,
       name: sellerName
         ? `${product.title} — ${sellerName}`
@@ -909,7 +909,7 @@ export function convertShopifyToUnified(
         undefined,
       customerRating: product.rating?.value,
       reviewCount: product.rating?.count,
-    };
+    });
   });
 }
 

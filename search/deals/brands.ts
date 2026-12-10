@@ -32,6 +32,8 @@ const KNOWN_BRANDS = [
   'levoit', 'honeywell', 'bissell', 'hoover', 'black decker',
   // Tools / outdoor
   'dewalt', 'milwaukee', 'makita', 'bosch', 'ryobi', 'craftsman', 'stanley',
+  // Denim / casual wear (titles write "Levis 505" and "LEVIS 565").
+  'levis',
   'coleman', 'yeti', 'igloo', 'thermos', 'ozark trail', 'traeger', 'weber', 'blackstone',
   // Fitness / wearables
   'garmin', 'fitbit', 'withings', 'peloton', 'nordictrack', 'bowflex', 'theragun',
@@ -54,6 +56,55 @@ const NORMALIZED_BRANDS = KNOWN_BRANDS.map((brand) => ({
   brand,
   token: ` ${brand.replace(/[^a-z0-9]+/g, ' ').trim()} `,
 }));
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * Word-boundary match that keeps the brand's original casing and position, so
+ * callers can tell "Roborock Qrevo" (the brand) from "Filter for Roborock" (a
+ * compatible accessory).
+ */
+const BRAND_PATTERNS = KNOWN_BRANDS.map((brand) => ({
+  brand,
+  pattern: new RegExp(
+    `(?<![A-Za-z0-9])${brand
+      .split(/\s+/)
+      .map(escapeRegExp)
+      .join('[\\s-]+')}(?![A-Za-z0-9])`,
+    'i'
+  ),
+}));
+
+export interface BrandTextMatch {
+  /** Lowercase canonical brand from the lexicon. */
+  brand: string;
+  /** The matched text as it appeared, original casing. */
+  text: string;
+  /** Index of the match in the searched string. */
+  index: number;
+}
+
+/** First known brand mentioned in `value`, with its position. */
+export function matchBrandInText(value: string): BrandTextMatch | undefined {
+  if (typeof value !== 'string' || !value.trim()) return undefined;
+  let best: BrandTextMatch | undefined;
+  for (const { brand, pattern } of BRAND_PATTERNS) {
+    const match = pattern.exec(value);
+    if (!match) continue;
+    // Leftmost wins, not lexicon order: "Roborock Saros … Smooth Threshold"
+    // is a Roborock product, however early `threshold` appears in the list.
+    if (
+      !best ||
+      match.index < best.index ||
+      (match.index === best.index && match[0].length > best.text.length)
+    ) {
+      best = { brand, text: match[0], index: match.index };
+    }
+  }
+  return best;
+}
 
 function normalize(value: string): string {
   return ` ${value.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()} `;

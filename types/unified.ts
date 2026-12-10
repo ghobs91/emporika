@@ -6,6 +6,8 @@ import type { EtsyShopListingWithAssociations } from './etsy';
 import type { AmazonItem, AmazonOfferListing } from './amazon';
 import type { LowesItem } from './lowes';
 import { lowesProductUrl } from '@/lib/lowes';
+import { extractProductAttributes } from '@/search/attributes';
+import type { ProductAttributes, ProductSpec } from '@/search/attributes';
 
 export type RetailerSource =
   | 'walmart' | 'bestbuy' | 'target' | 'ebay' | 'shopify' | 'etsy' | 'amazon' | 'lowes'
@@ -142,7 +144,14 @@ export interface UnifiedProduct {
   condition?: ProductCondition;
   customerRating?: number;
   reviewCount?: number;
+  /** Plain-text description (HTML stripped). Also the source of the attributes below. */
   shortDescription?: string;
+  /** Label/value properties mined from the description (e.g. `Mop Type: Roller`). */
+  specifications?: ProductSpec[];
+  /** Slug-keyed view of `specifications`, plus the resolved brand. */
+  attributes?: ProductAttributes;
+  /** Feature tags derived from the properties (e.g. "Roller Mop"). */
+  features?: string[];
   freeShipping?: boolean;
   availableOnline?: boolean;
   shipping?: ShippingInfo;
@@ -246,6 +255,32 @@ function walmartSaleSignal(product: WalmartProduct): SaleSignal | undefined {
   return undefined;
 }
 
+/**
+ * Attach the brand and properties the listing's own text states.
+ *
+ * The description is the retailer's text, so this is where a listing that says
+ * "Brand: Roborock" / "Mop Type: Roller" (or opens with a recognised brand)
+ * gets its brand and attributes. A brand the retailer already sent is never
+ * overwritten, and an unrecognised first word is never promoted to a brand.
+ */
+export function withProductAttributes(product: UnifiedProduct): UnifiedProduct {
+  const extracted = extractProductAttributes({
+    title: product.name,
+    description: product.shortDescription,
+    brand: product.brand,
+  });
+  return {
+    ...product,
+    brand: product.brand ?? extracted.brand,
+    shortDescription: extracted.description ?? product.shortDescription,
+    specifications:
+      extracted.specifications.length > 0 ? extracted.specifications : undefined,
+    attributes:
+      Object.keys(extracted.attributes).length > 0 ? extracted.attributes : undefined,
+    features: extracted.features.length > 0 ? extracted.features : undefined,
+  };
+}
+
 export function normalizeWalmartProduct(product: WalmartProduct): UnifiedProduct {
   // Extract clean product URL from tracking URL
   // Tracking URLs look like: https://goto.walmart.com/c/568844/9383?veh=aff&sourceid=...&u=https%3A%2F%2Fwww.walmart.com%2Fip%2F516833054
@@ -283,7 +318,7 @@ export function normalizeWalmartProduct(product: WalmartProduct): UnifiedProduct
       ? 0
       : product.standardShipRate ?? product.twoThreeDayShippingRate;
 
-  return {
+  return withProductAttributes({
     id: `walmart-${product.itemId}`,
     name: product.name,
     price: product.salePrice,
@@ -303,7 +338,7 @@ export function normalizeWalmartProduct(product: WalmartProduct): UnifiedProduct
     availableOnline: product.availableOnline,
     shipping: Object.keys(shipping).length > 0 ? shipping : undefined,
     shippingCost,
-  };
+  });
 }
 
 export function normalizeBestBuyProduct(product: BestBuyProduct): UnifiedProduct {
@@ -330,7 +365,7 @@ export function normalizeBestBuyProduct(product: BestBuyProduct): UnifiedProduct
   
   const onSale = product.onSale === true;
 
-  return {
+  return withProductAttributes({
     id: `bestbuy-${product.sku}`,
     name: product.name,
     price: product.salePrice,
@@ -367,11 +402,11 @@ export function normalizeBestBuyProduct(product: BestBuyProduct): UnifiedProduct
         : product.shippingLevelsOfService?.length
           ? Math.min(...product.shippingLevelsOfService.map(level => level.unitShippingPrice))
           : undefined,
-  };
+  });
 }
 
 export function normalizeBestBuyTrendingProduct(product: BestBuyTrendingProduct): UnifiedProduct {
-  return {
+  return withProductAttributes({
     id: `bestbuy-${product.sku}`,
     name: product.names.title,
     price: product.prices.current,
@@ -385,7 +420,7 @@ export function normalizeBestBuyTrendingProduct(product: BestBuyTrendingProduct)
     shortDescription: product.descriptions?.short || undefined,
     freeShipping: undefined,
     availableOnline: true,
-  };
+  });
 }
 
 export function normalizeTargetProduct(product: TargetProduct | TargetFeaturedDealsProduct, index?: number): UnifiedProduct {
@@ -433,7 +468,7 @@ export function normalizeTargetProduct(product: TargetProduct | TargetFeaturedDe
         ? classification.item_type?.name
         : undefined;
 
-  return {
+  return withProductAttributes({
     id: uniqueId,
     name: title,
     price: price,
@@ -451,7 +486,7 @@ export function normalizeTargetProduct(product: TargetProduct | TargetFeaturedDe
     shortDescription: description,
     freeShipping: undefined, // Target doesn't provide this in the search API
     availableOnline: isAvailable,
-  };
+  });
 }
 
 export function normalizeEbayProduct(product: EbayItemSummary): UnifiedProduct {
@@ -497,7 +532,7 @@ export function normalizeEbayProduct(product: EbayItemSummary): UnifiedProduct {
 
   const hasMarkdown = originalPrice !== undefined && originalPrice > price;
 
-  return {
+  return withProductAttributes({
     id: `ebay-${product.itemId}`,
     name: product.title,
     price: price,
@@ -527,7 +562,7 @@ export function normalizeEbayProduct(product: EbayItemSummary): UnifiedProduct {
     availableOnline: true, // eBay items are always available online
     shipping: Object.keys(shipping).length > 0 ? shipping : undefined,
     shippingCost,
-  };
+  });
 }
 
 /**
@@ -576,7 +611,7 @@ export function normalizeEtsyProduct(listing: EtsyShopListingWithAssociations): 
   const image = images[0]?.url_570xN ?? images[0]?.url_fullxfull ?? '';
   const quantity = listing.quantity;
 
-  return {
+  return withProductAttributes({
     id: `etsy-${listing.listing_id}`,
     name: listing.title,
     price: etsyMoneyToNumber(listing.price),
@@ -597,7 +632,7 @@ export function normalizeEtsyProduct(listing: EtsyShopListingWithAssociations): 
     availableOnline:
       (listing.state ? listing.state === 'active' : true) &&
       (quantity === undefined || quantity > 0),
-  };
+  });
 }
 
 /**
@@ -689,7 +724,7 @@ export function normalizeAmazonProduct(item: AmazonItem): UnifiedProduct {
   const features = item.ItemInfo?.Features?.DisplayValues ?? [];
   const shipping = amazonShipping(listing);
 
-  return {
+  return withProductAttributes({
     id: `amazon-${item.ASIN}`,
     name: item.ItemInfo?.Title?.DisplayValue ?? item.ASIN,
     price: priceValue,
@@ -719,7 +754,7 @@ export function normalizeAmazonProduct(item: AmazonItem): UnifiedProduct {
       listing?.Availability?.Type === undefined
         ? undefined
         : listing.Availability.Type === 'Now',
-  };
+  });
 }
 
 export function normalizeLowesProduct(item: LowesItem): UnifiedProduct {
@@ -728,7 +763,7 @@ export function normalizeLowesProduct(item: LowesItem): UnifiedProduct {
   const wasPrice =
     item.wasPrice !== undefined && price !== undefined && item.wasPrice > price ? item.wasPrice : undefined;
 
-  return {
+  return withProductAttributes({
     id: `lowes-${item.omniItemId}`,
     name: item.title,
     price,
@@ -755,7 +790,7 @@ export function normalizeLowesProduct(item: LowesItem): UnifiedProduct {
     // mark-up stripper is shared.
     shortDescription: etsyPlainText(item.description),
     availableOnline: item.availability === 'unknown' ? undefined : item.availability === 'in_stock',
-  };
+  });
 }
 
 export interface UnifiedSearchResponse {

@@ -51,3 +51,44 @@ describe('normalizeCandidate identity hints', () => {
     expect(offer.identityHints).toBeUndefined();
   });
 });
+
+describe('normalizeCandidate product attributes', () => {
+  it('mines the brand and properties from the retailer description', () => {
+    const offer = normalizeCandidate(
+      makeCandidate({
+        title: 'Roborock Qrevo Curv Robot Vacuum and Mop',
+        description:
+          '<b>Brand</b>: Roborock<br><b>Mop Type</b>: Roller<br><b>Features</b>: Self-emptying, Mop washing',
+      }),
+      'roborock'
+    );
+
+    // Brand was never in the API's brand field; it is stated in the description.
+    expect(offer.identityHints?.brand).toBe('Roborock');
+    expect(offer.uncertaintyFlags).not.toContain('brand_missing');
+    // The brand is a product property, not a repeating row in the spec grid.
+    expect(offer.specifications).toEqual([{ label: 'Mop Type', value: 'Roller' }]);
+    expect(offer.attributes).toMatchObject({
+      brand: 'Roborock',
+      'mop-type': 'Roller',
+    });
+    expect(offer.features).toEqual(
+      expect.arrayContaining(['Roller Mop', 'Self-emptying', 'Mop washing'])
+    );
+    expect(offer.description).toBe(
+      'Brand: Roborock\nMop Type: Roller\nFeatures: Self-emptying, Mop washing'
+    );
+    expect(offer.evidence.fieldsProvided).toEqual(
+      expect.arrayContaining(['brand', 'description', 'specifications'])
+    );
+  });
+
+  it('still refuses to invent a brand from the first title word', () => {
+    const offer = normalizeCandidate(
+      makeCandidate({ title: 'Waterproof Robotic Vacuum Cleaner' }),
+      'vacuum'
+    );
+    expect(offer.identityHints).toBeUndefined();
+    expect(offer.uncertaintyFlags).toContain('brand_missing');
+  });
+});

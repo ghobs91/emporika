@@ -259,3 +259,47 @@ describe('Entity resolution — generation separation', () => {
     expect(resolveEntities([a, b])).toHaveLength(1);
   });
 });
+
+describe('Canonical product attributes', () => {
+  it('keeps the primary description and merges unique properties across offers', () => {
+    const walmart = makeOffer({
+      providerId: 'walmart',
+      providerProductId: 'w1',
+      title: 'Roborock Qrevo Curv Robot Vacuum',
+      identityHints: { brand: 'Roborock' },
+      description: 'Roborock Qrevo Curv with self-emptying base.',
+      specifications: [{ label: 'Mop Type', value: 'Roller' }],
+      attributes: { brand: 'Roborock', 'mop-type': 'Roller' },
+      features: ['Roller Mop', 'Self-emptying'],
+    });
+    const bestbuy = makeOffer({
+      providerId: 'bestbuy',
+      providerProductId: 'b1',
+      title: 'Roborock Qrevo Curv Robot Vacuum',
+      identityHints: { brand: 'Roborock' },
+      description: 'Best Buy says something else.',
+      specifications: [
+        { label: 'Mop Type', value: 'Different' },
+        { label: 'Battery Type', value: 'Lithium Ion' },
+      ],
+      attributes: { 'battery-type': 'Lithium Ion' },
+      features: ['App control'],
+    });
+
+    const products = resolveEntities([walmart, bestbuy]);
+    expect(products).toHaveLength(1);
+    expect(products[0].description).toBe('Roborock Qrevo Curv with self-emptying base.');
+    // First value per label wins, and a property only another retailer states
+    // is still carried.
+    expect(products[0].specifications).toEqual([
+      { label: 'Mop Type', value: 'Roller' },
+      { label: 'Battery Type', value: 'Lithium Ion' },
+    ]);
+    expect(products[0].attributes).toMatchObject({
+      brand: 'Roborock',
+      'mop-type': 'Roller',
+      'battery-type': 'Lithium Ion',
+    });
+    expect(products[0].features).toEqual(['Roller Mop', 'Self-emptying', 'App control']);
+  });
+});

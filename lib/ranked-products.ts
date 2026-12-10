@@ -14,6 +14,10 @@ import {
  * Shopify offers also carry the Cart MCP identity: `seller.domain` for the
  * merchant endpoint and `comparableVariant.id` for the variant GID. Dropping
  * them makes "Add to Cart" fall back to opening the merchant page in a new tab.
+ *
+ * The description and the properties parsed from it (`specifications`,
+ * `attributes`, `features`) are carried too, so the modal shows the retailer's
+ * own facts instead of the ranking reasons it used to display.
  */
 export function rankedProductToUnified(ranked: RankedProduct): UnifiedProduct {
   const best = ranked.bestOffer?.offer;
@@ -59,7 +63,15 @@ export function rankedProductToUnified(ranked: RankedProduct): UnifiedProduct {
     sellerDomain: best?.seller?.domain,
     customerRating: ranked.product.rating,
     reviewCount: ranked.product.reviewCount,
-    shortDescription: ranked.reasonsToChoose.slice(0, 2).join(' · '),
+    // The retailer's own description travels with the result now, not the
+    // ranking reasons: the modal is where a shopper reads what the product is,
+    // and the mined properties/specs sit beside it. The reasons stay a ranking
+    // artefact (`ProductResultCard` renders them directly).
+    shortDescription:
+      ranked.product.description ?? ranked.reasonsToChoose.slice(0, 2).join(' · '),
+    specifications: ranked.product.specifications,
+    attributes: ranked.product.attributes,
+    features: ranked.product.features,
     freeShipping: shippingCost === 0 ? true : undefined,
     availableOnline:
       availability === 'out_of_stock'
