@@ -28,7 +28,7 @@ Emporika is a universal shopping search engine that federates product discovery 
 | `types/` | Retailer-specific type definitions (`unified.ts`, `cart.ts`, etc.) |
 | `tests/search/` | Vitest suites: `schemas`, `ranker`, `entity-resolution`, `provider-selection`, `product-type`, `department`, `diversity`, `covisitation`, `bandit`, `shopify-head`, `lowes-provider` |
 | `data/` | Runtime state, git-ignored: `data/events/` (JSONL behavioural event log) |
-| `scripts/` | `diagnose-ebay.mjs` (eBay integration diagnostics), `gift-learning-check.cjs` (real-browser check of per-recipient gift learning, needs `node scripts/...` against `npm run dev -- --port 3001`), `check-local-ai-model.mjs` (real-browser check that a page load downloads no model shards and the opt-in click does), `taste-retailer-check.cjs` (real-browser + real-provider check that a thumbs-down never becomes a retailer preference and only `sources=` removes a retailer; run against a live dev server: `node scripts/taste-retailer-check.cjs [baseUrl]`), `product-attributes-check.mjs` (real-browser check that the modal prints the mined brand, the spec grid and the feature tags: `node scripts/product-attributes-check.mjs [baseUrl] [query]`) |
+| `scripts/` | `diagnose-ebay.mjs` (eBay integration diagnostics), `gift-learning-check.cjs` (real-browser check of per-recipient gift learning, needs `node scripts/...` against `npm run dev -- --port 3001`), `check-local-ai-model.mjs` (real-browser check that a page load downloads no model shards and the opt-in click does), `taste-retailer-check.cjs` (real-browser + real-provider check that a thumbs-down never becomes a retailer preference and only `sources=` removes a retailer; run against a live dev server: `node scripts/taste-retailer-check.cjs [baseUrl]`), `product-attributes-check.mjs` (real-browser check that the modal prints the mined brand, the spec grid and the feature tags: `node scripts/product-attributes-check.mjs [baseUrl] [query]`), `discovered-filters-check.mjs` (real-browser check that discovered features and Shopify merchant stores reach the filter panel, the retailers row and the grid: `node scripts/discovered-filters-check.mjs [baseUrl] [query]`) |
 | `public/` | Static assets, PWA icons, generated `sw.js` (git-ignored) |
 
 The `@/` import alias resolves to the repository root (see `tsconfig.json` `paths`).
@@ -99,17 +99,49 @@ labels. It is a pure module (no imports from `search/types.ts` or
   segments, so "… Mop Combo, 8000Pa Suction, Self-Emptying" still tags suction
   and self-emptying. `search/ranker.ts` matches a query's requested features
   against this text (stemmed token coverage), not against field names.
+- **Structured fields win over prose.** Each adapter passes what its own API
+  documents as structured (`structuredSpecs`/`flatSpecs` in
+  `search/providers/adapter.ts`): Walmart `brandName` + `attributes` +
+  model/color/size, Best Buy `details`/`features`/dimensions/warranty, eBay
+  `brand` + `localizedAspects`, Shopify `metadata.top_features` and
+  `unique_selling_points`. They arrive as `extraSpecs`/`extraFeatures`, are
+  parsed first, and the description only fills the gaps. A description that is a
+  flattened table (labels on their own line, values on the next) is read as a
+  table only when it contains at least two `• Label: value` bullets, because
+  prose uses short standalone lines for headings and "C28 Omni / Robot Vacuum
+  Cleaner with Mop" is not a spec.
 - Everything is capped and deduped (`MAX_SPECS` 16, `MAX_FEATURES` 12), and the
   description is trimmed to 1,600 characters with the trailing half-sentence
-  discarded. `attributes` is the flat slug map (`mop-type: roller`) for future
-  faceting.
+  discarded. `attributes` is the flat slug map (`mop-type: roller`).
 - The values travel `ProviderProductCandidate` → `NormalizedOffer` →
   `CanonicalProduct` → `rankedProductToUnified` → `UnifiedProduct`, and the
   modal shows brand, spec grid, feature chips and the retailer description
   (`components/ProductModal.tsx`). The eight `types/unified.ts` normalizers and
   the Shopify converter wrap their result in `withProductAttributes`, so a
   retailer that returns no brand yet still gets one when its description states
-  it.
+  it; that wrapper also decodes HTML entities a retailer left in the title.
+- **The features become filters.** `getFeatureFacets` (`lib/filters.ts`) counts
+  the tags present in the result set and `components/SearchFilters.tsx` renders
+  them as a Features section, so the panel lists the properties this query
+  actually returned instead of a fixed vocabulary. `matchesProductFilters`
+  excludes a product whose payload never stated the selected tag — the same rule
+  as brand and condition. Feature tags are free text containing commas
+  ("20,000 Pa"), so they are serialized in the URL pipe-separated
+  (`lib/search-url.ts`); a comma-joined list reads one tag back as two.
+- **Shopify external merchants are stores, not providers.** A Shopify result
+  carries `sellerName`, so `productMerchant` maps it to a store name — but only
+  for retailers in `MAJOR_RETAILERS` (Home Depot, Lowe's, Target, Etsy, Wayfair,
+  and the other chains a shopper recognises). The catalog also carries thousands
+  of one-off merchants ("shopabunda", "PawsDrift"), and each of those would turn
+  the Stores filter into a list of strangers. Recognised merchants appear as
+  pills under "Merchants selling here" in the Stores filter and as text after the
+  retailer counts in the coverage row (`components/ProviderStatusBar.tsx`); the
+  merchant list and the facet list are derived from the same product set so the
+  row and the panel never disagree. Both state the store's icon —
+  `getMerchantFavicon` (`lib/retailer.ts`) uses a shipped asset for a chain we
+  already ship one for, otherwise `favicon.ico` on the storefront the payload
+  named (validated as a bare hostname, never a URL); a storefront that refuses
+  it falls back to the text-only pill.
 
 ## Tracked searches and pull-to-refresh
 
