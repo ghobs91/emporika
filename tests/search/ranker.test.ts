@@ -330,3 +330,53 @@ describe('Ranking robustness against malformed provider data', () => {
     expect(result[0].bestOffer?.offer.offerId).toBe('b');
   });
 });
+
+describe('featureMatch criterion', () => {
+  function featureReason(product: ReturnType<typeof rankProducts>[number]): string {
+    return (
+      product.scoreBreakdown?.find((entry) => entry.criterion === 'featureMatch')?.reason ?? ''
+    );
+  }
+
+  function featurePlan(features: string[]): SearchPlan {
+    return {
+      ...basePlan,
+      hardFilters: { requiredFeatures: features },
+      ranking: [{ criterion: 'featureMatch', weight: 1 }],
+    };
+  }
+
+  it('matches requested features against mined properties, in any order', () => {
+    const product = makeProduct([
+      makeOffer({
+        title: 'Roborock Qrevo Curv Robot Vacuum',
+        specifications: [{ label: 'Mop Type', value: 'Roller' }],
+        features: ['Roller Mop'],
+      }),
+    ]);
+
+    const ranked = rankProducts([product], featurePlan(['roller mop']));
+    expect(featureReason(ranked[0])).toBe('Matched 1/1 requested features');
+  });
+
+  it('matches hyphenated feature text in the description', () => {
+    const product = makeProduct([
+      makeOffer({
+        title: 'Robot Vacuum',
+        description: 'A self-emptying base with a roller mop.',
+      }),
+    ]);
+
+    const ranked = rankProducts([product], featurePlan(['self emptying', 'roller mop']));
+    expect(featureReason(ranked[0])).toBe('Matched 2/2 requested features');
+  });
+
+  it('never matches the names of provided fields', () => {
+    // Regression: the haystack used to be `evidence.fieldsProvided`, so the
+    // word "price" (a field name) scored as a matched feature.
+    const product = makeProduct([makeOffer({ title: 'Plain Vacuum' })]);
+
+    const ranked = rankProducts([product], featurePlan(['price']));
+    expect(featureReason(ranked[0])).toBe('Matched 0/1 requested features');
+  });
+});

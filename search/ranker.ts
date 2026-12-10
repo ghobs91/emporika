@@ -31,6 +31,51 @@ type CriterionScore = {
 };
 
 /**
+ * Words that carry no discriminating meaning in a requested feature.
+ * "a mop with rollers" must not match a product merely because it is "with".
+ */
+const FEATURE_STOPWORDS = new Set([
+  'a', 'an', 'the', 'and', 'or', 'with', 'for', 'of', 'to', 'in', 'on', 'plus', 'that', 'this',
+]);
+
+function featureTokens(value: string): string[] {
+  return value
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .split(' ')
+    .filter((token) => token.length > 1 && !FEATURE_STOPWORDS.has(token));
+}
+
+/** Plural-insensitive token so "rollers" matches "roller" and vice versa. */
+function stemToken(token: string): string {
+  if (token.length > 4 && token.endsWith('ies')) return `${token.slice(0, -3)}y`;
+  if (token.length > 3 && token.endsWith('es')) return token.slice(0, -2);
+  if (token.length > 3 && token.endsWith('s')) return token.slice(0, -1);
+  return token;
+}
+
+/**
+ * The text a requested feature is matched against.
+ *
+ * Before attributes were mined, `featureMatch` searched
+ * `offer.evidence.fieldsProvided` — the *names* of fields ("title price
+ * image") — so any request containing "price" or "image" scored as matched and
+ * real features could never match at all. The haystack is now the title, the
+ * description and the parsed specifications/features, tokenised so
+ * "self-emptying" matches "self emptying" without either word needing to be
+ * adjacent.
+ */
+function offerFeatureHaystack(offer: NormalizedOffer): string {
+  const text = [
+    offer.title,
+    offer.description ?? '',
+    ...(offer.features ?? []),
+    ...(offer.specifications ?? []).flatMap((spec) => [spec.label, spec.value]),
+  ].join(' ');
+  return ` ${featureTokens(text).map(stemToken).join(' ')} `;
+}
+
+/**
  * Score a single offer against the ranking criteria.
  */
 function scoreOffer(
@@ -77,8 +122,11 @@ function scoreOffer(
         const preferences_ = preferences?.priorities || [];
         const allFeatures = [...features, ...preferences_];
         if (allFeatures.length > 0) {
-          const searchText = `${offer.title} ${offer.evidence.fieldsProvided.join(' ')}`.toLowerCase();
-          const matched = allFeatures.filter(f => searchText.includes(f.toLowerCase())).length;
+          const haystack = offerFeatureHaystack(offer);
+          const matched = allFeatures.filter((feature) => {
+            const tokens = featureTokens(feature).map(stemToken);
+            return tokens.length > 0 && tokens.every((token) => haystack.includes(` ${token} `));
+          }).length;
           raw = matched / allFeatures.length;
           reason = `Matched ${matched}/${allFeatures.length} requested features`;
         } else {
