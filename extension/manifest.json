@@ -2,15 +2,13 @@
   "manifest_version": 3,
   "name": "Emporika Browser Search",
   "version": "0.1.0",
-  "description": "Collects listings from Back Market and Costco inside your own browser, on Emporika's behalf.",
+  "description": "Collects listings from Back Market inside your own browser, on Emporika's behalf.",
   "permissions": [
     "declarativeNetRequest",
     "scripting"
   ],
   "host_permissions": [
-    "https://www.backmarket.com/*",
-    "https://www.costco.com/*",
-    "https://gdx-api.costco.com/*"
+    "https://www.backmarket.com/*"
   ],
   "action": {
     "default_title": "Emporika: open provider harness"
