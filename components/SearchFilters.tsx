@@ -5,6 +5,7 @@ import { X, Star, Check } from 'lucide-react';
 import Image from 'next/image';
 import { UnifiedProduct, RetailerSource } from '@/types/unified';
 import { isProviderDisabled } from '@/search/providers/availability';
+import { getMerchantFavicon } from '@/lib/retailer';
 import {
   ProductFilters,
   FacetValue,
@@ -15,6 +16,8 @@ import {
   getCategoryFacets,
   getBrandFacets,
   getConditionFacets,
+  getFeatureFacets,
+  getMerchantFacets,
   formatPriceBucketLabel,
 } from '@/lib/filters';
 
@@ -164,6 +167,10 @@ export default function SearchFilters({
   const categoryFacets = useMemo(() => getCategoryFacets(products), [products]);
   const brandFacets = useMemo(() => getBrandFacets(products), [products]);
   const conditionFacets = useMemo(() => getConditionFacets(products), [products]);
+  // Features and merchants are discovered, not declared: they exist because
+  // some result's payload stated them, so the panel grows with the query.
+  const featureFacets = useMemo(() => getFeatureFacets(products), [products]);
+  const merchantFacets = useMemo(() => getMerchantFacets(products), [products]);
 
   const activeCount = countActiveFilters(filters);
 
@@ -190,7 +197,7 @@ export default function SearchFilters({
   };
 
   const toggleFacet = (
-    key: 'categories' | 'brands' | 'conditions',
+    key: 'categories' | 'brands' | 'conditions' | 'features' | 'merchants',
     value: string
   ) => {
     const current = filters[key] ?? [];
@@ -293,6 +300,15 @@ export default function SearchFilters({
             facets={brandFacets}
             selected={filters.brands ?? []}
             onToggle={(value) => toggleFacet('brands', value)}
+          />
+        )}
+
+        {featureFacets.length > 0 && (
+          <FacetTextList
+            title="Features"
+            facets={featureFacets}
+            selected={filters.features ?? []}
+            onToggle={(value) => toggleFacet('features', value)}
           />
         )}
 
@@ -420,6 +436,45 @@ export default function SearchFilters({
                 );
               })}
             </div>
+            {merchantFacets.length > 0 && (
+              <div className="mt-4 border-t border-gray-100 pt-4 dark:border-[#3a3a3a]">
+                <p className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-gray-400 dark:text-gray-400">
+                  Merchants selling here
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  {merchantFacets.slice(0, 20).map((facet) => {
+                    const active = (filters.merchants ?? []).includes(facet.value);
+                    const favicon = getMerchantFavicon(facet.value, facet.domain);
+                    return (
+                      <Pill
+                        key={facet.value}
+                        active={active}
+                        count={facet.count}
+                        onClick={() => toggleFacet('merchants', facet.value)}
+                      >
+                        {favicon ? (
+                          // The storefront's own icon; the host comes from the
+                          // payload, so it is not a configured next/image domain.
+                          // eslint-disable-next-line @next/next/no-img-element
+                          <img
+                            src={favicon}
+                            alt=""
+                            width={13}
+                            height={13}
+                            loading="lazy"
+                            className={`shrink-0 rounded-sm ${active ? '' : 'opacity-70'}`}
+                            onError={(event) => {
+                              event.currentTarget.style.display = 'none';
+                            }}
+                          />
+                        ) : null}
+                        {facet.value}
+                      </Pill>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </Section>
         )}
       </div>
@@ -715,7 +770,7 @@ export function ActiveFilters({ filters, onChange }: ActiveFiltersProps) {
   const chips: { key: string; label: string; remove: () => void }[] = [];
 
   const addFacetChips = (
-    key: 'categories' | 'brands' | 'conditions',
+    key: 'categories' | 'brands' | 'conditions' | 'features' | 'merchants',
     labelFor: (value: string) => string = (value) => value
   ) => {
     for (const value of filters[key] ?? []) {
@@ -751,6 +806,8 @@ export function ActiveFilters({ filters, onChange }: ActiveFiltersProps) {
   addFacetChips('categories');
   addFacetChips('brands');
   addFacetChips('conditions', (value) => CONDITION_LABELS[value] ?? value);
+  addFacetChips('features');
+  addFacetChips('merchants');
 
   if (filters.shippingSpeed) {
     const labels: Record<string, string> = {

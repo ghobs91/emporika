@@ -30,6 +30,8 @@ interface ResultsHeaderProps {
   streaming?: boolean;
   /** Voted-on personalisation surface, folded into the header instead of a pill. */
   tuned?: { votes: number; onOpen: () => void };
+  /** Shopify external merchants present in the results, by name and count. */
+  merchants?: Array<{ name: string; count: number }>;
 }
 
 export default function ResultsHeader({
@@ -39,8 +41,9 @@ export default function ResultsHeader({
   statuses = [],
   streaming,
   tuned,
+  merchants = [],
 }: ResultsHeaderProps) {
-  const hasCoverage = statuses.length > 0 || streaming;
+  const hasCoverage = statuses.length > 0 || merchants.length > 0 || streaming;
   if (!query && !hasCoverage) return null;
 
   return (
@@ -76,6 +79,7 @@ export default function ResultsHeader({
         <div className="border-t border-gray-100 px-3.5 py-2 dark:border-[#2e2e2e]">
           <ProviderStatusBar
             statuses={statuses}
+            merchants={merchants}
             showCounts={statuses.length > 1}
             {...(streaming ? { streaming } : {})}
           />

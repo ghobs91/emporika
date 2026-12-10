@@ -1,7 +1,7 @@
 'use client';
 
 import type { ProviderStatus } from '@/types/unified';
-import { getRetailerInfo } from '@/lib/retailer';
+import { getMerchantFavicon, getRetailerInfo } from '@/lib/retailer';
 import Image from 'next/image';
 import { AlertCircle, Loader2, PlugZap, ShieldAlert } from 'lucide-react';
 
@@ -14,6 +14,13 @@ interface ProviderStatusBarProps {
    * only one retailer answered — "87 items · Shopify 87" says one thing twice.
    */
   showCounts?: boolean;
+  /**
+   * External merchants reached through Shopify's catalog. They are stores a
+   * shopper can shop, so they belong on the same line as the retailers — but
+   * `providerId` is "shopify" for all of them, so they are passed separately
+   * rather than invented as providers.
+   */
+  merchants?: Array<{ name: string; count: number; domain?: string }>;
 }
 
 /**
@@ -30,7 +37,12 @@ interface ProviderStatusBarProps {
  * not supply it" is a configuration problem the shopper can act on, not an
  * absence of matching products.
  */
-export default function ProviderStatusBar({ statuses, streaming, showCounts = true }: ProviderStatusBarProps) {
+export default function ProviderStatusBar({
+  statuses,
+  streaming,
+  showCounts = true,
+  merchants = [],
+}: ProviderStatusBarProps) {
   if (statuses.length === 0 && !streaming) return null;
 
   // One actionable line for the most likely cause, instead of repeating it per
@@ -97,6 +109,47 @@ export default function ProviderStatusBar({ statuses, streaming, showCounts = tr
                 <span className={`tabular-nums font-semibold ${tone}`}>{count}</span>
               ) : null}
             </span>
+          );
+        })}
+        {merchants.slice(0, 8).map((merchant) => {
+          const favicon = getMerchantFavicon(merchant.name, merchant.domain);
+          return (
+          <span
+            key={merchant.name}
+            className="inline-flex items-center gap-1"
+            title={`${merchant.name}: ${merchant.count} results sold through Shopify`}
+          >
+            {favicon ? (
+              // The host is whichever storefront the payload named, so it
+              // cannot be a configured next/image domain.
+              // eslint-disable-next-line @next/next/no-img-element
+              <img
+                src={favicon}
+                alt=""
+                width={13}
+                height={13}
+                loading="lazy"
+                className="shrink-0 rounded-sm opacity-80"
+                onError={(event) => {
+                  const icon = event.currentTarget;
+                  icon.style.display = 'none';
+                  const dot = icon.nextElementSibling;
+                  if (dot instanceof HTMLElement) dot.style.display = 'inline-block';
+                }}
+              />
+            ) : null}
+            <span
+              aria-hidden="true"
+              className="h-1.5 w-1.5 rounded-full bg-gray-300 dark:bg-gray-600"
+              style={{ display: favicon ? 'none' : 'inline-block' }}
+            />
+            <span className="text-gray-600 dark:text-gray-300">{merchant.name}</span>
+            {showCounts ? (
+              <span className="tabular-nums font-semibold text-gray-600 dark:text-gray-300">
+                {merchant.count}
+              </span>
+            ) : null}
+          </span>
           );
         })}
         {streaming && (

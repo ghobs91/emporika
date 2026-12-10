@@ -24,7 +24,13 @@ import { UnifiedProduct, RetailerSource, ProviderStatus } from '@/types/unified'
 import { ShoppingBag, SlidersHorizontal } from 'lucide-react';
 import { useTargetStore } from '@/hooks/useTargetStore';
 import SearchFilters, { ActiveFilters } from '@/components/SearchFilters';
-import { ProductFilters, applyProductFilters, matchesProductFilters, countActiveFilters } from '@/lib/filters';
+import {
+  ProductFilters,
+  applyProductFilters,
+  matchesProductFilters,
+  countActiveFilters,
+  getMerchantFacets,
+} from '@/lib/filters';
 import {
   DEFAULT_SORT,
   SEARCH_RESULTS_PATH,
@@ -405,6 +411,14 @@ export default function EmporikaApp() {
     [aiState.aiEnabled, aiProducts, sourceFilteredProducts, selectedSources]
   );
 
+  // Stores reached through Shopify's catalog are real stores, so they are
+  // stated in the retailers row next to the retailers themselves. Derived from
+  // the same set the facet panel uses, so the row and the panel never disagree.
+  const merchantFacets = useMemo(
+    () => getMerchantFacets(filterFacetProducts),
+    [filterFacetProducts]
+  );
+
   // ── Personalisation ─────────────────────────────────────────────────
   // Votes are applied on top of the server's order, never instead of it: the
   // server ranked with the same taste vector it was sent, so a vote cast after
@@ -605,6 +619,11 @@ export default function EmporikaApp() {
                         onQueryChange={(q) => handleSearch(q)}
                         itemCount={filteredProducts.length}
                         statuses={providerStatus}
+                        merchants={merchantFacets.map((facet) => ({
+                          name: facet.value,
+                          count: facet.count,
+                          ...(facet.domain ? { domain: facet.domain } : {}),
+                        }))}
                         {...(aiState.streaming ? { streaming: true } : {})}
                         {...(taste.hasSignal
                           ? { tuned: { votes: taste.votes, onOpen: () => setTasteOpen(true) } }
@@ -682,6 +701,11 @@ export default function EmporikaApp() {
                       onQueryChange={(q) => handleSearch(q)}
                       itemCount={personalisedAiProducts.length}
                       statuses={providerStatus}
+                      merchants={merchantFacets.map((facet) => ({
+                        name: facet.value,
+                        count: facet.count,
+                        ...(facet.domain ? { domain: facet.domain } : {}),
+                      }))}
                       {...(aiState.streaming ? { streaming: true } : {})}
                       {...(taste.hasSignal
                         ? { tuned: { votes: taste.votes, onOpen: () => setTasteOpen(true) } }

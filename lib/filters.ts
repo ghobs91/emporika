@@ -12,6 +12,10 @@ export interface ProductFilters {
   categories?: string[];
   brands?: string[];
   conditions?: string[];
+  /** Feature tags mined from the retailer payloads ("Roller Mop"). */
+  features?: string[];
+  /** Merchants selling through Shopify's catalog ("target", "Lowe's"). */
+  merchants?: string[];
 }
 
 export interface PriceBucket {
@@ -117,6 +121,16 @@ export function matchesProductFilters(
   ) {
     return false;
   }
+  // Features are mined per product, so a product whose payload never states a
+  // feature cannot satisfy a feature filter — same rule as brand/condition.
+  if (filters.features?.length) {
+    const tags = product.features ?? [];
+    if (!filters.features.some((feature) => tags.includes(feature))) return false;
+  }
+  if (filters.merchants?.length) {
+    const merchant = productMerchant(product);
+    if (!merchant || !filters.merchants.includes(merchant)) return false;
+  }
   // Shipping speed filter
   if (filters.shippingSpeed === 'free') {
     if (!product.freeShipping && !product.shipping?.freeShipping) return false;
@@ -196,6 +210,8 @@ export function countActiveFilters(filters: ProductFilters): number {
   count += filters.categories?.length ?? 0;
   count += filters.brands?.length ?? 0;
   count += filters.conditions?.length ?? 0;
+  count += filters.features?.length ?? 0;
+  count += filters.merchants?.length ?? 0;
   return count;
 }
 
@@ -225,6 +241,147 @@ export function getCategoryFacets(products: UnifiedProduct[]): FacetValue[] {
 /** Brand facets present in the result set, most common first. */
 export function getBrandFacets(products: UnifiedProduct[]): FacetValue[] {
   return countFacet(products, (product) => product.brand);
+}
+
+/**
+ * Retailers whose storefront a shopper recognises, keyed by the normalized form
+ * of the seller name Shopify reports. Shopify's catalog carries thousands of
+ * one-off merchants ("shopabunda", "PawsDrift"), and turning each of those into
+ * a "store" would make the Stores filter a list of strangers; only a store the
+ * shopper knows belongs there.
+ */
+const MAJOR_RETAILERS: Array<[normalized: string, label: string]> = [
+  ['home depot', 'Home Depot'],
+  ['the home depot', 'Home Depot'],
+  ['lowes', 'Lowe\'s'],
+  ['target', 'Target'],
+  ['etsy', 'Etsy'],
+  ['wayfair', 'Wayfair'],
+  ['walmart', 'Walmart'],
+  ['best buy', 'Best Buy'],
+  ['costco', 'Costco'],
+  ['sams club', 'Sam\'s Club'],
+  ['kohls', "Kohl's"],
+  ['macys', "Macy's"],
+  ['nordstrom', 'Nordstrom'],
+  ['sears', 'Sears'],
+  ['staples', 'Staples'],
+  ['office depot', 'Office Depot'],
+  ['officemax', 'Office Depot'],
+  ['petco', 'Petco'],
+  ['petsmart', 'PetSmart'],
+  ['chewy', 'Chewy'],
+  ['ikea', 'IKEA'],
+  ['bed bath beyond', 'Bed Bath & Beyond'],
+  ['bed bath and beyond', 'Bed Bath & Beyond'],
+  ['tractor supply', 'Tractor Supply'],
+  ['dicks sporting goods', 'Dick\'s Sporting Goods'],
+  ['rei', 'REI'],
+  ['academy sports', 'Academy Sports'],
+  ['autozone', 'AutoZone'],
+  ['advance auto parts', 'Advance Auto Parts'],
+  ['oreilly auto parts', "O'Reilly Auto Parts"],
+  ['napa auto parts', 'NAPA Auto Parts'],
+  ['michaels', "Michaels"],
+  ['joann', 'JOANN'],
+  ['hobby lobby', 'Hobby Lobby'],
+  ['barnes noble', 'Barnes & Noble'],
+  ['newegg', 'Newegg'],
+  ['qvc', 'QVC'],
+  ['hsn', 'HSN'],
+  ['overstock', 'Overstock'],
+  ['verizon', 'Verizon'],
+  ['att', 'AT&T'],
+  ['t mobile', 'T-Mobile'],
+  ['ulta', 'Ulta Beauty'],
+  ['sephora', 'Sephora'],
+  ['bath body works', 'Bath & Body Works'],
+  ['gamestop', 'GameStop'],
+  ['williams sonoma', 'Williams Sonoma'],
+  ['pottery barn', 'Pottery Barn'],
+  ['crate barrel', 'Crate & Barrel'],
+  ['west elm', 'West Elm'],
+  ['container store', 'The Container Store'],
+  ['sur la table', 'Sur La Table'],
+  ['nike', 'Nike'],
+  ['adidas', 'adidas'],
+  ['lego', 'LEGO'],
+];
+
+function normalizeMerchantName(name: string): string {
+  return name
+    .toLowerCase()
+    // "Lowe's" and "Lowes" are one store; the apostrophe is styling.
+    .replace(/['’]/g, '')
+    .replace(/&/g, ' and ')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+/**
+ * The store a product is sold by, when that store is a retailer a shopper
+ * recognises. A Shopify result carries the merchant's own name (`sellerName`),
+ * which is the only place an external merchant appears — `source` is still
+ * "shopify", so a merchant is never invented as a provider.
+ */
+export function productMerchant(product: UnifiedProduct): string | undefined {
+  if (product.source !== 'shopify') return undefined;
+  const name = product.sellerName?.trim();
+  if (!name) return undefined;
+  const normalized = normalizeMerchantName(name);
+  const match = MAJOR_RETAILERS.find(
+    ([candidate]) => normalized === candidate || normalized.startsWith(`${candidate} `)
+  );
+  return match ? match[1] : undefined;
+}
+
+/** A merchant facet plus the storefront its icon is served from. */
+export interface MerchantFacet extends FacetValue {
+  domain?: string;
+}
+
+/** Merchant (store) facets for Shopify's external sellers, most common first. */
+export function getMerchantFacets(products: UnifiedProduct[]): MerchantFacet[] {
+  const facets = new Map<string, MerchantFacet>();
+  for (const product of products) {
+    const name = productMerchant(product);
+    if (!name) continue;
+    const existing = facets.get(name);
+    if (existing) {
+      existing.count += 1;
+      if (!existing.domain && product.sellerDomain) existing.domain = product.sellerDomain;
+      continue;
+    }
+    facets.set(name, {
+      value: name,
+      count: 1,
+      ...(product.sellerDomain ? { domain: product.sellerDomain } : {}),
+    });
+  }
+  return [...facets.values()].sort(
+    (a, b) => b.count - a.count || a.value.localeCompare(b.value)
+  );
+}
+
+/**
+ * Feature facets discovered in the result set, most common first. A feature
+ * appears only because the payload of some result stated it, so the filter list
+ * grows and shrinks with the query.
+ */
+export function getFeatureFacets(products: UnifiedProduct[]): FacetValue[] {
+  const counts = new Map<string, number>();
+  for (const product of products) {
+    const seen = new Set<string>();
+    for (const feature of product.features ?? []) {
+      const value = feature.trim();
+      if (!value || seen.has(value)) continue;
+      seen.add(value);
+      counts.set(value, (counts.get(value) ?? 0) + 1);
+    }
+  }
+  return Array.from(counts, ([value, count]) => ({ value, count })).sort(
+    (a, b) => b.count - a.count || a.value.localeCompare(b.value)
+  );
 }
 
 /** Condition facets present in the result set, most common first. */

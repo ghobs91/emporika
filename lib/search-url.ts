@@ -85,6 +85,8 @@ export const SEARCH_URL_KEYS = {
   categories: 'categories',
   brands: 'brands',
   conditions: 'conditions',
+  features: 'features',
+  merchants: 'merchants',
   sources: 'sources',
   sort: 'sort',
 } as const;
@@ -117,6 +119,21 @@ function parseList(value: string | null): string[] | undefined {
     .split(',')
     .map((entry) => entry.trim())
     .filter((entry) => entry.length > 0);
+  const unique = Array.from(new Set(values)).slice(0, MAX_LIST_VALUES);
+  return unique.length > 0 ? unique : undefined;
+}
+
+/**
+ * Feature tags are free text from the payloads and routinely contain commas
+ * ("20,000 Pa"), so this list is pipe-separated: a comma-joined list would read
+ * that one tag back as two.
+ */
+function parsePipeList(value: string | null): string[] | undefined {
+  if (value === null) return undefined;
+  const values = value
+    .split('|')
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0 && entry.length <= 80);
   const unique = Array.from(new Set(values)).slice(0, MAX_LIST_VALUES);
   return unique.length > 0 ? unique : undefined;
 }
@@ -178,6 +195,10 @@ export function parseSearchParams(params: URLSearchParams): SearchUrlState {
     categories: parseList(get('categories')),
     brands: parseList(get('brands')),
     conditions: parseEnumList(get('conditions'), conditionSchema),
+    // Feature tags and merchant store names are free text from the payloads,
+    // so they are read back verbatim rather than coerced into an enum.
+    features: parsePipeList(get('features')),
+    merchants: parsePipeList(get('merchants')),
   };
 
   // Drop the keys that resolved to undefined so callers can compare cleanly.
@@ -229,6 +250,12 @@ export function buildSearchParams(state: SearchUrlState): URLSearchParams {
   }
   if (filters.conditions?.length) {
     params.set(SEARCH_URL_KEYS.conditions, filters.conditions.join(','));
+  }
+  if (filters.features?.length) {
+    params.set(SEARCH_URL_KEYS.features, filters.features.join('|'));
+  }
+  if (filters.merchants?.length) {
+    params.set(SEARCH_URL_KEYS.merchants, filters.merchants.join('|'));
   }
 
   // Retailers are written in canonical order, and only when narrowed.

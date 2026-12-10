@@ -50,6 +50,7 @@ describe('parseSearchParams', () => {
         '&inStock=true&onSale=true&freeShipping=true&hasReviews=true' +
         '&minPrice=50&maxPrice=990&minRating=4&shippingSpeed=twoDay' +
         '&categories=Desks,Brands&brands=Apple&conditions=new,used' +
+        '&features=Roller%20Mop%7C20,000%20Pa&merchants=Target' +
         '&sources=bestbuy,ebay&sort=price-asc'
     );
 
@@ -65,6 +66,8 @@ describe('parseSearchParams', () => {
       categories: ['Desks', 'Brands'],
       brands: ['Apple'],
       conditions: ['new', 'used'],
+      features: ['Roller Mop', '20,000 Pa'],
+      merchants: ['Target'],
     });
     expect(state.sources).toEqual(['bestbuy', 'ebay']);
     expect(state.sort).toBe('price-asc');
