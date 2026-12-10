@@ -17,6 +17,14 @@ export interface WalmartProduct {
   standardShipRate?: number;
   marketplace?: boolean;
   modelNumber?: string;
+  /** Free-form spec map. The affiliate doc says only "Various attributes for
+   * the item"; live responses are `Record<string, string>` or `{name,value}[]`. */
+  attributes?: Record<string, unknown> | Array<{ name?: string; value?: unknown }> | null;
+  /** Flat structured properties the affiliate API returns alongside `attributes`. */
+  color?: string;
+  size?: string;
+  gender?: string;
+  age?: string;
   productUrl: string;
   customerRating?: string;
   numReviews?: number;

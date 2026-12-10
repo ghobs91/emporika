@@ -47,6 +47,11 @@ export interface EbayCategory {
   categoryName: string;
 }
 
+export interface EbayLocalizedAspect {
+  localizedName?: string;
+  localizedValues?: string[];
+}
+
 export interface EbayItemSummary {
   itemId: string;
   title: string;
@@ -64,6 +69,11 @@ export interface EbayItemSummary {
   itemLocation?: EbayItemLocation;
   categories?: EbayCategory[];
   shortDescription?: string;
+  /** Primary item aspect set by the seller — the same value the doc calls
+   * "the name brand of the item". */
+  brand?: string;
+  /** The complete aspect list (`{localizedName, localizedValues}`). */
+  localizedAspects?: EbayLocalizedAspect[];
   marketingPrice?: EbayMarketingPrice;
   currentBidPrice?: EbayConvertedAmount;
   additionalImages?: EbayImage[];

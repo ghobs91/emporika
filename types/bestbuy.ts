@@ -20,6 +20,18 @@ export interface BestBuyProduct {
   manufacturer?: string;
   modelNumber?: string;
   upc?: string;
+  /** Technical detail table (`show=details`): name/value pairs. */
+  details?: Array<{ name?: string; value?: string }>;
+  /** Marketing feature bullets (`show=features`). */
+  features?: Array<{ feature?: string }>;
+  color?: string;
+  height?: string;
+  width?: string;
+  depth?: string;
+  weight?: string;
+  warrantyLabor?: string;
+  warrantyParts?: string;
+  includedItemList?: Array<{ includedItem?: string }>;
   categoryPath?: Array<{
     id: string;
     name: string;

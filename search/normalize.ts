@@ -25,6 +25,11 @@ export function normalizeCandidate(
     title: candidate.title,
     description: candidate.description,
     brand: candidate.brand,
+    // Retailers that publish a spec table or feature bullets structurally get
+    // their fields parsed before the description is mined — the field is
+    // authoritative, the prose is the fallback.
+    ...(candidate.specifications?.length ? { extraSpecs: candidate.specifications } : {}),
+    ...(candidate.features?.length ? { extraFeatures: candidate.features } : {}),
   });
   const brand = extracted.brand;
 

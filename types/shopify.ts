@@ -144,10 +144,16 @@ export interface ShopifyProduct {
   tags?: string[];
   // Extension fields
   inferred_fields?: string[];
+  /** Feature lists. The docs place them under `metadata` — see `metadata`. */
   unique_selling_point?: string;
   top_features?: string[];
   tech_specs?: string[];
   shared_attributes?: ShopifyAttribute[];
+  /** The documented home of the inferred feature lists. */
+  metadata?: {
+    top_features?: string[];
+    unique_selling_points?: string[];
+  };
 }
 
 export interface ShopifyCategory {

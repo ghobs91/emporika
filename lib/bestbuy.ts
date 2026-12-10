@@ -159,6 +159,10 @@ const BESTBUY_PRODUCT_SHOW = [
   'customerReviewAverage', 'customerReviewCount', 'shortDescription', 'longDescription',
   'manufacturer', 'modelNumber', 'upc', 'categoryPath', 'freeShipping',
   'inStoreAvailability', 'onlineAvailability',
+  // The detail table, feature bullets and physical properties are the only
+  // structured specs Best Buy publishes; `show` decides what comes back.
+  'details', 'features', 'color', 'height', 'width', 'depth', 'weight',
+  'warrantyLabor', 'warrantyParts', 'includedItemList',
 ].join(',');
 
 /**

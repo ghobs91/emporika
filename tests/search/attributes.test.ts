@@ -1,6 +1,7 @@
 // ── Product attribute extraction tests ─────────────────────────────────
 
 import { describe, it, expect } from 'vitest';
+import { withProductAttributes } from '@/types/unified';
 import {
   decodeHtmlEntities,
   descriptionToText,
@@ -245,7 +246,7 @@ describe('extractProductAttributes', () => {
     ]);
   });
 
-  it('does not fall back to title segments when the description has features', () => {
+  it('merges the title property segments a description does not repeat', () => {
     const extracted = extractProductAttributes({
       title: 'Roborock Q7 L5 Robot Vacuum and Mop Combo, 8,000Pa Suction',
       description: 'Brand: roborock\nFeatures: Self-emptying, Mop washing',
@@ -254,7 +255,12 @@ describe('extractProductAttributes', () => {
     expect(extracted.features).toEqual(
       expect.arrayContaining(['Self-emptying', 'Mop washing'])
     );
-    expect(extracted.features).not.toContain('8,000Pa Suction');
+    // The description never mentions suction, so the title's own statement of
+    // it is kept — with the thousands separator intact.
+    expect(extracted.features).toContain('8,000Pa Suction');
+    expect(extracted.features).not.toContain('000Pa Suction');
+    // The identity segment ("Robot Vacuum and Mop Combo") is not a property.
+    expect(extracted.features).not.toContain('Robot Vacuum and Mop Combo');
   });
 
   it('renders one casings for a brand the payloads spell three ways', () => {
@@ -286,6 +292,79 @@ describe('extractProductAttributes', () => {
     );
   });
 
+  it('reads a flattened Target spec table where labels sit above their values', () => {
+    // Verbatim shape from a Shopify external merchant (Target) description.
+    const description = [
+      'Overview',
+      '• Brand: eufy',
+      '• Model Name: E28',
+      '• Special Feature: Auto Mop Washing, Obstacle Avoidance, Self-Emptying',
+      '• Color: Black',
+      '• Surface Recommendation',
+      'Hard Floor, Carpet, Wood, Tile: Controller Type',
+      'App Control, Button Control, Voice Control',
+    ].join('\n');
+
+    const extracted = extractProductAttributes({ title: 'eufy Robot Vacuum E28', description });
+
+    expect(extracted.specifications).toEqual([
+      { label: 'Model Name', value: 'E28' },
+      { label: 'Special Feature', value: 'Auto Mop Washing, Obstacle Avoidance, Self-Emptying' },
+      { label: 'Color', value: 'Black' },
+      { label: 'Surface Recommendation', value: 'Hard Floor, Carpet, Wood, Tile' },
+      { label: 'Controller Type', value: 'App Control, Button Control, Voice Control' },
+    ]);
+    // A multi-value property yields one tag per value, never "Color: Black".
+    expect(extracted.features).toEqual([
+      'Auto Mop Washing',
+      'Obstacle Avoidance',
+      'Self-Emptying',
+      'Hard Floor',
+      'Carpet',
+      'Wood',
+      'Tile',
+      'App Control',
+      'Button Control',
+      'Voice Control',
+    ]);
+    expect(extracted.brand).toBe('Eufy');
+  });
+
+  it('keeps a dash inside a spec value when it does not open a label', () => {
+    const extracted = extractProductAttributes({
+      title: 'Roborock Qrevo',
+      description: 'Functions: Vacuuming and mopping - Suitable for hard floors and low-pile carpets',
+    });
+
+    expect(extracted.specifications).toEqual([
+      { label: 'Functions', value: 'Vacuuming and mopping - Suitable for hard floors and low-pile carpets' },
+    ]);
+    expect(extracted.features).toEqual([
+      'Vacuuming and mopping',
+      'Suitable for hard floors and low-pile carpets',
+    ]);
+  });
+
+  it('tags the title properties a description never repeats', () => {
+    const description = [
+      '• Brand: eufy',
+      '• Color: Black',
+      '• Surface Recommendation',
+      'Hard Floor, Carpet, Wood, Tile',
+    ].join('\n');
+
+    const extracted = extractProductAttributes({
+      title: 'eufy Robot Vacuum E28, Portable Carpet Deep Cleaner, HydroJet System with Roller Mop, 20,000 Pa Suction',
+      description,
+    });
+
+    // "20,000 Pa Suction" must survive the comma in the number.
+    expect(extracted.features).toContain('20,000 Pa Suction');
+    expect(extracted.features).toContain('HydroJet System with Roller Mop');
+    // Identity segments ("… Cleaner") are not properties.
+    expect(extracted.features).not.toContain('Portable Carpet Deep Cleaner');
+  });
+
   it('mines bullets that follow an empty Features label', () => {
     const description =
       'Brand: roborock\nColor: Black\nFeatures:\n• Dual anti-tangle brushes: prevents hair wrap\n' +
@@ -315,5 +394,34 @@ describe('extractProductAttributes', () => {
       description: '<p>Roborock Qrevo<br><b>Brand</b>: Roborock</p>',
     });
     expect(extracted.description).toBe('Roborock Qrevo\nBrand: Roborock');
+  });
+});
+
+describe('withProductAttributes', () => {
+  const base = {
+    id: 'shopify-1',
+    image: 'https://cdn.example/e28.jpg',
+    productUrl: 'https://www.target.com/p/e28',
+    source: 'shopify' as const,
+  };
+
+  it('decodes the entities a retailer title carries as markup', () => {
+    const product = withProductAttributes({
+      ...base,
+      name: 'DREAME Aqua10 Ultra Roller Robot Vacuum and Mop &amp; Self-Cleaning',
+    });
+
+    expect(product.name).toBe(
+      'DREAME Aqua10 Ultra Roller Robot Vacuum and Mop & Self-Cleaning'
+    );
+  });
+
+  it('leaves an ampersand that is already text alone', () => {
+    const product = withProductAttributes({
+      ...base,
+      name: 'Bed Bath & Beyond Robe',
+    });
+
+    expect(product.name).toBe('Bed Bath & Beyond Robe');
   });
 });

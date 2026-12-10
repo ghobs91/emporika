@@ -6,7 +6,7 @@ import type { EtsyShopListingWithAssociations } from './etsy';
 import type { AmazonItem, AmazonOfferListing } from './amazon';
 import type { LowesItem } from './lowes';
 import { lowesProductUrl } from '@/lib/lowes';
-import { extractProductAttributes } from '@/search/attributes';
+import { decodeHtmlEntities, extractProductAttributes } from '@/search/attributes';
 import type { ProductAttributes, ProductSpec } from '@/search/attributes';
 
 export type RetailerSource =
@@ -271,6 +271,11 @@ export function withProductAttributes(product: UnifiedProduct): UnifiedProduct {
   });
   return {
     ...product,
+    // Retailer titles carry HTML entities ("… Mop &amp; All-in-One"), which are
+    // markup, not the product's name.
+    name: /&(?:amp|#\d+|quot|apos|lt|gt|nbsp);/i.test(product.name)
+      ? decodeHtmlEntities(product.name)
+      : product.name,
     brand: product.brand ?? extracted.brand,
     shortDescription: extracted.description ?? product.shortDescription,
     specifications:

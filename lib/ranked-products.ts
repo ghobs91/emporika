@@ -1,4 +1,5 @@
 import type { RankedProduct } from '@/search/types';
+import { decodeHtmlEntities } from '@/search/attributes';
 import type { RetailerSource, UnifiedProduct } from '@/types/unified';
 import {
   isExternalShopifySellerId,
@@ -45,7 +46,11 @@ export function rankedProductToUnified(ranked: RankedProduct): UnifiedProduct {
 
   return {
     id: ranked.product.canonicalId,
-    name: ranked.product.title,
+    // Retailers leave markup in titles ("… Mop &amp; All-in-One"); the card and
+    // the modal both print this string, so decode it once here.
+    name: /&(?:amp|#\d+|quot|apos|lt|gt|nbsp);/i.test(ranked.product.title)
+      ? decodeHtmlEntities(ranked.product.title)
+      : ranked.product.title,
     price,
     originalPrice:
       listPrice !== undefined && price !== undefined && listPrice > price

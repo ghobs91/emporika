@@ -103,6 +103,43 @@ function classifyProviderError(error: unknown): ProviderUnavailability {
   };
 }
 
+/**
+ * Retailers publish their spec tables in three shapes: `{name, value}` pairs
+ * (Best Buy `details`), `Record<string, string>` maps (Walmart `attributes`) and
+ * name/value aspect arrays (eBay `localizedAspects`). All three become the same
+ * `{label, value}` list, so `extractProductAttributes` sees one input.
+ */
+function structuredSpecs(
+  entries:
+    | Record<string, unknown>
+    | Array<{ name?: string; label?: string; value?: unknown; values?: unknown }>
+    | null
+    | undefined
+): Array<{ label: string; value: string }> {
+  const specs: Array<{ label: string; value: string }> = [];
+  const push = (label: unknown, value: unknown) => {
+    const text = Array.isArray(value) ? value.filter(Boolean).join(', ') : value;
+    if (typeof label !== 'string' || typeof text !== 'string') return;
+    const cleanLabel = label.trim();
+    const cleanValue = text.trim();
+    if (!cleanLabel || !cleanValue) return;
+    specs.push({ label: cleanLabel, value: cleanValue });
+  };
+  if (Array.isArray(entries)) {
+    for (const entry of entries) push(entry.name ?? entry.label, entry.value ?? entry.values);
+  } else if (entries && typeof entries === 'object') {
+    for (const [label, value] of Object.entries(entries)) push(label, value);
+  }
+  return specs;
+}
+
+/** "Model Number: X" and friends come back as flat fields, not a table. */
+function flatSpecs(fields: Array<[string, unknown]>): Array<{ label: string; value: string }> {
+  return structuredSpecs(
+    Object.fromEntries(fields.filter(([, value]) => typeof value === 'string' && value.trim()))
+  );
+}
+
 // ── Walmart adapter ────────────────────────────────────────────────────
 
 const walmartAdapter: RetailerSearchProvider = {
@@ -134,8 +171,22 @@ const walmartAdapter: RetailerSearchProvider = {
           model: item.modelNumber,
         },
         title: item.name,
-        description: item.shortDescription,
-        brand: undefined, // Walmart API exposes no brand field — never fake it
+        // `longDescription` carries the spec table `shortDescription` only
+        // summarises, so it is the richer source for the attribute parser.
+        description: item.longDescription ?? item.shortDescription,
+        // The affiliate API does publish the merchant's brand (`brandName`);
+        // it is a field, not an inference, so it is safe to carry.
+        brand: item.brandName,
+        specifications: [
+          ...structuredSpecs(item.attributes),
+          ...flatSpecs([
+            ['Model Number', item.modelNumber],
+            ['Color', item.color],
+            ['Size', item.size],
+            ['Gender', item.gender],
+            ['Age Range', item.age],
+          ]),
+        ],
         categoryPath: item.categoryPath ? [item.categoryPath] : undefined,
         imageUrls: [item.largeImage, item.mediumImage, item.thumbnailImage].filter(Boolean) as string[],
         productUrl: item.productUrl,
@@ -151,7 +202,7 @@ const walmartAdapter: RetailerSearchProvider = {
         },
         rawFieldAvailability: {
           name: true, price: true, image: true, url: true,
-          brand: false, rating: !!item.customerRating,
+          brand: !!item.brandName, rating: !!item.customerRating,
           reviews: !!item.numReviews, description: !!item.shortDescription,
           upc: !!item.upc, shipping: true, availability: true,
         },
@@ -229,6 +280,22 @@ const bestbuyAdapter: RetailerSearchProvider = {
         title: item.name,
         description: item.shortDescription,
         brand: item.manufacturer,
+        specifications: [
+          ...structuredSpecs(item.details),
+          ...flatSpecs([
+            ['Model Number', item.modelNumber],
+            ['Color', item.color],
+            ['Height', item.height],
+            ['Width', item.width],
+            ['Depth', item.depth],
+            ['Weight', item.weight],
+            ['Warranty Labor', item.warrantyLabor],
+            ['Warranty Parts', item.warrantyParts],
+          ]),
+        ],
+        features: (item.features ?? [])
+          .map(entry => entry.feature?.trim())
+          .filter((feature): feature is string => !!feature),
         categoryPath: item.categoryPath?.map((c: { name: string }) => c.name),
         imageUrls: [item.largeFrontImage, item.image, item.mediumImage, item.thumbnailImage].filter(Boolean) as string[],
         productUrl: item.url,
@@ -490,6 +557,16 @@ const ebayAdapter: RetailerSearchProvider = {
           providerProductId: item.itemId,
           title: item.title,
           description: item.shortDescription,
+          // `brand` is an item aspect and `localizedAspects` is the whole table
+          // ("Color: Black", "Type: Robot vacuum"), so eBay listings no longer
+          // depend on the title for their properties.
+          brand: item.brand,
+          specifications: (item.localizedAspects ?? [])
+            .map(aspect => ({
+              label: aspect.localizedName ?? '',
+              value: (aspect.localizedValues ?? []).join(', '),
+            }))
+            .filter(aspect => aspect.label && aspect.value),
           categoryPath: item.categories?.map(c => c.categoryName),
           imageUrls: [
             item.image?.imageUrl,
@@ -622,6 +699,13 @@ const shopifyAdapter: RetailerSearchProvider = {
           title: product.title,
           description: product.description?.plain || product.description?.html,
           brand: undefined,
+          // The catalog extension marks these as inferred, but they are the
+          // merchant's own feature list — the only structured feature source
+          // Shopify publishes (there is no brand or spec table at all).
+          features: [
+            ...(product.metadata?.top_features ?? []),
+            ...(product.metadata?.unique_selling_points ?? []),
+          ].map(feature => feature.trim()).filter(Boolean),
           categoryPath: product.categories?.map((c: { value: string }) => c.value),
           imageUrls: product.media?.filter((m: { type: string }) => m.type === 'image').map((m: { url: string }) => m.url),
           productUrl: firstVariant?.url ?? product.url,

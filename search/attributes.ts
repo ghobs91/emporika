@@ -45,6 +45,8 @@ export interface ProductAttributeInput {
   brand?: string | null;
   /** Specs a provider publishes structurally (not inside the description). */
   extraSpecs?: ProductSpec[];
+  /** Features a provider publishes structurally (e.g. a feature bullet list). */
+  extraFeatures?: string[];
 }
 
 export interface ExtractedProductAttributes {
@@ -232,6 +234,8 @@ const SPEC_LABEL_VOCAB = /\b(brand|manufacturer|model|mpn|sku|upc|ean|gtin|color
  * when the label is a known specification name.
  */
 function isProsePair(label: string, value: string): boolean {
+  // Two sentences is a paragraph the retailer happened to write after a colon.
+  if (/\.\s+[A-Z]/.test(value)) return true;
   if (SPEC_LABEL_VOCAB.test(label)) return false;
   if (value.length <= 90 && !/[.!?]$/.test(value)) return false;
   return true;
@@ -241,12 +245,17 @@ function isPlausibleLabel(label: string): boolean {
   const trimmed = label.trim();
   if (trimmed.length < 2 || trimmed.length > MAX_SPEC_LABEL_LENGTH) return false;
   if (REJECTED_LABELS.has(trimmed.toLowerCase())) return false;
+  // A comma-separated list is a value ("Hard Floor, Carpet, Wood, Tile"),
+  // never a label — except where a retailer writes its whole table inline.
+  if (trimmed.includes(',')) return false;
   const words = trimmed.split(/\s+/);
   if (words.length > 8) return false;
-  // "Self-emptying base Technical Details" is a truncated heading, not a label.
-  if (/(?:technical\s+(?:details|specifications?)|specifications?|features?)$/i.test(trimmed)) {
-    return false;
-  }
+  // "Self-emptying base Technical Details" is a truncated heading, not a label;
+  // "Special Feature" is a real one, so only a multi-word lead is rejected.
+  const heading = /^(.*?)(?:technical\s+(?:details|specifications?)|specifications?|features?)$/i.exec(
+    trimmed
+  );
+  if (heading && heading[1].trim().split(/\s+/).filter(Boolean).length >= 2) return false;
   if (!/^[([{"']?[A-Z0-9]/.test(trimmed)) return false;
   // Short labels are written in sentence case by real retailers ("Product
   // type", "Suction power", "Battery life"); longer ones must be Title Case,
@@ -273,40 +282,97 @@ function cleanValue(value: string): string {
     : cleaned;
 }
 
+/** A line that is only a label ("Surface Recommendation") names the next line. */
+function isBareLabel(text: string): boolean {
+  const trimmed = text.replace(/^[\s•·:–—-]+/, '').trim();
+  if (!trimmed || trimmed.length > MAX_SPEC_LABEL_LENGTH || trimmed.includes(':')) return false;
+  if (!isPlausibleLabel(trimmed)) return false;
+  // Title Case only: "Hard Floor, Carpet, Wood, Tile" is a value, not a label.
+  return trimmed
+    .split(/\s+/)
+    .every((word) => /^[A-Z0-9]/.test(word) || SMALL_LABEL_WORDS.has(word.toLowerCase()));
+}
+
+/**
+ * Retailer tables flatten to one value per line, so a label can trail the value
+ * that precedes it: "Hard Floor, Carpet, Wood, Tile: Controller Type". The
+ * label belongs to the NEXT line, so it is lifted out and remembered.
+ */
+function splitTrailingLabel(text: string): { value: string; label: string } | undefined {
+  const match = /^(.*?):\s*([A-Z][A-Za-z0-9]*(?:\s+[A-Z][A-Za-z0-9&/.'’\-]*){0,3})$/.exec(
+    text.trim()
+  );
+  if (!match) return undefined;
+  const value = cleanValue(match[1]);
+  const label = match[2].trim();
+  if (!value || !isBareLabel(label)) return undefined;
+  return { value, label };
+}
+
+/** A `Label:` that opens a segment: the label ends at the first colon. */
+const LABEL_PREFIX = /^([A-Z][A-Za-z0-9 /&().'’+\-]{0,60}?):\s+/;
+
+/**
+ * Where the next `Label:` begins inside a value, if any. Retailers flatten a
+ * whole spec table onto one line ("Color: Black Weight: 12 lb"), so the value
+ * has to stop at the next label rather than run to the end of the text.
+ */
+function nextLabelIndex(text: string): number {
+  const pattern = /(?<=[^\s:])\s+(?=[A-Z][A-Za-z0-9]*(?:\s+[A-Z][A-Za-z0-9]*){0,3}:\s)/g;
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(text)) !== null) {
+    const label = /^([A-Z][A-Za-z0-9 /&().'’+\-]{0,60}?):/.exec(text.slice(match.index))?.[1];
+    if (label && isPlausibleLabel(label)) return match.index;
+  }
+  return -1;
+}
+
+/** Peel consecutive `Label: value` pairs off one separator-delimited segment. */
+function parseSegment(segment: string, bulletInitiated = false): ProductSpec[] {
+  const specs: ProductSpec[] = [];
+  let rest = segment.trim();
+  while (rest && specs.length < MAX_SPECS) {
+    const leading = LABEL_PREFIX.exec(rest);
+    if (!leading || !isPlausibleLabel(leading[1].trim())) break;
+    const label = leading[1].trim();
+    const after = rest.slice(leading[0].length);
+    const split = nextLabelIndex(after);
+    const value = cleanValue(split >= 0 ? after.slice(0, split) : after);
+    // A bullet is usually a feature sentence ("Dual anti-tangle brushes:
+    // prevents hair wrap"). It is only a spec when its label names a known
+    // specification — Target writes its whole table that way
+    // ("• Model Name: E28", "• Color: Black").
+    const bulletFeature =
+      bulletInitiated && specs.length === 0 && !(SPEC_LABEL_VOCAB.test(label) && value.length <= 80);
+    if (value && !bulletFeature && !isProsePair(label, value) && !SECTION_LABELS.test(label)) {
+      specs.push({ label, value });
+    }
+    rest = split >= 0 ? after.slice(split).trim() : '';
+  }
+  return specs;
+}
+
+/**
+ * A dash is a separator only where it introduces a label: it opens
+ * "Technical specifications: - Brand: roborock - Model: Q7 L5", but a dash
+ * inside a value ("Vacuuming and mopping - Suitable for hard floors") is part
+ * of the value and belongs to the feature splitter.
+ */
+const DASH_BEFORE_LABEL = /\s+[-–—]\s+(?=[A-Z][A-Za-z0-9 /&().'’+\-]{0,60}?:(?:\s|$))/g;
+
 /** Parse every `Label: value` pair out of one line of description text. */
 function parseSpecsFromLine(line: string): ProductSpec[] {
-  // A bullet ("• Dual anti-tangle brushes: prevents hair wrap") is a feature
-  // sentence, not a spec pair, so only line starts, semicolons, pipe/dash
-  // separators and double spaces can introduce a label.
-  const labelPattern =
-    /(^|[;|]\s*|\s+[-–—]\s+|\s{2,})([A-Z][A-Za-z0-9 /&().'’+\-]{0,60}?):\s+/g;
-  const matches: { label: string; index: number; valueStart: number }[] = [];
-
-  let match: RegExpExecArray | null;
-  while ((match = labelPattern.exec(line)) !== null) {
-    const label = match[2].trim();
-    if (isPlausibleLabel(label)) {
-      matches.push({
-        label,
-        index: match.index + match[1].length,
-        valueStart: labelPattern.lastIndex,
-      });
-      if (matches.length >= MAX_SPECS) break;
-    }
-  }
-
   const specs: ProductSpec[] = [];
-  for (let i = 0; i < matches.length; i += 1) {
-    const current = matches[i];
-    const next = matches[i + 1];
-    const rawValue = line.slice(
-      current.valueStart,
-      next ? next.index : line.length
-    );
-    const value = cleanValue(rawValue);
-    if (value && !isProsePair(current.label, value)) {
-      specs.push({ label: current.label, value });
-    }
+  const normalized = line.replace(DASH_BEFORE_LABEL, '; ');
+  const segments = normalized.split(/[;|•·]|\s{2,}/);
+  // The first segment that carries text was opened by a bullet when the line
+  // starts with one; splitting on the bullet leaves an empty leading segment.
+  let bulletPending = /^[\s]*[•·]/.test(line);
+  for (const segment of segments) {
+    if (!segment.trim()) continue;
+    specs.push(...parseSegment(segment, bulletPending));
+    bulletPending = false;
+    if (specs.length >= MAX_SPECS) break;
   }
   return specs;
 }
@@ -323,11 +389,14 @@ export function parseSpecifications(
   const specs: ProductSpec[] = [];
   const seen = new Set<string>();
 
-  const add = (spec: ProductSpec) => {
+  const add = (spec: ProductSpec, fromText = false) => {
     const label = cleanValue(spec.label);
     const value = cleanValue(spec.value);
     if (!label || !value || !isPlausibleLabel(label)) return;
     if (SECTION_LABELS.test(label)) return;
+    // A value the retailer wrote as a sentence is prose, not a spec — the
+    // `Label: value` shape is the same, the content is not.
+    if (fromText && isProsePair(label, value)) return;
     const key = specKey(label);
     if (seen.has(key)) return;
     seen.add(key);
@@ -338,8 +407,42 @@ export function parseSpecifications(
   for (const spec of extraSpecs) add(spec);
 
   if (descriptionText) {
-    for (const line of descriptionText.split('\n')) {
-      for (const spec of parseSpecsFromLine(line)) add(spec);
+    // A flattened table leaves the label on its own line and the value on the
+    // next one, so a label can be remembered for exactly one following line.
+    // That inference is only safe in a description that actually looks like a
+    // table — prose uses standalone short lines for headings, and
+    // "C28 Omni / Robot Vacuum Cleaner with Mop" is not a spec.
+    const tabular = (descriptionText.match(/^[\s]*[•·][^\n]*[A-Za-z]:\s/gm) ?? []).length >= 2;
+    let pendingLabel: string | undefined;
+    for (const rawLine of descriptionText.split('\n')) {
+      const line = rawLine.trim();
+      if (!line) continue;
+      if (pendingLabel) {
+        const trailing = splitTrailingLabel(line);
+        const value = trailing ? trailing.value : cleanValue(line);
+        const startsPair = LABEL_PREFIX.test(line);
+        if (!startsPair && value) {
+          add({ label: pendingLabel, value }, true);
+          pendingLabel = trailing ? trailing.label : undefined;
+          if (specs.length >= MAX_SPECS) break;
+          continue;
+        }
+        pendingLabel = undefined;
+      }
+      const parsed = parseSpecsFromLine(line);
+      if (parsed.length > 0) {
+        for (const spec of parsed) add(spec, true);
+      } else {
+        const trailing = splitTrailingLabel(line);
+        if (trailing) {
+          // "Hard Floor, Carpet, Wood, Tile: Controller Type" — the label
+          // belongs to the line below it, the value to the line above.
+          add({ label: trailing.label, value: trailing.value }, true);
+          pendingLabel = trailing.label;
+        } else if (tabular && isBareLabel(line)) {
+          pendingLabel = line;
+        }
+      }
       if (specs.length >= MAX_SPECS) break;
     }
   }
@@ -347,10 +450,15 @@ export function parseSpecifications(
   return specs.slice(0, MAX_SPECS);
 }
 
+/** Thousands separators are not list separators: "20,000 Pa" stays whole. */
+const NUMERIC_COMMA = '\u0000';
+
 function splitFeatureList(value: string): string[] {
   return value
+    // "20,000Pa" splits at the thousands separator as readily as "20,000 Pa".
+    .replace(/(\d),(?=\d{3}(?!\d))/g, `$1${NUMERIC_COMMA}`)
     .split(/[,;|•·\n]+/)
-    .map((part) => cleanValue(part))
+    .map((part) => cleanValue(part.split(NUMERIC_COMMA).join(',')))
     .filter((part) => part.length > 1);
 }
 
@@ -375,8 +483,10 @@ function extractTitleFeatures(
   const brandToken = brand ? brand.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim() : '';
   const features: string[] = [];
   const seen = new Set<string>();
-  for (const segment of title.split(/\s*[,|/]\s*|\s+[-–—]\s+/)) {
-    const value = cleanValue(segment).replace(/[.,;\s]+$/, '');
+  // "20,000 Pa Suction" is one segment; the comma is a thousands separator.
+  const protectedTitle = title.replace(/(\d),(?=\d{3}(?!\d))/g, `$1${NUMERIC_COMMA}`);
+  for (const rawSegment of protectedTitle.split(/\s*[,|/]\s*|\s+[-–—]\s+/)) {
+    const value = cleanValue(rawSegment.split(NUMERIC_COMMA).join(',')).replace(/[.,;\s]+$/, '');
     if (value.length < 3 || value.length > MAX_FEATURE_LENGTH) continue;
     // The segment naming the brand is the product, not one of its properties.
     if (brandToken && value.toLowerCase().includes(brandToken)) continue;
@@ -392,19 +502,94 @@ function extractTitleFeatures(
   return features;
 }
 
+/**
+ * Property nouns a title segment can end in and still be a feature rather than
+ * product identity: "HydroJet System with Roller Mop" states a mop, while
+ * "Robotic Vacuum Cleaner" only restates what the product is.
+ */
+const TITLE_PROPERTY_NOUN =
+  /\b(suction|mop|mop pad|brush|brushes|tank|bin|filter|battery|screen|display|heater|compressor|pump|fan|motor|nozzle|pad|wiper|laser|lidar|camera)$/i;
+
+/**
+ * Features a provider publishes as its own list (Best Buy `features`, Shopify
+ * `metadata.top_features`). They are the most reliable source, but they are
+ * written as marketing lines — "Duospiral detangle brush: Prevents hair
+ * entanglement, reducing maintenance frequency" — so a trailing sentence is
+ * dropped and only the named property is kept as a tag.
+ */
+function extractProviderFeatures(extraFeatures?: string[]): string[] {
+  const features: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of extraFeatures ?? []) {
+    const entry = cleanValue(raw).replace(/^[:\s]+/, '').trim();
+    if (entry.length <= 1) continue;
+    // "Duospiral detangle brush: Prevents hair entanglement" is a sentence
+    // about one property, so only the property is kept.
+    const sentence = /^(.{3,60}?):\s+\S.{19,}$/.exec(entry);
+    // A list ("App Control, Button Control") is several tags; a sentence with
+    // commas is one feature that happens to contain them, and splitting it
+    // would tag "stairs" and "upholstery".
+    const fragments = sentence
+      ? [sentence[1].trim()]
+      : entry.split(',').every((part) => part.trim().split(/\s+/).length <= 3)
+        ? entry.split(',')
+        : [entry];
+    for (const fragment of fragments) {
+      const tag = fragment.trim();
+      if (tag.length <= 1 || tag.length > MAX_FEATURE_LENGTH) continue;
+      const key = tag.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      features.push(tag);
+    }
+  }
+  return features;
+}
+
+/**
+ * Title segments that name a property the description never repeats. Real
+ * payloads: "…, 20,000 Pa Suction, Zero‑Tangling, …" and "… HydroJet System with
+ * Roller Mop" — the shopper reads those as features, so they are tagged even
+ * when the description already yielded tags.
+ */
+function titleFeaturesForMerge(
+  title: string | null | undefined,
+  brand: string | undefined,
+  existing: string[]
+): string[] {
+  const merged: string[] = [];
+  const seen = new Set(existing.map((feature) => feature.toLowerCase()));
+  for (const candidate of extractTitleFeatures(title, brand)) {
+    if (!TITLE_PROPERTY_NOUN.test(candidate.replace(/[.,;\s]+$/, ''))) continue;
+    const key = candidate.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    merged.push(candidate);
+    if (merged.length >= 3) break;
+  }
+  return merged;
+}
+
 function extractFeatureTags(
   specs: ProductSpec[],
   descriptionText?: string | null
 ): string[] {
   const features: string[] = [];
   const seen = new Set<string>();
+  const labelSet = new Set(specs.map((spec) => specKey(spec.label)));
 
   const add = (raw: string) => {
-    const value = cleanValue(raw);
+    const value = cleanValue(raw).replace(/^[:\s]+/, '');
     if (value.length <= 1 || value.length > MAX_FEATURE_LENGTH) return;
     if (/^[\d.,\s/-]+$/.test(value)) return;
+    // A bare label is a column header, not a property of the product.
+    if (labelSet.has(specKey(value))) return;
     const key = value.toLowerCase();
     if (seen.has(key)) return;
+    // "App Control, Button Control, Voice Control" restates three tags the
+    // specs already produced; the flattened table left it as one bullet.
+    const parts = splitFeatureList(value).map((part) => part.toLowerCase());
+    if (parts.length > 1 && parts.every((part) => seen.has(part))) return;
     seen.add(key);
     features.push(value);
   };
@@ -417,14 +602,22 @@ function extractFeatureTags(
     }
     if (BRAND_LABELS.test(label)) continue;
     if (!NON_FEATURE_LABEL.test(label)) {
-      // "Vacuuming and mopping - Suitable for hard floors" is two features.
-      for (const part of spec.value.split(/\s+[-–—]\s+/)) add(part);
+      // "Vacuuming and mopping - Suitable for hard floors" is two features,
+      // and "Hard Floor, Carpet, Wood, Tile" is four.
+      for (const part of spec.value.split(/\s+[-–—]\s+/)) {
+        for (const item of splitFeatureList(part)) add(item);
+      }
     }
     // "Mop Type" → "Roller Mop": the property name is part of the feature.
     // Only a single-word property expands — "Product type: Robot vacuum"
     // would otherwise become the nonsense tag "Robot vacuum Product".
     const base = label.replace(/\s*type$/, '');
-    if (base !== label && /^[a-z]+ type$/.test(label) && !GENERIC_TYPE_BASES.test(base)) {
+    if (
+      base !== label &&
+      /^[a-z]+ type$/.test(label) &&
+      !GENERIC_TYPE_BASES.test(base) &&
+      !/[,;|]/.test(spec.value)
+    ) {
       add(`${spec.value} ${base.charAt(0).toUpperCase()}${base.slice(1)}`);
     }
   }
@@ -505,6 +698,9 @@ function splitFeatureBullets(
       // but "Dual anti-tangle brushes: prevents hair wrap" is a real bullet.
       const pair = /^([A-Z][A-Za-z0-9 /&().'’+\-]{1,40}):\s+\S/.exec(part);
       if (pair && specLabels.has(pair[1].toLowerCase())) return false;
+      // A flattened table line ends with the next column's label.
+      const trailingLabel = /:\s*([A-Z][A-Za-z0-9 /&().'’+\-]{1,40})$/.exec(part);
+      if (trailingLabel && specLabels.has(trailingLabel[1].trim().toLowerCase())) return false;
       return true;
     });
 
@@ -630,10 +826,13 @@ export function extractProductAttributes(
   );
   // A title-only listing (common on eBay) still states its properties inline:
   // "… , 8000Pa Suction, Self-Emptying".
-  const describedFeatures = extractFeatureTags(specifications, description);
+  const describedFeatures = [
+    ...extractProviderFeatures(input.extraFeatures),
+    ...extractFeatureTags(specifications, description),
+  ];
   const features =
     describedFeatures.length > 0
-      ? describedFeatures
+      ? [...describedFeatures, ...titleFeaturesForMerge(input.title, brand, describedFeatures)]
       : extractTitleFeatures(input.title, brand);
 
   const attributes: ProductAttributes = {};
