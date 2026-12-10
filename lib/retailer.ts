@@ -5,7 +5,7 @@ export interface RetailerInfo {
   favicon: string;
 }
 
-/** Shared display metadata (name + favicon) for the six supported retailers. */
+/** Shared display metadata (name + favicon) for the supported retailers. */
 export function getRetailerInfo(source: RetailerSource): RetailerInfo {
   switch (source) {
     case 'walmart':
@@ -16,8 +16,6 @@ export function getRetailerInfo(source: RetailerSource): RetailerInfo {
       return { label: 'Best Buy', favicon: '/bestbuy-favicon.png' };
     case 'ebay':
       return { label: 'eBay', favicon: '/favicon-ebay.png' };
-    case 'costco':
-      return { label: 'Costco', favicon: '/costco-favicon.png' };
     case 'shopify':
       return { label: 'Shopify', favicon: '/shopify-logo.svg' };
     case 'etsy':

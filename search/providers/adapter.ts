@@ -24,7 +24,6 @@ import {
   precomputedTargetStats,
 } from '@/lib/target-precomputed';
 import { ebayAPI } from '@/lib/ebay';
-import { costcoAPI } from '@/lib/costco';
 import { searchShopifyWithExternalMerchants } from '@/lib/shopify';
 import { etsyAPI, isEtsyConfigured, isEtsyAuthError } from '@/lib/etsy';
 import {
@@ -543,98 +542,6 @@ const ebayAdapter: RetailerSearchProvider = {
         products: [],
         warnings: [message],
         partial: true,
-        metadata: {
-          receivedAt: nowISO(),
-          latencyMs: Math.round(performance.now() - start),
-          resultCount: 0,
-          appliedFilters: [],
-          unsupportedFilters: unsupported,
-        },
-      };
-    }
-  },
-};
-
-// ── Costco adapter ─────────────────────────────────────────────────────
-
-const costcoAdapter: RetailerSearchProvider = {
-  id: 'costco',
-  capabilities: getCapabilities('costco'),
-
-  async search(request: ProviderSearchRequest): Promise<ProviderSearchResult> {
-    const start = performance.now();
-    const unsupported: string[] = [];
-
-    if (request.categoryHints) unsupported.push('categoryHints');
-    if (request.preferredBrands) unsupported.push('preferredBrands');
-    if (request.excludedBrands) unsupported.push('excludedBrands');
-    if (request.minPrice) unsupported.push('minPrice');
-    if (request.maxPrice) unsupported.push('maxPrice');
-    if (request.destination) unsupported.push('destination');
-
-    try {
-      const response = await costcoAPI.searchProducts({
-        query: request.query,
-        rows: Math.min(request.resultLimit, 24),
-      });
-
-      const products: ProviderProductCandidate[] = (response.response?.docs || []).map(item => {
-        const price = item.item_location_pricing_salePrice ??
-          item.minSalePrice ?? item.maxSalePrice ?? 0;
-        const listPrice = item.item_location_pricing_listPrice;
-        const itemNumber = item.item_number || (item.id ? item.id.split('!')[0] : undefined);
-
-        return {
-          providerId: 'costco' as ProviderId,
-          providerProductId: itemNumber || `costco-${Math.random().toString(36).slice(2, 9)}`,
-          title: item.item_name || item.item_product_name || item.name || 'Untitled',
-          description: item.item_short_description || item.description,
-          imageUrls: [
-            item.item_collateral_primaryimage,
-            item.item_product_primary_image,
-            item.image,
-          ].filter(Boolean) as string[],
-          productUrl: itemNumber ? `https://www.costco.com/.product.${itemNumber}.html` : '#',
-          price: toMoney(price),
-          listPrice: listPrice && listPrice > price ? toMoney(listPrice) : undefined,
-          condition: 'new',
-          availability: (item.isItemInStock ?? item.item_buyable ?? item.item_product_buyable)
-            ? 'in_stock' : 'unknown',
-          rating: item.item_ratings ?? (item.item_review_ratings ? parseFloat(item.item_review_ratings) : undefined),
-          reviewCount: item.item_product_review_count ?? item.item_review_count,
-          rawFieldAvailability: {
-            name: true, price: true, image: true, url: true,
-            rating: !!(item.item_ratings || item.item_review_ratings),
-            reviews: !!(item.item_product_review_count || item.item_review_count),
-            availability: true,
-          },
-          sourceSearches: [request.query],
-        };
-      });
-
-      return {
-        providerId: 'costco',
-        query: request.query,
-        products,
-        warnings: [],
-        partial: false,
-        metadata: {
-          receivedAt: nowISO(),
-          latencyMs: Math.round(performance.now() - start),
-          resultCount: products.length,
-          appliedFilters: ['keyword'],
-          unsupportedFilters: unsupported,
-        },
-      };
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'Unknown error';
-      return {
-        providerId: 'costco',
-        query: request.query,
-        products: [],
-        warnings: [message],
-        partial: true,
-        unavailable: classifyProviderError(error),
         metadata: {
           receivedAt: nowISO(),
           latencyMs: Math.round(performance.now() - start),
@@ -1398,9 +1305,9 @@ const lowesAdapter: RetailerSearchProvider = {
 /**
  * Providers callable from the server. Back Market has no server adapter: it is
  * collected in the user's browser and arrives as pre-supplied results (see
- * `search/browser-providers.ts`). Target and Costco keep their server adapters
- * (used as a fallback and by /api/deals and /api/explore) even though the
- * browser is now their primary path. Slickdeals is excluded too: it is a deals
+ * `search/browser-providers.ts`). Target keeps its server adapter (used as a
+ * fallback and by /api/deals and /api/explore) even though the browser is now
+ * its primary path. Slickdeals is excluded too: it is a deals
  * RSS feed consumed by /api/deals, and has no product-search adapter at all.
  */
 export type ServerProviderId = Exclude<ProviderId, BrowserOnlyProviderId | 'slickdeals'>;
@@ -1411,7 +1318,6 @@ export const providerAdapters: Record<ServerProviderId, RetailerSearchProvider> 
   bestbuy: bestbuyAdapter,
   target: targetAdapter,
   ebay: ebayAdapter,
-  costco: costcoAdapter,
   shopify: shopifyAdapter,
   etsy: etsyAdapter,
   amazon: amazonAdapter,
@@ -1439,9 +1345,9 @@ export function getProvider(id: ServerProviderId): RetailerSearchProvider {
  * with credentials, plus browser-collected providers the caller actually
  * supplied listings for.
  *
- * Target and Costco are edge-blocked server-side, so configuring their env vars
- * only enables the *fallback* path. When the extension supplies their listings
- * they are available regardless of env — see `search/browser-providers.ts`.
+ * Target is edge-blocked server-side, so configuring its env vars only enables
+ * the *fallback* path. When the extension supplies its listings it is available
+ * regardless of env — see `search/browser-providers.ts`.
  * Target additionally has a server-side path that never touches the retailer's
  * edge: the locally built catalog index (`lib/target-index.ts`).
  */
@@ -1467,9 +1373,6 @@ export function getAvailableProviders(
   }
   if (process.env.EBAY_CLIENT_ID && process.env.EBAY_CLIENT_SECRET) {
     available.push('ebay');
-  }
-  if (process.env.COSTCO_COOKIES) {
-    available.push('costco');
   }
   // Etsy is a plain credentialed API: having the key is the whole condition.
   if (isEtsyConfigured()) {

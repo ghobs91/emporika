@@ -29,7 +29,6 @@ import {
   BROWSER_PROVIDER_IDS,
   isBrowserOnlyProvider,
   isBrowserProvider,
-  isBrowserFirstProvider,
   toProviderSearchResults,
 } from './browser-providers';
 import type { BrowserProviderId } from './browser-providers';
@@ -194,35 +193,6 @@ function partialResult(
 }
 
 /**
- * A browser-first retailer the extension could not collect. This is not a
- * "no matches" outcome — the shopper needs to know the retailer was skipped.
- */
-function browserUnavailableResult(
-  providerId: ProviderId,
-  query: string
-): ProviderSearchResult {
-  return {
-    providerId,
-    query,
-    products: [],
-    warnings: ['The browser extension returned no listings for this retailer.'],
-    partial: true,
-    unavailable: {
-      kind: 'browser_required',
-      detail:
-        'This retailer can only be searched from your browser. Install or reload the Emporika extension and try again.',
-    },
-    metadata: {
-      receivedAt: new Date().toISOString(),
-      latencyMs: 0,
-      resultCount: 0,
-      appliedFilters: [],
-      unsupportedFilters: [],
-    },
-  };
-}
-
-/**
  * Step 5: fan out to providers with bounded concurrency — outer limit over
  * providers (SEARCH_MAX_CONCURRENCY), inner limit per provider from its
  * declared maxConcurrentRequests capability. Variant-level failures become
@@ -271,19 +241,6 @@ async function searchProviders(
           ok: false,
           providerId,
           error: new Error('No browser results were supplied for this provider'),
-        };
-        onProviderDone?.(outcome);
-        return outcome;
-      }
-
-      // Target and Costco are edge-blocked server-side. If the extension was
-      // present but produced nothing for them, report the retailer as
-      // unavailable rather than spending a request the edge will reject anyway.
-      if (isBrowserFirstProvider(providerId) && browserResults) {
-        outcome = {
-          ok: true,
-          providerId,
-          results: [browserUnavailableResult(providerId, queryVariants[0]?.query ?? '')],
         };
         onProviderDone?.(outcome);
         return outcome;

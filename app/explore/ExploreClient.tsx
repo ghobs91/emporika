@@ -24,7 +24,7 @@ const BROWSE_CATEGORIES: ProductCategory[] = [
   'toys',
 ];
 
-const VALID_SOURCES: RetailerSource[] = ['walmart', 'bestbuy', 'target', 'ebay', 'costco', 'shopify', 'etsy', 'amazon', 'lowes'];
+const VALID_SOURCES: RetailerSource[] = ['walmart', 'bestbuy', 'target', 'ebay', 'shopify', 'etsy', 'amazon', 'lowes'];
 
 /** Strip the leading emoji from category names (e.g. "📱 Electronics"). */
 function cleanCategoryName(name: string): string {

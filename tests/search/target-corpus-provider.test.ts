@@ -118,10 +118,10 @@ describe('withTargetCorpus', () => {
   it('adds target into an existing payload', async () => {
     setTargetCorpusEnabled(true);
     const merged = await withTargetCorpus(
-      { providers: { costco: { providerId: 'costco' as const, query: 'usb cable', products: [] } } },
+      { providers: { backmarket: { providerId: 'backmarket' as const, query: 'usb cable', products: [] } } },
       'usb cable'
     );
-    expect(Object.keys(merged!.providers).sort()).toEqual(['costco', 'target']);
+    expect(Object.keys(merged!.providers).sort()).toEqual(['backmarket', 'target']);
   });
 
   it('creates the payload when the extension supplied nothing', async () => {

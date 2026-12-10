@@ -8,7 +8,7 @@ import { sanitizeVector } from '@/lib/taste/ledger';
 // ── Helpers ────────────────────────────────────────────────────────────
 
 const PROVIDER_IDS = [
-  'walmart', 'bestbuy', 'target', 'ebay', 'costco', 'shopify',
+  'walmart', 'bestbuy', 'target', 'ebay', 'shopify',
   'etsy', 'amazon', 'lowes', 'backmarket',
 ] as const;
 

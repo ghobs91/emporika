@@ -100,31 +100,6 @@ export const PROVIDER_CAPABILITIES: Record<ProviderId, ProviderCapabilities> = {
     ],
   },
 
-  costco: {
-    providerId: 'costco',
-    supportsKeywordSearch: true,
-    supportsCategorySearch: false,
-    supportsBrandFilters: false,
-    supportsPriceFilters: false,
-    supportsAvailabilityFilters: true,
-    supportsDestinationFiltering: false,
-    supportsVariantLookup: false,
-    supportsProductDetailLookup: false,
-    supportsGTINLookup: false,
-    supportsShippingData: false,
-    supportsPickupData: false,
-    supportsReturnPolicyData: false,
-    maxQueriesPerRequest: 5,
-    maxResultsPerQuery: 24,
-    maxConcurrentRequests: 1,
-    supportedCountries: ['US'],
-    notes: [
-      'Served by Costco\'s GRS (Google Retail Search) API at gdx-api.costco.com',
-      'The search endpoint is Kasada-guarded; the browser extension is the only working path',
-      'Filters are limited to ShipIt eligibility',
-    ],
-  },
-
   shopify: {
     providerId: 'shopify',
     supportsKeywordSearch: true,

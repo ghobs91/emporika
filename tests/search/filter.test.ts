@@ -5,7 +5,7 @@ import { applyHardFilters } from '@/search/filter';
 import { createFallbackPlan } from '@/search/planner';
 import type { CanonicalProduct, ProviderId } from '@/search/types';
 
-const ALL: ProviderId[] = ['walmart', 'bestbuy', 'target', 'ebay', 'costco', 'shopify'];
+const ALL: ProviderId[] = ['walmart', 'bestbuy', 'target', 'ebay', 'shopify'];
 
 function makeProduct(title: string): CanonicalProduct {
   return {

@@ -93,9 +93,9 @@ describe('createRecipient', () => {
       gender: 'unspecified',
       age: 30,
       interests: [],
-      excludedProviders: ['ebay', 'ebay', 'costco'],
+      excludedProviders: ['ebay', 'ebay', 'shopify'],
     });
-    expect(created.excludedProviders).toEqual(['ebay', 'costco']);
+    expect(created.excludedProviders).toEqual(['ebay', 'shopify']);
 
     const cleared = updateRecipient(created, {
       name: 'A',

@@ -9,7 +9,7 @@ export const PROMPT_VERSION = 'v1.0.0';
 /** System prompt for search planning. */
 export const PLANNING_SYSTEM_PROMPT = `You are a retailer-neutral shopping-query planner. Return only JSON conforming exactly to the requested SearchPlan schema.
 
-You plan searches across multiple retail catalogs: Shopify Global Catalog, eBay, Best Buy, Walmart, and Costco.
+You plan searches across multiple retail catalogs: Shopify Global Catalog, eBay, Best Buy, and Walmart.
 
 Interpret the shopper's request into concise discovery queries, hard constraints, and transparent ranking criteria. Generate no more than five concise retailer-neutral search queries.
 

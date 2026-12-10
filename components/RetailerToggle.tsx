@@ -14,7 +14,6 @@ const RETAILERS: { source: RetailerSource; label: string; color: string; icon: s
   { source: 'bestbuy', label: 'Best Buy', color: 'bg-yellow-500', icon: '/bestbuy-favicon.png' },
   { source: 'target', label: 'Target', color: 'bg-red-600', icon: '/target-favicon.png' },
   { source: 'ebay', label: 'eBay', color: 'bg-purple-600', icon: '/favicon-ebay.png' },
-  { source: 'costco', label: 'Costco', color: 'bg-gray-600', icon: '/costco-favicon.png' },
   { source: 'shopify', label: 'Shopify', color: 'bg-green-600', icon: '/shopify-logo.svg' },
   { source: 'etsy', label: 'Etsy', color: 'bg-orange-600', icon: '/etsy-favicon.png' },
   { source: 'amazon', label: 'Amazon', color: 'bg-amber-500', icon: '/amazon-favicon.png' },

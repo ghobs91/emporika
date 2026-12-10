@@ -3,7 +3,6 @@ import {
   BROWSER_PROVIDER_IDS,
   browserProviderPayloadSchema,
   browserResultsSchema,
-  isBrowserFirstProvider,
   isBrowserOnlyProvider,
   isBrowserProvider,
   toProviderSearchResults,
@@ -45,48 +44,31 @@ const results = () =>
 
 describe('browser provider identity', () => {
   it('exposes exactly the browser-collected providers', () => {
-    expect(BROWSER_PROVIDER_IDS).toEqual(['backmarket', 'target', 'costco']);
+    expect(BROWSER_PROVIDER_IDS).toEqual(['backmarket', 'target']);
   });
 
   it('narrows browser providers and rejects API-backed ones', () => {
     expect(isBrowserProvider('backmarket')).toBe(true);
     expect(isBrowserProvider('target')).toBe(true);
-    expect(isBrowserProvider('costco')).toBe(true);
     expect(isBrowserProvider('walmart')).toBe(false);
   });
 
-  // Three distinct routing states now:
+  // Two distinct routing states now:
   //   only   — no server adapter at all (Back Market)
-  //   first  — the retailer's edge blocks servers and nothing else works (Costco)
   //   server — the extension can collect it, but the server can answer too
   //            (Target, since its catalog is built from its own sitemap)
-  it('separates browser-only from browser-first from server-capable', () => {
+  it('separates browser-only from server-capable', () => {
     expect(isBrowserOnlyProvider('backmarket')).toBe(true);
     expect(isBrowserOnlyProvider('target')).toBe(false);
-    expect(isBrowserOnlyProvider('costco')).toBe(false);
-
-    // Costco is Kasada-blocked with no published equivalent, so the browser is
-    // the only working path.
-    expect(isBrowserFirstProvider('costco')).toBe(true);
-
-    // Target used to be here. Routing it browser-first meant a request with a
-    // non-empty extension payload short-circuited to "install the extension"
-    // while a working server backend sat unused.
-    expect(isBrowserFirstProvider('target')).toBe(false);
-    expect(isBrowserFirstProvider('backmarket')).toBe(false);
-    expect(isBrowserFirstProvider('walmart')).toBe(false);
+    expect(isBrowserOnlyProvider('walmart')).toBe(false);
   });
 
   it('classifies every browser provider into exactly one routing bucket', () => {
-    const buckets: Record<string, 'only' | 'first' | 'server'> = {};
+    const buckets: Record<string, 'only' | 'server'> = {};
     for (const id of BROWSER_PROVIDER_IDS) {
-      const only = isBrowserOnlyProvider(id);
-      const first = isBrowserFirstProvider(id);
-      // Never double-classified: that would route the same provider twice.
-      expect(only && first).toBe(false);
-      buckets[id] = only ? 'only' : first ? 'first' : 'server';
+      buckets[id] = isBrowserOnlyProvider(id) ? 'only' : 'server';
     }
-    expect(buckets).toEqual({ backmarket: 'only', costco: 'first', target: 'server' });
+    expect(buckets).toEqual({ backmarket: 'only', target: 'server' });
   });
 });
 
@@ -258,7 +240,7 @@ describe('result cache key', () => {
   });
 });
 
-// ── Target and Costco (browser-first) ──────────────────────────────────
+// ── Target (browser-collected) ────────────────────────────────────────
 
 const targetProduct = {
   providerProductId: 'target-1010046012',
@@ -275,27 +257,15 @@ const targetProduct = {
   availability: 'in_stock' as const,
 };
 
-const costcoProduct = {
-  providerProductId: '1646545',
-  title: 'Anker USB-C to USB-C Cable, 2-pack',
-  brand: 'Anker',
-  price: { amount: 17.99, currency: 'USD' },
-  condition: 'new' as const,
-  productUrl: 'https://www.costco.com/.product.1646545.html',
-  imageUrls: ['https://www.costco.com/wcsstore/a.jpg'],
-  availability: 'in_stock' as const,
-};
-
-const multiResults = () =>
+const targetResults = () =>
   browserResultsSchema.parse({
     providers: {
       target: { providerId: 'target', query: 'usb cable', products: [targetProduct] },
-      costco: { providerId: 'costco', query: 'usb cable', products: [costcoProduct] },
     },
   });
 
-describe('browser-first providers (Target, Costco)', () => {
-  it('accepts Target and Costco payloads', () => {
+describe('browser-collected Target', () => {
+  it('accepts a Target payload', () => {
     expect(
       browserProviderPayloadSchema.safeParse({
         providerId: 'target',
@@ -303,33 +273,21 @@ describe('browser-first providers (Target, Costco)', () => {
         products: [targetProduct],
       }).success
     ).toBe(true);
-    expect(
-      browserProviderPayloadSchema.safeParse({
-        providerId: 'costco',
-        query: 'usb cable',
-        products: [costcoProduct],
-      }).success
-    ).toBe(true);
   });
 
-  it('maps both retailers into pipeline candidates', () => {
-    const mapped = toProviderSearchResults(multiResults());
+  it('maps Target into pipeline candidates', () => {
+    const mapped = toProviderSearchResults(targetResults());
     expect(mapped.target?.products).toHaveLength(1);
-    expect(mapped.costco?.products).toHaveLength(1);
-    expect(mapped.costco?.products[0].providerId).toBe('costco');
     expect(mapped.target?.products[0].brand).toBe('Anker');
   });
 
-  it('keeps their condition as new rather than inheriting Back Market default', () => {
-    const mapped = toProviderSearchResults(multiResults());
+  it('keeps its condition as new rather than inheriting Back Market default', () => {
+    const mapped = toProviderSearchResults(targetResults());
     expect(mapped.target?.products[0].condition).toBe('new');
-    expect(mapped.costco?.products[0].condition).toBe('new');
   });
 
   it('reports per-provider unsupported filters', () => {
-    const mapped = toProviderSearchResults(multiResults());
-    // Costco's catalogue has no category facet we can push through the API.
-    expect(mapped.costco?.metadata.unsupportedFilters).toContain('categoryHints');
+    const mapped = toProviderSearchResults(targetResults());
     expect(mapped.target?.metadata.unsupportedFilters).not.toContain('categoryHints');
     expect(mapped.target?.metadata.unsupportedFilters).toContain('destination');
   });
@@ -353,6 +311,6 @@ describe('browser-first providers (Target, Costco)', () => {
   });
 
   it('leaves unavailable unset when the extension did succeed', () => {
-    expect(toProviderSearchResults(multiResults()).target?.unavailable).toBeUndefined();
+    expect(toProviderSearchResults(targetResults()).target?.unavailable).toBeUndefined();
   });
 });

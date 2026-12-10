@@ -279,8 +279,8 @@ describe('buildGiftBrief — existing guarantees', () => {
   });
 
   it('carries the recipient merchant exclusions', () => {
-    const brief = buildGiftBrief(recipient({ excludedProviders: ['ebay', 'costco'] }));
-    expect(brief.excludedProviders).toEqual(['ebay', 'costco']);
+    const brief = buildGiftBrief(recipient({ excludedProviders: ['ebay', 'shopify'] }));
+    expect(brief.excludedProviders).toEqual(['ebay', 'shopify']);
   });
 
   it('sorts intents by descending score with a stable id tiebreak', () => {

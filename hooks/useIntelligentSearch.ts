@@ -301,7 +301,7 @@ export function useIntelligentSearch() {
       maxResults: MAX_RESULTS,
     };
 
-    // Back Market, Target and Costco listings are collected in the user's own
+    // Back Market and Target listings are collected in the user's own
     // browser by the extension. Best-effort: no extension → the provider is
     // simply absent from the request and from the eligible set.
     const browserProviders = BROWSER_PROVIDER_IDS.filter(

@@ -5,7 +5,7 @@ import { createFallbackPlan, withCategoryIntent } from '@/search/planner';
 import { validatePlan } from '@/search/schemas';
 import type { ProviderId } from '@/search/types';
 
-const ALL: ProviderId[] = ['walmart', 'bestbuy', 'target', 'ebay', 'costco', 'shopify'];
+const ALL: ProviderId[] = ['walmart', 'bestbuy', 'target', 'ebay', 'shopify'];
 
 describe('createFallbackPlan condition defaults for browser providers', () => {
   it('allows refurbished listings when Back Market is available', () => {

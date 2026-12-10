@@ -2,8 +2,8 @@
 //
 // Two separate concerns share this file:
 //
-//  1. Regression tests for the bug where Target and Costco were silently
-//     dropped before any network call: `getAvailableProviders()` gated them on
+//  1. Regression tests for the bug where Target was silently dropped before
+//     any network call: `getAvailableProviders()` gated them on
 //     env vars that were not set, so the retailers vanished from every result
 //     set with no explanation.
 //
@@ -40,7 +40,6 @@ const KEYS = [
   'TARGET_INDEX_PATH',
   'EBAY_CLIENT_ID',
   'EBAY_CLIENT_SECRET',
-  'COSTCO_COOKIES',
   'SHOPIFY_AGENT_PROFILE',
   'SHOPIFY_CLIENT_ID',
   'ETSY_API_KEY',
@@ -69,18 +68,13 @@ describe('getAvailableProviders', () => {
   it('advertises browser-supplied retailers without any env configuration', () => {
     // This is the whole point of the browser channel: it must not depend on
     // server credentials that the retailer's edge no longer accepts anyway.
-    expect(getAvailableProviders(['costco'])).toEqual(['costco']);
+    expect(getAvailableProviders(['backmarket'])).toEqual(['backmarket']);
   });
 
   it('still advertises the server fallback path when its env is configured', () => {
-    process.env.COSTCO_COOKIES = 'BCO=opaque';
-    expect(getAvailableProviders()).toContain('costco');
-  });
-
-  it('does not duplicate a retailer supplied by both paths', () => {
-    process.env.COSTCO_COOKIES = 'BCO=opaque';
-    const available = getAvailableProviders(['costco']);
-    expect(available.filter((id) => id === 'costco')).toHaveLength(1);
+    process.env.EBAY_CLIENT_ID = 'client-id';
+    process.env.EBAY_CLIENT_SECRET = 'client-secret';
+    expect(getAvailableProviders()).toContain('ebay');
   });
 
   it('keeps browser-only retailers out of the server path', () => {
@@ -118,7 +112,7 @@ describe('disabled provider registry', () => {
   });
 
   it('leaves working retailers enabled', () => {
-    for (const id of ['walmart', 'bestbuy', 'ebay', 'costco', 'shopify', 'backmarket'] as const) {
+    for (const id of ['walmart', 'bestbuy', 'ebay', 'shopify', 'backmarket'] as const) {
       expect(isProviderDisabled(id)).toBe(false);
     }
   });
@@ -141,8 +135,8 @@ describe('disabled provider registry', () => {
 
   it('filters a list without reordering it', () => {
     expect(
-      withoutDisabledProviders(['walmart', 'target', 'costco', 'target', 'ebay'])
-    ).toEqual(['walmart', 'costco', 'ebay']);
+      withoutDisabledProviders(['walmart', 'target', 'bestbuy', 'target', 'ebay'])
+    ).toEqual(['walmart', 'bestbuy', 'ebay']);
   });
 
   it('is a no-op when nothing in the list is disabled', () => {

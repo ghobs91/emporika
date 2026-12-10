@@ -142,7 +142,6 @@ export default function ProductModal({ product, isOpen, onClose }: ProductModalP
       case 'target': return 'target-logo-bg';
       case 'bestbuy': return 'bg-yellow-500';
       case 'ebay': return 'bg-purple-600';
-      case 'costco': return 'bg-gray-600';
       case 'shopify': return 'bg-green-600';
       case 'lowes': return 'bg-blue-800';
       case 'backmarket': return 'bg-neutral-900';

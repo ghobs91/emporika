@@ -60,7 +60,6 @@ function SourceCoverage({ metadata }: { metadata: SearchMetadata }) {
     { id: 'bestbuy' as ProviderId, label: 'Best Buy' },
     { id: 'target' as ProviderId, label: 'Target' },
     { id: 'ebay' as ProviderId, label: 'eBay' },
-    { id: 'costco' as ProviderId, label: 'Costco' },
     { id: 'shopify' as ProviderId, label: 'Shopify' },
   ];
 

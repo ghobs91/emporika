@@ -1,9 +1,8 @@
-// ── Browser-supplied providers (Back Market, Target, Costco) ───────────
+// ── Browser-supplied providers (Back Market, Target) ───────────────────
 //
 // Some retailers cannot be searched from a server at all. Back Market exposes
-// no public search API; Target and Costco each answer server-side requests with
-// an edge bot challenge (HTTP 435 from PerimeterX on redsky.target.com, HTTP 403
-// from Varnish on search.costco.com — both verified).
+// no public search API; Target answers server-side requests with an edge bot
+// challenge (HTTP 435 from PerimeterX on redsky.target.com — verified).
 //
 // The fetch therefore happens in the *user's* own browser via the extension in
 // `extension/`, and the resulting listings are posted back to /api/search.
@@ -26,7 +25,7 @@ import type {
 // ── Provider identity ──────────────────────────────────────────────────
 
 /** Providers the web app may ask the extension for. */
-export const BROWSER_PROVIDER_IDS = ['backmarket', 'target', 'costco'] as const;
+export const BROWSER_PROVIDER_IDS = ['backmarket', 'target'] as const;
 
 export type BrowserProviderId = (typeof BROWSER_PROVIDER_IDS)[number];
 
@@ -40,22 +39,6 @@ export const BROWSER_ONLY_PROVIDER_IDS = [
 
 export type BrowserOnlyProviderId = (typeof BROWSER_ONLY_PROVIDER_IDS)[number];
 
-/**
- * Providers whose retailer rejects server requests at the edge, so the browser
- * is the only working path.
- *
- * Target used to be here. It is not any more: its Redsky API is PerimeterX
- * blocked, but the catalog is now built offline from Target's own sitemap
- * (`lib/target-index.ts`), so the server CAN answer and routing it to the
- * browser first made it report "install the extension" while a working backend
- * sat unused. Costco remains: Kasada has no equivalent published surface.
- */
-export const BROWSER_FIRST_PROVIDER_IDS = [
-  'costco',
-] as const satisfies readonly BrowserProviderId[];
-
-export type BrowserFirstProviderId = (typeof BROWSER_FIRST_PROVIDER_IDS)[number];
-
 /** True for any provider the extension can collect. */
 export function isBrowserProvider(id: ProviderId): id is BrowserProviderId {
   return (BROWSER_PROVIDER_IDS as readonly ProviderId[]).includes(id);
@@ -64,11 +47,6 @@ export function isBrowserProvider(id: ProviderId): id is BrowserProviderId {
 /** True for providers that have no server-side implementation whatsoever. */
 export function isBrowserOnlyProvider(id: ProviderId): id is BrowserOnlyProviderId {
   return (BROWSER_ONLY_PROVIDER_IDS as readonly ProviderId[]).includes(id);
-}
-
-/** True for providers whose server adapter is currently edge-blocked. */
-export function isBrowserFirstProvider(id: ProviderId): id is BrowserFirstProviderId {
-  return (BROWSER_FIRST_PROVIDER_IDS as readonly ProviderId[]).includes(id);
 }
 
 // ── Wire schemas (what the extension is allowed to send) ───────────────
@@ -210,15 +188,6 @@ const BROWSER_UNSUPPORTED_FILTERS: Record<BrowserProviderId, readonly string[]> 
     'maxPrice',
     'preferredBrands',
     'excludedBrands',
-    'destination',
-    'availabilityRequired',
-  ],
-  costco: [
-    'minPrice',
-    'maxPrice',
-    'preferredBrands',
-    'excludedBrands',
-    'categoryHints',
     'destination',
     'availabilityRequired',
   ],

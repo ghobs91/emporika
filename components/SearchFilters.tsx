@@ -678,7 +678,6 @@ const RETAILERS: {
   { source: 'bestbuy', label: 'Best Buy', icon: '/bestbuy-favicon.png' },
   { source: 'target', label: 'Target', icon: '/target-favicon.png' },
   { source: 'ebay', label: 'eBay', icon: '/favicon-ebay.png' },
-  { source: 'costco', label: 'Costco', icon: '/costco-favicon.png' },
   { source: 'shopify', label: 'Shopify', icon: '/shopify-logo.svg' },
   { source: 'lowes', label: 'Lowe\u2019s', icon: '/lowes-favicon.png' },
   { source: 'backmarket', label: 'Back Market', icon: '/backmarket-favicon.svg' },

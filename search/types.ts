@@ -8,7 +8,7 @@ import type { TasteVector } from '@/lib/taste/ledger';
 // ── Provider identity ──────────────────────────────────────────────────
 
 /** Providers that participate in federated search. Mirrors RetailerSource. */
-export type ProviderId = RetailerSource; // 'walmart' | 'bestbuy' | 'target' | 'ebay' | 'costco' | 'shopify'
+export type ProviderId = RetailerSource; // 'walmart' | 'bestbuy' | 'target' | 'ebay' | 'shopify'
 
 export type ProviderIdShopify = 'shopify_global_catalog';
 export type AllProviderId = ProviderId | ProviderIdShopify;

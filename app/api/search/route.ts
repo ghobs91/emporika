@@ -2,7 +2,6 @@ import { NextRequest, NextResponse } from 'next/server';
 import { walmartAPI } from '@/lib/walmart';
 import { bestBuyAPI } from '@/lib/bestbuy';
 import { ebayAPI } from '@/lib/ebay';
-import { costcoAPI } from '@/lib/costco';
 import { etsyAPI } from '@/lib/etsy';
 import { amazonAPI } from '@/lib/amazon';
 import { isLowesConfigured, lowesAPI } from '@/lib/lowes';
@@ -17,7 +16,6 @@ import {
   normalizeWalmartProduct, 
   normalizeBestBuyProduct, 
   normalizeEbayProduct,
-  normalizeCostcoProduct,
   normalizeEtsyProduct,
   normalizeAmazonProduct,
   normalizeLowesProduct,
@@ -46,7 +44,7 @@ function isValidOrder(value: string | null): value is ValidOrderValue {
 
 function parseSources(param: string | null): RetailerSource[] {
   const valid: RetailerSource[] = [
-    'walmart', 'bestbuy', 'target', 'ebay', 'costco', 'shopify', 'etsy', 'amazon', 'lowes', 'backmarket',
+    'walmart', 'bestbuy', 'target', 'ebay', 'shopify', 'etsy', 'amazon', 'lowes', 'backmarket',
   ];
   // Disabled retailers are never searched, even when a caller names them.
   const enabled = withoutDisabledProviders(valid);
@@ -55,7 +53,7 @@ function parseSources(param: string | null): RetailerSource[] {
     // an unconfigured provider would otherwise cost every legacy search a
     // guaranteed 401.
     return withoutDisabledProviders([
-      'walmart', 'bestbuy', 'target', 'ebay', 'costco', 'shopify', 'etsy', 'amazon',
+      'walmart', 'bestbuy', 'target', 'ebay', 'shopify', 'etsy', 'amazon',
       ...(isLowesConfigured() ? (['lowes'] as const) : []),
     ]);
   }
@@ -228,14 +226,6 @@ export async function GET(request: NextRequest) {
       : Promise.resolve(null);
     fetchers.push(ebayPromise);
 
-    const costcoPromise = sources.includes('costco')
-      ? costcoAPI.searchProducts({
-          query,
-          rows: itemsPerSource,
-        })
-      : Promise.resolve(null);
-    fetchers.push(costcoPromise);
-
     // Etsy is one of the few server-reachable retailers: its Open API v3 takes
     // a single `x-api-key` header and has no edge bot manager. The client does
     // two calls (search + image hydration) and degrades to image-less listings
@@ -276,7 +266,7 @@ export async function GET(request: NextRequest) {
       : Promise.resolve(null);
     fetchers.push(shopifyPromise);
 
-    const [walmartResult, bestBuyResult, targetResult, ebayResult, costcoResult, etsyResult, amazonResult, lowesResult, shopifyResult] =
+    const [walmartResult, bestBuyResult, targetResult, ebayResult, etsyResult, amazonResult, lowesResult, shopifyResult] =
       await Promise.allSettled(fetchers);
 
     const unifiedProducts: UnifiedProduct[] = [];
@@ -349,19 +339,6 @@ export async function GET(request: NextRequest) {
       } else {
         console.error('eBay API error:', result.status === 'rejected' ? result.reason : 'null result');
         sources_.ebay = { count: 0, error: result.status === 'rejected' ? result.reason?.message : 'Failed to fetch from eBay' };
-      }
-    }
-
-    // Process Costco results
-    if (sources.includes('costco')) {
-      const result = costcoResult as PromiseSettledResult<Awaited<ReturnType<typeof costcoAPI.searchProducts>>>;
-      if (result.status === 'fulfilled' && result.value) {
-        const products = result.value.response?.docs?.map(normalizeCostcoProduct) || [];
-        unifiedProducts.push(...products);
-        sources_.costco = { count: products.length };
-      } else {
-        console.error('Costco API error:', result.status === 'rejected' ? result.reason : 'null result');
-        sources_.costco = { count: 0, error: result.status === 'rejected' ? result.reason?.message : 'Failed to fetch from Costco' };
       }
     }
 
@@ -465,7 +442,6 @@ function interleaveProducts(products: UnifiedProduct[]): UnifiedProduct[] {
     bestbuy: products.filter(p => p.source === 'bestbuy'),
     target: products.filter(p => p.source === 'target'),
     ebay: products.filter(p => p.source === 'ebay'),
-    costco: products.filter(p => p.source === 'costco'),
     shopify: products.filter(p => p.source === 'shopify'),
     etsy: products.filter(p => p.source === 'etsy'),
     amazon: products.filter(p => p.source === 'amazon'),
@@ -476,7 +452,7 @@ function interleaveProducts(products: UnifiedProduct[]): UnifiedProduct[] {
   };
   
   const sources: RetailerSource[] = [
-    'walmart', 'bestbuy', 'target', 'ebay', 'costco', 'shopify', 'etsy', 'amazon', 'lowes', 'backmarket',
+    'walmart', 'bestbuy', 'target', 'ebay', 'shopify', 'etsy', 'amazon', 'lowes', 'backmarket',
   ];
   const result: UnifiedProduct[] = [];
   const maxLength = Math.max(...sources.map(s => sourceBuckets[s].length));

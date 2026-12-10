@@ -14,7 +14,6 @@ export const PROVIDER_IDS = [
   'bestbuy',
   'target',
   'ebay',
-  'costco',
   'shopify',
   'etsy',
   'amazon',

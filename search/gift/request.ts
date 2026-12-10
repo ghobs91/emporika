@@ -69,7 +69,7 @@ export const giftSearchRequestSchema = z.object({
     .optional(),
   /** Retailers to skip. Sent per request so the server holds no preferences. */
   excludedProviders: z
-    .array(z.enum(['walmart', 'bestbuy', 'target', 'ebay', 'costco', 'shopify', 'backmarket']))
+    .array(z.enum(['walmart', 'bestbuy', 'target', 'ebay', 'shopify', 'backmarket']))
     .optional(),
   /** Results per intent before the client ranks them locally. */
   resultsPerIntent: z.number().int().min(5).max(60).optional(),

@@ -3,7 +3,6 @@ import { classifyProductType } from '@/search/product-type';
 import { walmartAPI } from '@/lib/walmart';
 import { bestBuyAPI } from '@/lib/bestbuy';
 import { ebayAPI } from '@/lib/ebay';
-import { costcoAPI } from '@/lib/costco';
 import { etsyAPI } from '@/lib/etsy';
 import { amazonAPI } from '@/lib/amazon';
 import { isLowesConfigured, lowesAPI } from '@/lib/lowes';
@@ -17,7 +16,6 @@ import {
   normalizeWalmartProduct,
   normalizeBestBuyProduct,
   normalizeEbayProduct,
-  normalizeCostcoProduct,
   normalizeEtsyProduct,
   normalizeAmazonProduct,
   normalizeLowesProduct,
@@ -43,7 +41,7 @@ export const runtime = 'nodejs';
 export const maxDuration = 60;
 
 // Target is disabled — see search/providers/availability.ts.
-const ALL_SOURCES: RetailerSource[] = ['walmart', 'bestbuy', 'ebay', 'costco', 'shopify', 'etsy', 'amazon', 'lowes'];
+const ALL_SOURCES: RetailerSource[] = ['walmart', 'bestbuy', 'ebay', 'shopify', 'etsy', 'amazon', 'lowes'];
 /**
  * Sources the feed will actually query:
  *
@@ -128,16 +126,6 @@ async function fetchFromSource({ source, queries, merchantDomain }: SourceParams
       return results.flatMap((result) =>
         result.status === 'fulfilled'
           ? (result.value.itemSummaries || []).map(normalizeEbayProduct)
-          : []
-      );
-    }
-    case 'costco': {
-      const results = await Promise.allSettled(
-        queries.map((query) => withTimeout(costcoAPI.searchProducts({ query, rows: 24 }), 15000))
-      );
-      return results.flatMap((result) =>
-        result.status === 'fulfilled'
-          ? (result.value.response?.docs || []).map(normalizeCostcoProduct)
           : []
       );
     }

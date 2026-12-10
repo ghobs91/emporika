@@ -46,7 +46,7 @@ const cheap = () =>
 
 const popular = () =>
   offer({
-    providerId: 'costco',
+    providerId: 'shopify',
     providerProductId: 'c-1',
     title: 'Popular Entertainment Console Beta',
     price: { amount: 600, currency: 'USD' },

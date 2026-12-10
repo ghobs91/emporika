@@ -22,7 +22,6 @@ export const RETAILER_SOURCES = [
   'bestbuy',
   'target',
   'ebay',
-  'costco',
   'shopify',
   'etsy',
   'amazon',

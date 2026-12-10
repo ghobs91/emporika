@@ -7,7 +7,7 @@ import { describe, it, expect } from 'vitest';
 import { createFallbackPlan, resolveEligibleProviders } from '@/search/planner';
 import type { ProviderId, SearchPlan } from '@/search/types';
 
-const ALL: ProviderId[] = ['walmart', 'bestbuy', 'target', 'ebay', 'costco', 'shopify'];
+const ALL: ProviderId[] = ['walmart', 'bestbuy', 'target', 'ebay', 'shopify'];
 
 function makePlan(overrides: Partial<SearchPlan> = {}): SearchPlan {
   return {
@@ -39,11 +39,11 @@ describe('resolveEligibleProviders', () => {
     });
     const eligible = resolveEligibleProviders(
       plan,
-      { includedProviders: ['walmart', 'bestbuy', 'target', 'costco', 'shopify'] },
+      { includedProviders: ['walmart', 'bestbuy', 'target', 'shopify'] },
       ALL
     );
     expect(eligible).not.toContain('ebay');
-    expect(eligible).toHaveLength(5);
+    expect(eligible).toHaveLength(4);
   });
 
   it('re-includes a retailer the user selected even if the plan did not prefer it', () => {
@@ -60,14 +60,14 @@ describe('resolveEligibleProviders', () => {
 
   it('still applies plan-level and preference-level exclusions', () => {
     const plan = makePlan({
-      sourceStrategy: { searchMode: 'all_eligible', excludedProviders: ['costco'] },
+      sourceStrategy: { searchMode: 'all_eligible', excludedProviders: ['ebay'] },
     });
     const eligible = resolveEligibleProviders(
       plan,
       { includedProviders: ALL, excludedProviders: ['shopify'] },
       ALL
     );
-    expect(eligible).toEqual(['walmart', 'bestbuy', 'target', 'ebay']);
+    expect(eligible).toEqual(['walmart', 'bestbuy', 'target']);
   });
 
   it('caps preferred_only mode at 3 providers when there is no explicit selection', () => {
@@ -84,10 +84,10 @@ describe('resolveEligibleProviders', () => {
     });
     const eligible = resolveEligibleProviders(
       plan,
-      { includedProviders: ['walmart', 'target', 'ebay', 'costco'] },
+      { includedProviders: ['walmart', 'target', 'ebay', 'shopify'] },
       ALL
     );
-    expect(eligible).toEqual(['walmart', 'target', 'ebay', 'costco']);
+    expect(eligible).toEqual(['walmart', 'target', 'ebay', 'shopify']);
   });
 
   it('drops providers without credentials (not in availableProviders)', () => {
@@ -119,6 +119,6 @@ describe('createFallbackPlan', () => {
       excludedProviders: ['ebay'],
     });
     expect(plan.sourceStrategy.preferredProviders).not.toContain('ebay');
-    expect(plan.sourceStrategy.preferredProviders).toHaveLength(5);
+    expect(plan.sourceStrategy.preferredProviders).toHaveLength(4);
   });
 });

@@ -25,9 +25,9 @@ interface ProviderStatusBarProps {
  * filter, which was a status and which was an action. Coverage is a status: a
  * retailer name, a count, and colour only where something needs attention.
  *
- * `unavailable` is deliberately distinct from `count: 0`. Target and Costco are
+ * `unavailable` is deliberately distinct from `count: 0`. Target is
  * edge-blocked server-side and collected in the browser, so "the extension did
- * not supply them" is a configuration problem the shopper can act on, not an
+ * not supply it" is a configuration problem the shopper can act on, not an
  * absence of matching products.
  */
 export default function ProviderStatusBar({ statuses, streaming, showCounts = true }: ProviderStatusBarProps) {
