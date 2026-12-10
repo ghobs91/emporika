@@ -21,14 +21,14 @@ Emporika is a universal shopping search engine that federates product discovery 
 |------|---------|
 | `app/` | Next.js App Router pages and API routes (`app/page.tsx` = main search UI, `app/api/*/route.ts` = route handlers) |
 | `components/` | React UI components (SearchBar, ProductCard, filters, pagination, cart, trending, PWA) |
-| `search/` | Domain core: orchestrator, planner, schemas, normalize, entity-resolution, offer-normalize, filter, ranker, errors, telemetry, providers, plus the home-row pipeline (`product-type.ts`, `department.ts`, `diversity.ts`, `shopify-head.ts`, `bestbuy-recommendations.ts`) and personalisation (`recommendations/`) |
+| `search/` | Domain core: orchestrator, planner, schemas, normalize, entity-resolution, offer-normalize, filter, ranker, errors, telemetry, providers, `attributes.ts` (brand + property/feature extraction from retailer text), plus the home-row pipeline (`product-type.ts`, `department.ts`, `diversity.ts`, `shopify-head.ts`, `bestbuy-recommendations.ts`) and personalisation (`recommendations/`) |
 | `lib/` | Retailer API clients (`bestbuy.ts`, `ebay.ts`, `target.ts`, `walmart.ts`, `shopify.ts`, `lowes.ts`), `webllm/` adapters, `learning.ts` (on-device interest profile), `events/` (behavioural event log: server store + browser tracker + recent-seed ring) |
 | `hooks/` | `useIntelligentSearch.ts`, `useMerchantCheckout.ts`, `useTargetStore.ts` |
 | `context/` | `CartContext.tsx` (client-side cart state) |
 | `types/` | Retailer-specific type definitions (`unified.ts`, `cart.ts`, etc.) |
 | `tests/search/` | Vitest suites: `schemas`, `ranker`, `entity-resolution`, `provider-selection`, `product-type`, `department`, `diversity`, `covisitation`, `bandit`, `shopify-head`, `lowes-provider` |
 | `data/` | Runtime state, git-ignored: `data/events/` (JSONL behavioural event log) |
-| `scripts/` | `diagnose-ebay.mjs` (eBay integration diagnostics), `gift-learning-check.cjs` (real-browser check of per-recipient gift learning, needs `node scripts/...` against `npm run dev -- --port 3001`), `check-local-ai-model.mjs` (real-browser check that a page load downloads no model shards and the opt-in click does), `taste-retailer-check.cjs` (real-browser + real-provider check that a thumbs-down never becomes a retailer preference and only `sources=` removes a retailer; run against a live dev server: `node scripts/taste-retailer-check.cjs [baseUrl]`) |
+| `scripts/` | `diagnose-ebay.mjs` (eBay integration diagnostics), `gift-learning-check.cjs` (real-browser check of per-recipient gift learning, needs `node scripts/...` against `npm run dev -- --port 3001`), `check-local-ai-model.mjs` (real-browser check that a page load downloads no model shards and the opt-in click does), `taste-retailer-check.cjs` (real-browser + real-provider check that a thumbs-down never becomes a retailer preference and only `sources=` removes a retailer; run against a live dev server: `node scripts/taste-retailer-check.cjs [baseUrl]`), `product-attributes-check.mjs` (real-browser check that the modal prints the mined brand, the spec grid and the feature tags: `node scripts/product-attributes-check.mjs [baseUrl] [query]`) |
 | `public/` | Static assets, PWA icons, generated `sw.js` (git-ignored) |
 
 The `@/` import alias resolves to the repository root (see `tsconfig.json` `paths`).
@@ -73,6 +73,43 @@ The home rows are composed from per-row sources and then shaped, in this order:
 Behavioural events (`types/events.ts`, `lib/events/store.ts`, `app/api/events/route.ts`) are the training data for steps 4–5; `app/api/cron/rebuild-covisitation/route.ts` rebuilds the snapshot hourly. `lib/learning.ts` is a separate, on-device profile (brands, product types, price bands) with half-life decay, surfaced to the ranker as a small deterministic bonus never as a filter.
 
 Gift Genie learns **per recipient**, not per shopper: `lib/gift/ledger.ts` records every vote against six dimensions (interest, brand, product type, product kind, price band, search intent) and `lib/gift/rank.ts` scores all six back. The retailer is deliberately not one of them, and the same holds for the search-side taste ledger and `lib/learning.ts`: which retailers are searched is the shopper's own filter (`includedProviders` / `excludedProviders`), never a learned guess — a vote is about a product, not about who sold it. `productKind` comes from the shared taxonomy in `search/product-type.ts`, which is the axis that generalises across searches (a dismissed TV teaches nothing about headphones, but it does count against the next television). Affinity is a weighted mean over the dimensions that have evidence, softened by a fixed prior (`weightAffinity`), so one narrow signal cannot own the score. Hiding a search/kind/interest needs repeated downvotes (`SUPPRESSION_MIN_DOWNVOTES`) — demotion happens on the first vote. `lib/gift/explore.ts` reserves a few grid slots for kinds the recipient has never voted on, pinned per recipient per UTC day. Everything stays in `localStorage`; the recipient is never sent to a server.
+
+## Product attributes (brand, specs, features)
+
+Retailer payloads carry far more than a title and a price, and the description is
+not just modal copy: `search/attributes.ts` turns it into the product's own
+labels. It is a pure module (no imports from `search/types.ts` or
+`types/unified.ts`, to keep the dependency direction clean) and is called from
+`search/normalize.ts`, so every provider flows through one parser.
+
+- **Brand** comes from an explicit source only: the API's brand field, a
+  `Brand:`/`Manufacturer:` spec in the description, or a curated `KNOWN_BRANDS`
+  match (`search/deals/brands.ts`) that *starts* the title after
+  restored/renewed/refurbished/open-box qualifiers. The first word of a title is
+  never a brand — that rule stands (see commit 5d79174), so "Waterproof Robotic
+  Vacuum Cleaner" stays unbranded rather than becoming a "Waterproof" product.
+- **Specifications** are the `Label: value` pairs in the text (Walmart's
+  `Assembled Product Dimensions`, Best Buy's `Technical Details: - Weight: 8 lb`,
+  Shopify `Brand: roborock` blocks). Marketing headings that open a promo
+  sentence are rejected, `Features` bullets are mined instead, and the brand row
+  is dropped from the grid because the brand is rendered on its own line.
+- **Features** are the drillable properties — the `Features:` list, bulleted
+  feature sections, spec values, and `Mop Type: Roller` → "Roller Mop". A
+  title-only listing (common on eBay) falls back to its comma-separated
+  segments, so "… Mop Combo, 8000Pa Suction, Self-Emptying" still tags suction
+  and self-emptying. `search/ranker.ts` matches a query's requested features
+  against this text (stemmed token coverage), not against field names.
+- Everything is capped and deduped (`MAX_SPECS` 16, `MAX_FEATURES` 12), and the
+  description is trimmed to 1,600 characters with the trailing half-sentence
+  discarded. `attributes` is the flat slug map (`mop-type: roller`) for future
+  faceting.
+- The values travel `ProviderProductCandidate` → `NormalizedOffer` →
+  `CanonicalProduct` → `rankedProductToUnified` → `UnifiedProduct`, and the
+  modal shows brand, spec grid, feature chips and the retailer description
+  (`components/ProductModal.tsx`). The eight `types/unified.ts` normalizers and
+  the Shopify converter wrap their result in `withProductAttributes`, so a
+  retailer that returns no brand yet still gets one when its description states
+  it.
 
 ## Tracked searches and pull-to-refresh
 
