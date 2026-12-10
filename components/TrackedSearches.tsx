@@ -76,7 +76,7 @@ interface RailProps {
   onSelect: (product: UnifiedProduct) => void;
 }
 
-function TrackedSearchRail({ search, onSelect }: RailProps) {
+export function TrackedSearchRail({ search, onSelect }: RailProps) {
   const { saveSnapshot, untrack } = useTrackedSearches();
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -258,13 +258,17 @@ export default function TrackedSearches() {
           </h2>
           <Sparkles size={18} className="text-emerald-500" aria-hidden="true" />
         </div>
-        <Link
-          href="/search/results"
-          className="inline-flex items-center gap-1 text-sm font-medium text-gray-600 transition-colors hover:text-gray-900 dark:text-gray-300 dark:hover:text-white"
-        >
-          New search
-          <ArrowRight size={14} />
-        </Link>
+        <div className="flex shrink-0 items-center gap-4">
+          {/* The dock's heart opens the full shelf; this is the same door from
+              the home window, so the two never tell different stories. */}
+          <Link
+            href="/saved"
+            className="inline-flex items-center gap-1 text-sm font-medium text-gray-600 transition-colors hover:text-gray-900 dark:text-gray-300 dark:hover:text-white"
+          >
+            See all
+            <ArrowRight size={14} />
+          </Link>
+        </div>
       </div>
 
       {searches.map((search) => (

@@ -47,6 +47,9 @@ export default function Sidebar() {
   const isHome = pathname === '/';
   const isDeals = pathname === '/deals';
   const isGift = pathname === '/gift';
+  // The heart is the saved-search shelf, not a wishlist: it opens the tracked
+  // products the shopper pinned (`lib/tracked-searches.ts`).
+  const isSaved = pathname === '/saved';
 
   // The categories rail lives on the home feed, so from any other route the
   // button has to navigate first instead of silently scrolling nothing.
@@ -64,7 +67,7 @@ export default function Sidebar() {
     { key: 'gift', label: 'Gift Genie', icon: <Gift size={22} />, active: isGift, href: '/gift' },
     { key: 'categories', label: 'Categories', icon: <LayoutGrid size={22} />, onClick: goToCategories },
     { key: 'cart', label: 'Cart', icon: <ShoppingCart size={22} />, badge: itemCount, onClick: () => setIsOpen(true) },
-    { key: 'favorites', label: 'Favorites — coming soon', icon: <Heart size={22} />, disabled: true },
+    { key: 'favorites', label: 'Saved searches', icon: <Heart size={22} />, active: isSaved, href: '/saved' },
     { key: 'account', label: 'Account — coming soon', icon: <User size={22} />, disabled: true },
   ];
 
@@ -140,16 +143,16 @@ export default function Sidebar() {
           {itemCount > 0 && <CartBadge count={itemCount} />}
         </button>
 
-        {/* Favorites — placeholder */}
-        <button
-          type="button"
-          title="Favorites — coming soon"
-          aria-label="Favorites (coming soon)"
-          className={`${buttonBase} ${idleClass} opacity-60 cursor-not-allowed`}
-          disabled
+        {/* Saved searches — tracked products */}
+        <Link
+          href="/saved"
+          title="Saved searches"
+          aria-label="Saved searches"
+          aria-current={isSaved ? 'page' : undefined}
+          className={`${buttonBase} ${isSaved ? activeClass : idleClass}`}
         >
           <Heart size={22} />
-        </button>
+        </Link>
 
         {/* Account — placeholder */}
         <button
