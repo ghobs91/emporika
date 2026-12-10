@@ -92,41 +92,32 @@ export default function ProductModal({ product, isOpen, onClose }: ProductModalP
     return textarea.value;
   };
 
-  const formatDescription = (description: string): string | Array<{label: string, value: string}> => {
+  const formatDescription = (description: string): string => {
     if (!description) return '';
-    
-    // Decode HTML entities first
-    let formatted = decodeHtmlEntities(description);
-    
-    // Replace <B> tags with markdown-style emphasis and add line breaks
-    formatted = formatted
-      .replace(/<\/?B>/gi, '') // Remove <B> tags
-      .replace(/(<\/B>:?\s*)/gi, ': ') // Replace closing tags with colon and space
-      .replace(/\s+/g, ' ') // Normalize whitespace
+    // Descriptions arrive already plain-text from `search/attributes.ts`; this
+    // strips markup defensively for any producer that sends raw HTML, so the
+    // modal never shows `<b>` or `&amp;`.
+    return decodeHtmlEntities(
+      description
+        .replace(/<br\s*\/?>/gi, '\n')
+        .replace(/<\/(p|div|li)>/gi, '\n')
+        .replace(/<[^>]+>/g, ' ')
+    )
+      .replace(/[ \t]+/g, ' ')
       .trim();
-    
-    // Split by common patterns that indicate new specifications
-    // Look for patterns like "Label: value Label: value"
-    const specPattern = /([A-Za-z\s\(\)\/\-]+):\s*([^:]+?)(?=\s+[A-Za-z\s\(\)\/\-]+:|$)/g;
-    const matches = [...formatted.matchAll(specPattern)];
-    
-    if (matches.length > 3) {
-      // If we have multiple specifications, format them as a list
-      return matches
-        .map(match => {
-          const label = match[1].trim();
-          const value = match[2].trim();
-          return { label, value };
-        })
-        .filter(spec => spec.label && spec.value);
-    }
-    
-    // Otherwise return the cleaned text as-is
-    return formatted;
   };
 
-  const descriptionData = product.shortDescription ? formatDescription(product.shortDescription) : null;
-  const isSpecsList = Array.isArray(descriptionData);
+  // Properties mined from the retailer's description (see
+  // `search/attributes.ts`) are the structured view; the description below
+  // stays the retailer's own prose. The old regex guessed specs out of prose
+  // and rarely found more than three, which is why this grid was almost never
+  // shown.
+  const specifications = product.specifications ?? [];
+  // The description's feature tags, deduped and capped by `search/attributes`.
+  const featureTags = (product.features ?? []).slice(0, 8);
+  const descriptionText = product.shortDescription
+    ? formatDescription(product.shortDescription)
+    : undefined;
 
   const discount = product.originalPrice && typeof product.price === 'number' && product.originalPrice > product.price
     ? Math.round(((product.originalPrice - product.price) / product.originalPrice) * 100)
@@ -367,6 +358,12 @@ export default function ProductModal({ product, isOpen, onClose }: ProductModalP
               <h2 className="text-2xl font-semibold text-gray-900 dark:text-gray-100 mb-2">
                 {decodeHtmlEntities(product.name)}
               </h2>
+
+              {product.brand && (
+                <p className="text-sm text-gray-500 dark:text-gray-400 mb-2">
+                  Brand: <span className="font-medium text-gray-700 dark:text-gray-300">{product.brand}</span>
+                </p>
+              )}
               
               {product.customerRating && (
                 <div className="flex items-center gap-2 mb-3">
@@ -453,29 +450,56 @@ export default function ProductModal({ product, isOpen, onClose }: ProductModalP
               </div>
             )}
 
-            {/* Description */}
-            {product.shortDescription && descriptionData && (
-              <div className="space-y-2">
-                <h3 className="text-sm font-semibold text-gray-900 dark:text-gray-100">
-                  {isSpecsList ? 'Specifications' : 'Description'}
-                </h3>
-                {isSpecsList ? (
-                  <div className="grid grid-cols-1 gap-2 max-h-64 overflow-y-auto">
-                    {(descriptionData as Array<{label: string, value: string}>).map((spec, idx) => (
-                      <div key={idx} className="flex flex-col sm:flex-row sm:gap-2 text-sm">
-                        <span className="font-medium text-gray-700 dark:text-gray-300 min-w-[140px]">
-                          {spec.label}:
-                        </span>
-                        <span className="text-gray-600 dark:text-gray-400">
-                          {spec.value}
-                        </span>
-                      </div>
-                    ))}
+            {/* Specifications + Description */}
+            {(specifications.length > 0 || featureTags.length > 0 || descriptionText) && (
+              <div className="space-y-3">
+                {specifications.length > 0 && (
+                  <div className="space-y-2">
+                    <h3 className="text-sm font-semibold text-gray-900 dark:text-gray-100">
+                      Specifications
+                    </h3>
+                    <div className="grid grid-cols-1 gap-2 max-h-64 overflow-y-auto">
+                      {specifications.map((spec, idx) => (
+                        <div key={`${spec.label}-${idx}`} className="flex flex-col sm:flex-row sm:gap-2 text-sm">
+                          <span className="font-medium text-gray-700 dark:text-gray-300 min-w-[140px]">
+                            {spec.label}:
+                          </span>
+                          <span className="text-gray-600 dark:text-gray-400">
+                            {spec.value}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
                   </div>
-                ) : (
-                  <p className="text-sm text-gray-600 dark:text-gray-400 leading-relaxed">
-                    {descriptionData as string}
-                  </p>
+                )}
+
+                {featureTags.length > 0 && (
+                  <div className="space-y-2">
+                    <h3 className="text-sm font-semibold text-gray-900 dark:text-gray-100">
+                      Features
+                    </h3>
+                    <div className="flex flex-wrap gap-1.5">
+                      {featureTags.map((feature) => (
+                        <span
+                          key={feature}
+                          className="rounded-full bg-gray-100 px-2.5 py-1 text-xs text-gray-700 dark:bg-white/10 dark:text-gray-300"
+                        >
+                          {feature}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {descriptionText && (
+                  <div className="space-y-2">
+                    <h3 className="text-sm font-semibold text-gray-900 dark:text-gray-100">
+                      Description
+                    </h3>
+                    <p className="text-sm text-gray-600 dark:text-gray-400 leading-relaxed whitespace-pre-line">
+                      {descriptionText}
+                    </p>
+                  </div>
                 )}
               </div>
             )}
