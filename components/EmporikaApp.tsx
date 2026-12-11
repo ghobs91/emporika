@@ -354,10 +354,24 @@ export default function EmporikaApp() {
     );
   };
 
-  const handleSourcesChange = (next: RetailerSource[]) => {
+  /**
+   * Filter and retailer edits are two halves of one URL write. The URL is the
+   * only state, so a caller that changes both (a store click that clears a
+   * merchant narrowing in the same gesture) passes both — otherwise the second
+   * write re-applies the state the first one just replaced.
+   */
+  const handleSourcesChange = (
+    next: RetailerSource[],
+    nextFilters?: ProductFilters
+  ) => {
     setCurrentPage(1);
     syncUrl(
-      { query: searchQuery, filters, sources: next, sort: sortBy },
+      {
+        query: searchQuery,
+        filters: nextFilters ?? filters,
+        sources: next,
+        sort: sortBy,
+      },
       'replace'
     );
   };

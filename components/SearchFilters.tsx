@@ -19,6 +19,8 @@ import {
   getFeatureFacets,
   getMerchantFacets,
   formatPriceBucketLabel,
+  pickStoreSelection,
+  toggleStoreSelection,
 } from '@/lib/filters';
 
 const CONDITION_LABELS: Record<string, string> = {
@@ -37,7 +39,12 @@ interface SearchFiltersProps {
   filters: ProductFilters;
   onChange: (filters: ProductFilters) => void;
   selectedSources?: RetailerSource[];
-  onSourcesChange?: (sources: RetailerSource[]) => void;
+  /**
+   * Change the retailer set. Pass `filters` when the same gesture also edits a
+   * store filter ("All stores" clears a merchant narrowing): the URL is the
+   * single source of truth, so both halves have to travel in one write.
+   */
+  onSourcesChange?: (sources: RetailerSource[], filters?: ProductFilters) => void;
   /** Provided by the mobile drawer; renders the sticky Reset / Done footer. */
   onClose?: () => void;
 }
@@ -57,19 +64,21 @@ const PILL_OFF =
 
 interface PillProps {
   active: boolean;
-  onClick: () => void;
+  onClick: (event: React.MouseEvent<HTMLButtonElement>) => void;
   children: React.ReactNode;
   count?: number;
   label?: string;
+  title?: string;
 }
 
-function Pill({ active, onClick, children, count, label }: PillProps) {
+function Pill({ active, onClick, children, count, label, title }: PillProps) {
   return (
     <button
       type="button"
       onClick={onClick}
       aria-pressed={active}
       aria-label={label}
+      title={title}
       className={`${PILL_BASE} ${active ? PILL_ON : PILL_OFF}`}
     >
       {children}
@@ -180,10 +189,19 @@ export default function SearchFilters({
   const selectedEnabled = (selectedSources ?? []).filter((source) =>
     enabledRetailerIds.includes(source)
   );
-  const allSelected =
+  const allRetailersSelected =
     !!selectedSources &&
     enabledRetailerIds.length > 0 &&
     enabledRetailerIds.every((id) => selectedEnabled.includes(id));
+
+  // Stores are one section now, so "All stores" means no store restriction at
+  // all: every retailer plus no merchant narrowing.
+  const selectedMerchants = filters.merchants ?? [];
+  const allStores = allRetailersSelected && selectedMerchants.length === 0;
+
+  /** Modifier click = add/remove one store; a plain click narrows to it. */
+  const isAdditiveClick = (event: React.MouseEvent<HTMLButtonElement>) =>
+    event.shiftKey || event.metaKey || event.ctrlKey || event.altKey;
 
   const setPriceRange = (nextMin: number, nextMax: number) => {
     if (!priceBounds) return;
@@ -209,9 +227,11 @@ export default function SearchFilters({
 
   const resetAll = () => {
     onChange({});
-    // "Reset" clears the whole panel, retailer selection included.
+    // "Reset" clears the whole panel, retailer selection included. The empty
+    // filter set rides along with the store reset: two separate URL writes
+    // would let the second one re-apply the filters the first one cleared.
     if (selectedSources && onSourcesChange) {
-      onSourcesChange(enabledRetailerIds);
+      onSourcesChange(enabledRetailerIds, {});
     }
   };
 
@@ -255,6 +275,129 @@ export default function SearchFilters({
       </div>
 
       <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-5 pb-4">
+        {/* Stores lead the panel: where a product comes from is the first
+            cut a shopper makes, and it is the one they change most often. */}
+        {selectedSources && onSourcesChange && (
+          <Section title="Stores">
+            {/* One section, one pill list: the retailers we federate and the
+                Shopify merchants selling here are the same question to a
+                shopper — "which store is this from?" */}
+            <div className="flex flex-wrap gap-2">
+              <Pill
+                active={allStores}
+                onClick={() => {
+                  // One write: restoring every store also drops a merchant
+                  // narrowing, so the two cannot be applied separately.
+                  onSourcesChange(
+                    enabledRetailerIds,
+                    selectedMerchants.length > 0
+                      ? { ...filters, merchants: undefined }
+                      : undefined
+                  );
+                }}
+              >
+                All stores
+              </Pill>
+              {ENABLED_RETAILERS.map((retailer) => {
+                const active = selectedEnabled.includes(retailer.source);
+                return (
+                  <Pill
+                    key={retailer.source}
+                    active={active}
+                    label={retailer.label}
+                    title="Show only this store (click again for all stores; Shift-click to add or remove it)"
+                    onClick={(event) => {
+                      // The picker has no checkboxes, so a plain click is the
+                      // whole gesture: narrow to this store, or step back out
+                      // of that narrow view. Sets are built with the modifier.
+                      if (isAdditiveClick(event)) {
+                        const next = toggleStoreSelection(
+                          selectedEnabled,
+                          retailer.source
+                        );
+                        // Never leave the result set with zero stores.
+                        onSourcesChange(
+                          next.length > 0 ? next : [retailer.source]
+                        );
+                        return;
+                      }
+                      onSourcesChange(
+                        pickStoreSelection(
+                          selectedEnabled,
+                          retailer.source,
+                          enabledRetailerIds
+                        )
+                      );
+                    }}
+                  >
+                    <Image
+                      src={retailer.icon}
+                      alt=""
+                      width={13}
+                      height={13}
+                      className={`rounded-sm shrink-0 ${active ? '' : 'opacity-70'}`}
+                      unoptimized
+                    />
+                    {retailer.label}
+                  </Pill>
+                );
+              })}
+              {merchantFacets.slice(0, 20).map((facet) => {
+                const active = selectedMerchants.includes(facet.value);
+                const favicon = getMerchantFavicon(facet.value, facet.domain);
+                return (
+                  <Pill
+                    key={`merchant:${facet.value}`}
+                    active={active}
+                    count={facet.count}
+                    // A store reached through Shopify's catalog sits next to the
+                    // retailer of the same name (a "Lowe's" storefront beside
+                    // Lowe's own listings), so the channel is part of its name
+                    // here — two identical buttons would be ambiguous aloud.
+                    label={`${facet.value} (Shopify store)`}
+                    title={`Show only ${facet.value} — sold via Shopify (click again for all stores; Shift-click to add or remove it)`}
+                    onClick={(event) => {
+                      // Same gesture as a retailer pill; an empty merchant list
+                      // means "no merchant restriction", i.e. all stores.
+                      const next = isAdditiveClick(event)
+                        ? toggleStoreSelection(selectedMerchants, facet.value)
+                        : pickStoreSelection(selectedMerchants, facet.value, []);
+                      onChange({
+                        ...filters,
+                        merchants: next.length > 0 ? next : undefined,
+                      });
+                    }}
+                  >
+                    {favicon ? (
+                      // The storefront's own icon; the host comes from the
+                      // payload, so it is not a configured next/image domain.
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img
+                        src={favicon}
+                        alt=""
+                        width={13}
+                        height={13}
+                        loading="lazy"
+                        className={`shrink-0 rounded-sm ${active ? '' : 'opacity-70'}`}
+                        onError={(event) => {
+                          event.currentTarget.style.display = 'none';
+                        }}
+                      />
+                    ) : null}
+                    {facet.value}
+                  </Pill>
+                );
+              })}
+            </div>
+            <p className="mt-3 text-[11px] leading-relaxed text-gray-400 dark:text-gray-500">
+              Click a store to show only it, or again for all stores.
+              <span className="hidden sm:inline">
+                {' '}Shift-click to add or remove one store.
+              </span>
+            </p>
+          </Section>
+        )}
+
         {/* Quick toggles — the fastest way to cut a result set down */}
         <section className="pt-3 pb-4">
           <div className="flex flex-wrap gap-2">
@@ -400,83 +543,6 @@ export default function SearchFilters({
           </div>
         </Section>
 
-        {selectedSources && onSourcesChange && (
-          <Section title="Stores">
-            <div className="flex flex-wrap gap-2">
-              <Pill
-                active={allSelected}
-                onClick={() => onSourcesChange(enabledRetailerIds)}
-              >
-                All stores
-              </Pill>
-              {ENABLED_RETAILERS.map((retailer) => {
-                const active = selectedEnabled.includes(retailer.source);
-                return (
-                  <Pill
-                    key={retailer.source}
-                    active={active}
-                    onClick={() => {
-                      const next = active
-                        ? selectedEnabled.filter((s) => s !== retailer.source)
-                        : [...selectedEnabled, retailer.source];
-                      // Never leave the result set with zero stores.
-                      onSourcesChange(next.length > 0 ? next : [retailer.source]);
-                    }}
-                  >
-                    <Image
-                      src={retailer.icon}
-                      alt=""
-                      width={13}
-                      height={13}
-                      className={`rounded-sm shrink-0 ${active ? '' : 'opacity-70'}`}
-                      unoptimized
-                    />
-                    {retailer.label}
-                  </Pill>
-                );
-              })}
-            </div>
-            {merchantFacets.length > 0 && (
-              <div className="mt-4 border-t border-gray-100 pt-4 dark:border-[#3a3a3a]">
-                <p className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-gray-400 dark:text-gray-400">
-                  Merchants selling here
-                </p>
-                <div className="flex flex-wrap gap-2">
-                  {merchantFacets.slice(0, 20).map((facet) => {
-                    const active = (filters.merchants ?? []).includes(facet.value);
-                    const favicon = getMerchantFavicon(facet.value, facet.domain);
-                    return (
-                      <Pill
-                        key={facet.value}
-                        active={active}
-                        count={facet.count}
-                        onClick={() => toggleFacet('merchants', facet.value)}
-                      >
-                        {favicon ? (
-                          // The storefront's own icon; the host comes from the
-                          // payload, so it is not a configured next/image domain.
-                          // eslint-disable-next-line @next/next/no-img-element
-                          <img
-                            src={favicon}
-                            alt=""
-                            width={13}
-                            height={13}
-                            loading="lazy"
-                            className={`shrink-0 rounded-sm ${active ? '' : 'opacity-70'}`}
-                            onError={(event) => {
-                              event.currentTarget.style.display = 'none';
-                            }}
-                          />
-                        ) : null}
-                        {facet.value}
-                      </Pill>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-          </Section>
-        )}
       </div>
 
       {/* Sticky footer — mobile drawer only */}

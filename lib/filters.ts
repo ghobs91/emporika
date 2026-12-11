@@ -389,6 +389,44 @@ export function getConditionFacets(products: UnifiedProduct[]): FacetValue[] {
   return countFacet(products, (product) => product.condition);
 }
 
+// ── Store selection ───────────────────────────────────────────────────
+// Stores are one group and the pills are the whole interaction (no
+// checkboxes, no "apply"), so a single click has to be able to mean "only
+// this store" without the shopper switching six other pills off first.
+
+/**
+ * Plain click on a store pill.
+ *
+ * A store that is not the only selection becomes the only selection; clicking
+ * the store that is already the only one goes back to the full set (`all`),
+ * which for merchants is an empty list = no merchant restriction.
+ *
+ * An arbitrary set ("every store but Walmart") stays one click away through
+ * `toggleStoreSelection`, which the modifier click uses.
+ */
+export function pickStoreSelection<T extends string>(
+  selected: readonly T[],
+  key: T,
+  all: readonly T[]
+): T[] {
+  if (selected.length === 1 && selected[0] === key) return [...all];
+  return [key];
+}
+
+/**
+ * Additive click: add the store to the set, or remove just that store from it.
+ * The caller decides what an empty result means — the retailer row never lets
+ * the selection reach zero.
+ */
+export function toggleStoreSelection<T extends string>(
+  selected: readonly T[],
+  key: T
+): T[] {
+  return selected.includes(key)
+    ? selected.filter((value) => value !== key)
+    : [...selected, key];
+}
+
 /**
  * Format a price bucket label for active filter chips.
  */
