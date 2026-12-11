@@ -20,9 +20,10 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
-import { ArrowRight, Clock, RefreshCw, Sparkles, X } from 'lucide-react';
+import { ArrowRight, Clock, Pencil, RefreshCw, Sparkles, X } from 'lucide-react';
 import ProductCard from '@/components/ProductCard';
 import ProductModal from '@/components/ProductModal';
+import EditTrackedSearchDialog from '@/components/EditTrackedSearchDialog';
 import { useTrackedSearches } from '@/hooks/useTrackedSearches';
 import { useRegisterRefresh } from '@/hooks/useRegisterRefresh';
 import { relativeTime } from '@/lib/sale-label';
@@ -79,6 +80,7 @@ interface RailProps {
 export function TrackedSearchRail({ search, onSelect }: RailProps) {
   const { saveSnapshot, untrack } = useTrackedSearches();
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [isEditing, setIsEditing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [newIds, setNewIds] = useState<Set<string>>(() => new Set());
 
@@ -118,7 +120,11 @@ export function TrackedSearchRail({ search, onSelect }: RailProps) {
       const shaped = shapeTrackedItems(entry, raw);
       if (shaped.length === 0) {
         // Keep what we have: an empty response is usually a retailer outage.
-        setError('No matches right now — showing the last ones');
+        setError(
+          entry.items.length > 0
+            ? 'No matches right now — showing the last ones'
+            : 'No matches found for this search'
+        );
         return;
       }
       // Diff against the ids from the previous snapshot *before* saving, so
@@ -135,13 +141,15 @@ export function TrackedSearchRail({ search, onSelect }: RailProps) {
   }, [saveSnapshot]);
 
   // Stale on arrival → revalidate quietly, but only with a network: an offline
-  // home page should show what it already has. The guard keeps React's
-  // development double-mount from firing the same request twice.
+  // home page should show what it already has. A row with no cards has nothing
+  // to show, so it fetches regardless of when it last refreshed — that is what
+  // makes an edited query produce matches without a reload.
   const revalidated = useRef<string | null>(null);
   useEffect(() => {
     const entry = latest.current;
     if (revalidated.current === entry.id) return;
-    if (!isStale(entry)) return;
+    const hasNoMatches = entry.items.length === 0;
+    if (!hasNoMatches && !isStale(entry)) return;
     if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
     revalidated.current = entry.id;
     void refresh();
@@ -151,7 +159,9 @@ export function TrackedSearchRail({ search, onSelect }: RailProps) {
 
   const label = trackedSearchLabel(search);
   const href = trackedSearchHref(search);
-  const updated = formatUpdated(search.refreshedAt);
+  // A row without cards is collecting its first matches — an "Updated 3 min
+  // ago" line beside an empty rail would claim a snapshot that is not there.
+  const updated = search.items.length > 0 ? formatUpdated(search.refreshedAt) : undefined;
 
   return (
     <div className="mb-8 last:mb-0" data-tracked-search={search.id}>
@@ -185,6 +195,15 @@ export function TrackedSearchRail({ search, onSelect }: RailProps) {
         </div>
 
         <div className="flex shrink-0 items-center gap-1">
+          <button
+            type="button"
+            onClick={() => setIsEditing(true)}
+            aria-label={`Edit ${label}`}
+            title="Rename, or change the query and filters"
+            className="rounded-full p-2 text-gray-500 transition-colors hover:bg-gray-100 hover:text-gray-900 dark:text-gray-400 dark:hover:bg-[#2a2a2a] dark:hover:text-white"
+          >
+            <Pencil size={15} />
+          </button>
           <button
             type="button"
             onClick={() => void refresh()}
@@ -233,6 +252,9 @@ export function TrackedSearchRail({ search, onSelect }: RailProps) {
             </div>
           ))}
         </div>
+      )}
+      {isEditing && (
+        <EditTrackedSearchDialog search={search} onClose={() => setIsEditing(false)} />
       )}
     </div>
   );

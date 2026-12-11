@@ -9,6 +9,7 @@
 
 import { useCallback, useSyncExternalStore } from 'react';
 import {
+  editTracked,
   getTrackedSearchesServerSnapshot,
   getTrackedSearchesSnapshot,
   renameTracked,
@@ -27,6 +28,11 @@ export interface UseTrackedSearches {
   track: (state: SearchUrlState, items: UnifiedProduct[]) => TrackedSearch[];
   untrack: (id: string) => TrackedSearch[];
   rename: (id: string, label: string | undefined) => TrackedSearch[];
+  edit: (
+    id: string,
+    state: SearchUrlState,
+    label?: string
+  ) => TrackedSearch[];
   saveSnapshot: (id: string, fresh: UnifiedProduct[]) => TrackedSearch[];
 }
 
@@ -48,6 +54,7 @@ export function useTrackedSearches(): UseTrackedSearches {
     track: trackSearch,
     untrack: untrackSearch,
     rename: renameTracked,
+    edit: editTracked,
     saveSnapshot: saveTrackedSnapshot,
   };
 }

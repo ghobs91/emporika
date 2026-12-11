@@ -41,6 +41,14 @@ export const TRACKED_SNAPSHOT_ITEMS = 12;
 export const TRACKED_SEEN_IDS = 80;
 
 /**
+ * Brands remembered per row. A snapshot only carries twelve cards, so the
+ * brands a saved search has ever returned are collected separately — that
+ * accumulated list is what the edit dialog offers as the brand filter, and
+ * narrowing the row to one brand must not erase the others from it.
+ */
+export const MAX_OBSERVED_BRANDS = 40;
+
+/**
  * How long a snapshot is treated as current. Past this the row still paints
  * what it has, then revalidates in the background when the network is up —
  * a home-page load must never wait on six retailer fan-outs.
@@ -63,6 +71,12 @@ export interface TrackedSearch {
   /** Ids from the last refresh, used to flag cards that are newer. */
   seenIds: string[];
   items: UnifiedProduct[];
+  /**
+   * Brands this state has returned across every refresh, in discovery order.
+   * Collected from the source-scoped results *before* the filters run, so
+   * applying a brand filter cannot shrink the list of brands on offer.
+   */
+  observedBrands: string[];
 }
 
 const SOURCE_VALUES = [
@@ -128,6 +142,9 @@ const trackedSearchSchema = z.object({
   refreshedAt: z.number().int().nonnegative(),
   seenIds: z.array(z.string().max(500)).max(400),
   items: z.array(productSchema).max(TRACKED_SNAPSHOT_ITEMS),
+  // A row stored before brand memory existed loads with an empty list rather
+  // than being dropped.
+  observedBrands: z.array(z.string().min(1).max(200)).max(200).default([]),
 });
 
 // ── Pure helpers ───────────────────────────────────────────────────────
@@ -195,6 +212,12 @@ export function derivedTrackedLabel(entry: Pick<TrackedSearch, 'query' | 'filter
     parts.push(`over $${minPrice}`);
   }
   if (typeof minRating === 'number' && minRating > 0) parts.push(`${minRating}★+`);
+  // A brand filter is the most specific thing about the row, so the label has
+  // to say it: "cordless stick vacuum" that only returns one brand is a
+  // different question from the unfiltered one.
+  const brands = entry.filters.brands ?? [];
+  if (brands.length === 1) parts.push(brands[0]);
+  else if (brands.length > 1) parts.push(`${brands.length} brands`);
   if (onSale) parts.push('on sale');
   if (freeShipping) parts.push('free shipping');
 
@@ -255,15 +278,65 @@ export function sortTrackedItems(
  * Turn a raw provider response into a row's cards: drop the retailers the
  * shopper excluded, apply their filters, order, compact and cap.
  */
+/** Results from the retailers this row searches, before filters run. */
+function scopedResults(
+  entry: Pick<TrackedSearch, 'sources'>,
+  raw: UnifiedProduct[]
+): UnifiedProduct[] {
+  const sourceSet = new Set(entry.sources);
+  return raw.filter(
+    (product) => sourceSet.size === 0 || sourceSet.has(product.source)
+  );
+}
+
+/**
+ * Fold a refresh's brands into the row's brand memory. Case is normalised for
+ * comparison only — the first spelling seen wins, because that is the string
+ * the retailer's payload used and therefore the string the brand filter has to
+ * match exactly.
+ */
+export function mergeObservedBrands(existing: string[], incoming: string[]): string[] {
+  const merged: string[] = [];
+  const seen = new Set<string>();
+  for (const brand of [...existing, ...incoming]) {
+    const trimmed = brand.trim().slice(0, 200);
+    if (!trimmed) continue;
+    const key = trimmed.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    merged.push(trimmed);
+  }
+  return merged.slice(0, MAX_OBSERVED_BRANDS);
+}
+
+/** The brands a set of products actually carries, in result order. */
+export function brandsOf(products: Array<Pick<UnifiedProduct, 'brand'>>): string[] {
+  return mergeObservedBrands(
+    [],
+    products.map((product) => product.brand ?? '')
+  );
+}
+
+/**
+ * Brands to offer as filters for a row: the ones its current cards carry
+ * first (those are the strongest evidence the filter will return something),
+ * then everything it has returned before, alphabetically.
+ */
+export function brandChoices(
+  entry: Pick<TrackedSearch, 'items' | 'observedBrands'>
+): string[] {
+  const fromItems = brandsOf(entry.items);
+  const rest = entry.observedBrands
+    .filter((brand) => !fromItems.some((present) => present.toLowerCase() === brand.toLowerCase()))
+    .sort((a, b) => a.localeCompare(b));
+  return [...fromItems, ...rest];
+}
+
 export function shapeTrackedItems(
   entry: Pick<TrackedSearch, 'sources' | 'filters' | 'sort'>,
   raw: UnifiedProduct[]
 ): UnifiedProduct[] {
-  const sourceSet = new Set(entry.sources);
-  const inScope = raw.filter(
-    (product) => sourceSet.size === 0 || sourceSet.has(product.source)
-  );
-  const matching = applyProductFilters(inScope, entry.filters);
+  const matching = applyProductFilters(scopedResults(entry, raw), entry.filters);
   return sortTrackedItems(matching, entry.sort)
     .slice(0, TRACKED_SNAPSHOT_ITEMS)
     .map(compactProduct);
@@ -276,16 +349,20 @@ export function createTrackedSearch(
   now = Date.now()
 ): TrackedSearch {
   const query = state.query.trim().replace(/\s+/g, ' ');
+  const sources = [...state.sources];
   const entry: TrackedSearch = {
     id: buildSearchUrl({ ...state, query }),
     query,
     filters: { ...state.filters },
-    sources: [...state.sources],
+    sources,
     sort: state.sort,
     createdAt: now,
     refreshedAt: now,
     seenIds: [],
     items: [],
+    // Brands of the unfiltered results, so a narrow filter on the first track
+    // does not hide the brands the query actually returns.
+    observedBrands: brandsOf(scopedResults({ sources }, items)),
   };
   const shaped = shapeTrackedItems(entry, items);
   entry.items = shaped;
@@ -303,9 +380,15 @@ export function withFreshItems(
   now = Date.now()
 ): TrackedSearch {
   const shaped = shapeTrackedItems(entry, fresh);
+  // Brands come from the unfiltered results, so narrowing the row to one brand
+  // later still offers the others — that memory is what the edit dialog lists.
+  const observedBrands = mergeObservedBrands(
+    entry.observedBrands,
+    brandsOf(scopedResults(entry, fresh))
+  );
   // A refresh that returns nothing is not evidence the shelf emptied; it is
   // usually a retailer outage. Keep the last known matches.
-  if (shaped.length === 0) return { ...entry, refreshedAt: now };
+  if (shaped.length === 0) return { ...entry, observedBrands, refreshedAt: now };
 
   // A source that failed mid-refresh would otherwise shrink the row to the
   // healthy retailer's leftovers, which reads as "your search lost its matches".
@@ -325,6 +408,7 @@ export function withFreshItems(
     ...entry,
     items,
     seenIds: merged.slice(-TRACKED_SEEN_IDS),
+    observedBrands,
     refreshedAt: now,
   };
 }
@@ -353,21 +437,93 @@ export function removeTrackedSearch(list: TrackedSearch[], id: string): TrackedS
   return list.filter((entry) => entry.id !== id);
 }
 
+/** Set or clear the shopper's own name for a row. */
+function withLabel(entry: TrackedSearch, label: string | undefined): TrackedSearch {
+  const trimmed = label?.trim().slice(0, 80);
+  if (!trimmed) {
+    const rest: TrackedSearch = { ...entry };
+    delete rest.label;
+    return rest;
+  }
+  return { ...entry, label: trimmed };
+}
+
 export function renameTrackedSearch(
   list: TrackedSearch[],
   id: string,
   label: string | undefined
 ): TrackedSearch[] {
-  const trimmed = label?.trim().slice(0, 80);
-  return list.map((entry) => {
-    if (entry.id !== id) return entry;
-    if (!trimmed) {
-      const rest: TrackedSearch = { ...entry };
-      delete rest.label;
-      return rest;
-    }
-    return { ...entry, label: trimmed };
-  });
+  return list.map((entry) => (entry.id === id ? withLabel(entry, label) : entry));
+}
+
+/**
+ * Edit a row in place. The shopper is correcting the question, not asking a
+ * second one, so the entry keeps its provenance even though its canonical id
+ * moves with the new query and filters.
+ *
+ * A rename alone keeps the snapshot untouched. A changed state drops it:
+ * those cards answered the old question, and showing them under the new query
+ * would present yesterday's matches as today's. `refreshedAt` and the row's
+ * place in the collection are kept, and `TrackedSearchRail` refetches because
+ * the row now holds no cards.
+ *
+ * Editing into a state another row already tracks merges the two — one
+ * question, one row — and the survivor adopts the fresher snapshot, because
+ * those cards really were produced by this exact state.
+ */
+export function editTrackedSearch(
+  list: TrackedSearch[],
+  id: string,
+  state: SearchUrlState,
+  label?: string
+): TrackedSearch[] {
+  const entry = list.find((candidate) => candidate.id === id);
+  if (!entry) return list;
+
+  const normalised = normaliseState(state);
+  // A saved search with no query is not a search; refuse rather than store one.
+  if (!normalised.query) return list;
+
+  const nextId = buildSearchUrl(normalised);
+  const renamed = withLabel(entry, label);
+  if (nextId === entry.id) {
+    return list.map((candidate) => (candidate.id === id ? renamed : candidate));
+  }
+
+  const edited: TrackedSearch = {
+    ...renamed,
+    id: nextId,
+    query: normalised.query,
+    filters: { ...normalised.filters },
+    sources: [...normalised.sources],
+    sort: normalised.sort,
+    items: [],
+    seenIds: [],
+  };
+
+  const duplicate = list.find(
+    (candidate) => candidate.id === nextId && candidate.id !== id
+  );
+  const surviving: TrackedSearch = duplicate
+    ? {
+        ...edited,
+        items: duplicate.items,
+        seenIds: duplicate.seenIds,
+        observedBrands: mergeObservedBrands(
+          edited.observedBrands,
+          duplicate.observedBrands
+        ),
+        refreshedAt: Math.max(duplicate.refreshedAt, edited.refreshedAt),
+        createdAt: Math.min(duplicate.createdAt, edited.createdAt),
+      }
+    : edited;
+
+  const next: TrackedSearch[] = [];
+  for (const candidate of list) {
+    if (candidate.id === id) next.push(surviving);
+    else if (candidate.id !== nextId) next.push(candidate);
+  }
+  return next;
 }
 
 export function isStale(entry: Pick<TrackedSearch, 'refreshedAt'>, now = Date.now()): boolean {
@@ -521,6 +677,18 @@ export function renameTracked(
   label: string | undefined
 ): TrackedSearch[] {
   return saveTrackedSearches(renameTrackedSearch(getTrackedSearchesSnapshot(), id, label));
+}
+
+/** Persist an in-place edit of one row's name, query, filters, sources or sort. */
+export function editTracked(
+  id: string,
+  state: SearchUrlState,
+  label?: string
+): TrackedSearch[] {
+  const current = getTrackedSearchesSnapshot();
+  const next = editTrackedSearch(current, id, state, label);
+  if (next === current) return current;
+  return saveTrackedSearches(next);
 }
 
 /** Persist a refresh result for one row. */
