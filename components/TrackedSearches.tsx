@@ -43,6 +43,15 @@ import type { UnifiedProduct } from '@/types/unified';
  * like an outage to the APIs that rate-limit us.
  */
 const MAX_CONCURRENT_REFRESHES = 2;
+
+/**
+ * A row with no cards has nothing to fall back on, so one transient failure
+ * leaves the shopper staring at an empty shelf right after an edit. Walmart
+ * answers `429 Too many Requests` when several rows hit it at once, so an
+ * empty row retries on a widening delay before letting the message stand (the
+ * row also carries a manual Refresh button).
+ */
+const EMPTY_ROW_RETRY_DELAYS_MS = [4_000, 15_000];
 let activeRefreshes = 0;
 const waitingRefreshes: Array<() => void> = [];
 
@@ -92,7 +101,27 @@ export function TrackedSearchRail({ search, onSelect }: RailProps) {
     latest.current = search;
   }, [search]);
 
-  const refresh = useCallback(async () => {
+  // Retries are scheduled from a ref, not from the mount effect: React hands
+  // an effect its cleanup on remount (StrictMode does it on every mount), and
+  // timers created there are cancelled before the failing request even
+  // resolves. A pending retry on a row that really unmounted is harmless — it
+  // only writes the snapshot it fetched.
+  const refreshRef = useRef<() => Promise<boolean>>(async () => false);
+  const retryCount = useRef(0);
+  const retryTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const queueRetry = useCallback(() => {
+    if (retryTimer.current !== null) return;
+    const delay = EMPTY_ROW_RETRY_DELAYS_MS[retryCount.current];
+    if (delay === undefined) return;
+    retryCount.current += 1;
+    retryTimer.current = setTimeout(() => {
+      retryTimer.current = null;
+      void refreshRef.current();
+    }, delay);
+  }, []);
+
+  const refresh = useCallback(async (): Promise<boolean> => {
     const entry = latest.current;
     setIsRefreshing(true);
     setError(null);
@@ -125,20 +154,32 @@ export function TrackedSearchRail({ search, onSelect }: RailProps) {
             ? 'No matches right now — showing the last ones'
             : 'No matches found for this search'
         );
-        return;
+        // An empty row has nothing to fall back on, so a provider that blinked
+        // would leave it blank until the shopper noticed.
+        if (entry.items.length === 0) queueRetry();
+        return false;
       }
       // Diff against the ids from the previous snapshot *before* saving, so
       // "new" means "not shown last time" rather than "not shown ever".
       setNewIds(new Set(newMatchIds(entry, shaped)));
       saveSnapshot(entry.id, shaped);
+      retryCount.current = 0;
+      return true;
     } catch (refreshError) {
       console.error('Failed to refresh tracked search:', refreshError);
       setError('Could not refresh matches');
+      // A stale row keeps its cards on failure, so only an empty row retries.
+      if (latest.current.items.length === 0) queueRetry();
+      return false;
     } finally {
       releaseRefreshSlot();
       setIsRefreshing(false);
     }
-  }, [saveSnapshot]);
+  }, [saveSnapshot, queueRetry]);
+
+  useEffect(() => {
+    refreshRef.current = refresh;
+  }, [refresh]);
 
   // Stale on arrival → revalidate quietly, but only with a network: an offline
   // home page should show what it already has. A row with no cards has nothing
@@ -152,6 +193,9 @@ export function TrackedSearchRail({ search, onSelect }: RailProps) {
     if (!hasNoMatches && !isStale(entry)) return;
     if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
     revalidated.current = entry.id;
+
+    // Only a row that is already empty retries: a stale row keeps its cards on
+    // failure, so retrying there would just spend requests to change nothing.
     void refresh();
   }, [refresh, search.id]);
 
