@@ -119,8 +119,55 @@ describe('taste re-ranking', () => {
     });
   });
 
-  it('hides a downvoted product and keeps the rest in order', () => {
-    const disliked = recordVote(
+  it('moves a card against the order the shopper saw, not the server order', () => {
+    // No votes yet, but the head is already diversified: the server's first 12
+    // cards are all kitchen items, so the on-screen list interleaves them.
+    // Measuring a movement against the server index is what produced "moved up
+    // 116 spots" for a card that never left the third slot.
+    const results = Array.from({ length: 24 }, (_, index) =>
+      index < 12
+        ? ranked(`k${index}`, `Kitchen Item ${index}`, 'Cuisinart', 20 + index)
+        : ranked(`h${index}`, `Wireless Headphones ${index}`, 'Sony', 199 + index)
+    );
+    const shown = personaliseRanked(results, null);
+    const shownIds = shown.items.map((item) => item.product.canonicalId);
+    const target = shownIds.find(
+      (id, position) =>
+        position < 12 && results.findIndex((entry) => entry.product.canonicalId === id) >= 12
+    );
+    expect(target).toBeTruthy();
+    const serverPosition = results.findIndex((entry) => entry.product.canonicalId === target);
+    const shownPosition = shownIds.indexOf(target ?? '');
+    expect(shownPosition).toBeLessThan(serverPosition);
+
+    const liked = recordVote(
+      emptyLedger(),
+      facetsFor({ id: target ?? '', name: 'Wireless Headphones', brand: 'Sony' }),
+      'up',
+      { now: NOW }
+    );
+    const vector = buildTasteVector(liked, undefined, { now: NOW });
+    const outcome = personaliseRanked(results, vector, { previousOrder: shownIds });
+
+    expect(outcome.movements.find((movement) => movement.id === target)).toMatchObject({
+      from: shownPosition,
+      to: 0,
+      direction: 'up',
+    });
+  });
+
+  it('claims no movement for a card the previous list never showed', () => {
+    const results = [
+      ranked('a', 'Wireless Headphones', 'Sony', 199),
+      ranked('b', 'Stainless Toaster', 'Cuisinart', 49),
+    ];
+    const outcome = personaliseRanked(results, null, { previousOrder: ['b'] });
+    // `a` has no place in the baseline, so there is nothing true to say about
+    // how far it moved — silence beats a number derived from the server order.
+    expect(outcome.movements.find((movement) => movement.id === 'a')).toBeUndefined();
+  });
+
+  it('hides a downvoted product and keeps the rest in order', () => {    const disliked = recordVote(
       emptyLedger(),
       facetsFor({ id: 'b', name: 'Stainless Toaster' }),
       'down',

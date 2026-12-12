@@ -10,7 +10,7 @@ import TastePanel from '@/components/TastePanel';
 import { UnifiedProduct, RetailerSource } from '@/types/unified';
 import { getRetailerInfo } from '@/lib/retailer';
 import { PRODUCT_CATEGORIES, ProductCategory } from '@/types/categories';
-import { useTaste, useRecentVote } from '@/hooks/useTaste';
+import { useTaste, useRecentVote, useVoteBaseline } from '@/hooks/useTaste';
 import { useRegisterRefresh } from '@/hooks/useRegisterRefresh';
 import { personaliseUnified } from '@/lib/taste/rerank';
 import { recentSeedIds } from '@/lib/events/recent';
@@ -25,6 +25,9 @@ const BROWSE_CATEGORIES: ProductCategory[] = [
 ];
 
 const VALID_SOURCES: RetailerSource[] = ['walmart', 'bestbuy', 'target', 'ebay', 'shopify', 'etsy', 'amazon', 'lowes'];
+
+/** Key for `useVoteBaseline`: this shelf is the only personalised list here. */
+const BASELINE_EXPLORE = 'explore:shelf';
 
 /** Strip the leading emoji from category names (e.g. "📱 Electronics"). */
 function cleanCategoryName(name: string): string {
@@ -61,6 +64,7 @@ export default function ExploreClient() {
 
   const taste = useTaste();
   const recentVote = useRecentVote();
+  const baseline = useVoteBaseline();
 
   const load = useCallback(async () => {
     try {
@@ -97,12 +101,20 @@ export default function ExploreClient() {
   const isLoading = loadedKey !== paramsKey;
 
   // Taste is applied client-side on top of the server's session ordering, so
-  // the shelf responds to a vote on the very next paint.
+  // the shelf responds to a vote on the very next paint. Movements are measured
+  // against the shelf as the shopper last saw it, not against the server order.
+  const shelfBefore = baseline.before?.[BASELINE_EXPLORE];
   const personalised = useMemo(
-    () => personaliseUnified(products, taste.vector),
-    [products, taste.vector]
+    () =>
+      personaliseUnified(products, taste.vector, {
+        ...(shelfBefore ? { previousOrder: shelfBefore } : {}),
+      }),
+    [products, taste.vector, shelfBefore]
   );
   const visibleProducts = personalised.items;
+  baseline.record({
+    [BASELINE_EXPLORE]: personalised.items.map((product) => product.id),
+  });
   const movementById = useMemo(() => {
     const map = new Map<string, number>();
     if (!recentVote) return map;

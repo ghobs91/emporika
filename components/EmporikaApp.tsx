@@ -45,11 +45,15 @@ import Pagination from '@/components/Pagination';
 import ClarificationPrompt from '@/components/ClarificationPrompt';
 import PersonalisationBanner from '@/components/PersonalisationBanner';
 import TastePanel from '@/components/TastePanel';
-import { useTaste, useRecentVote } from '@/hooks/useTaste';
+import { useTaste, useRecentVote, useVoteBaseline } from '@/hooks/useTaste';
 import { personaliseRanked, personaliseUnified } from '@/lib/taste/rerank';
 import { useReorderAnimation, flipSignature } from '@/hooks/useReorderAnimation';
 import { useRegisterRefresh } from '@/hooks/useRegisterRefresh';
 import { Sparkles } from 'lucide-react';
+
+/** Keys for `useVoteBaseline`: one per personalised list on this page. */
+const BASELINE_AI = 'search:ai';
+const BASELINE_CLASSIC = 'search:classic';
 
 // Maps the UI sort to the server's ordering key (applied before the result cap).
 const SORT_TO_SEARCH_SORT: Record<SortOption, import('@/search/types').SearchSort> = {
@@ -441,16 +445,26 @@ export default function EmporikaApp() {
   // but downvoted products are still removed from view.
   const taste = useTaste();
   const recentVote = useRecentVote();
+  // Each grid is its own coordinate space for movement claims, so the "before"
+  // order is tracked per list: a vote in the AI grid must not be measured
+  // against where the classic grid had the card.
+  const baseline = useVoteBaseline();
   const [tasteOpen, setTasteOpen] = useState(false);
+
+  const aiPreviousOrder = baseline.before?.[BASELINE_AI];
+  const classicPreviousOrder = baseline.before?.[BASELINE_CLASSIC];
 
   const personalisedAi = useMemo(
     () =>
       personaliseRanked(
         filteredAiProducts.map((entry) => entry.ranked),
         taste.vector,
-        { reorder: sortBy === 'relevance' }
+        {
+          reorder: sortBy === 'relevance',
+          ...(aiPreviousOrder ? { previousOrder: aiPreviousOrder } : {}),
+        }
       ),
-    [filteredAiProducts, taste.vector, sortBy]
+    [filteredAiProducts, taste.vector, sortBy, aiPreviousOrder]
   );
   const personalisedAiProducts = useMemo(
     () =>
@@ -490,9 +504,17 @@ export default function EmporikaApp() {
     () =>
       personaliseUnified(sortedProducts, taste.vector, {
         reorder: sortBy === 'relevance',
+        ...(classicPreviousOrder ? { previousOrder: classicPreviousOrder } : {}),
       }),
-    [sortedProducts, taste.vector, sortBy]
+    [sortedProducts, taste.vector, sortBy, classicPreviousOrder]
   );
+
+  // Hand the baseline hook what these grids are showing, so the next vote's
+  // "moved up N" is measured against the order the shopper can see.
+  baseline.record({
+    [BASELINE_AI]: personalisedAi.items.map((ranked) => ranked.product.canonicalId),
+    [BASELINE_CLASSIC]: personalisedClassic.items.map((product) => product.id),
+  });
 
   const classicTotalPages = Math.max(
     1,

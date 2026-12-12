@@ -154,11 +154,24 @@ function spreadByType<T>(ordered: Entry<T>[]): Entry<T>[] {
   return [...head, ...tail];
 }
 
+/**
+ * Where a card sat in the list the shopper was actually looking at, before this
+ * re-rank.
+ *
+ * `originalOrder` is the server's ranking, and it is *not* what the shopper saw:
+ * `spreadByType` interleaves the head even at zero votes, so a card the server
+ * put at #117 can be the third card on screen. Measuring the movement against
+ * the server index would then tell them a card at #3 "moved up 116 spots".
+ * Callers that know the previously rendered order pass it here — that is the
+ * only baseline in which "moved up 2" is true. Ids it does not contain produce
+ * no movement at all rather than a made-up number.
+ */
 function settle<T>(
   entries: Entry<T>[],
   hiddenIds: string[],
   originalOrder: string[],
-  suppressions: Suppression[] = []
+  suppressions: Suppression[] = [],
+  previousOrder?: readonly string[]
 ): PersonalisationOutcome<T> {
   const visible = entries.filter((entry) => !hiddenIds.includes(entry.id));
   // The server adds affinity to `productScore`, which the wire payload does not
@@ -180,8 +193,9 @@ function settle<T>(
   const ordered = spreadByType(scored.map((row) => row.entry));
 
   const movements: Movement[] = [];
+  const baseline = previousOrder ?? originalOrder;
   ordered.forEach((entry, position) => {
-    const before = originalOrder.indexOf(entry.id);
+    const before = baseline.indexOf(entry.id);
     if (before === -1 || before === position) return;
     movements.push({
       id: entry.id,
@@ -221,10 +235,16 @@ function settle<T>(
  * but downvoted products are still removed and the banner still explains what
  * the vote will do to relevance-ranked lists.
  */
+export interface PersonaliseOptions {
+  reorder?: boolean;
+  /** The order the list showed before this call — see `settle`. */
+  previousOrder?: readonly string[] | undefined;
+}
+
 export function personaliseRanked(
   results: readonly RankedProduct[],
   vector: TasteVector | null | undefined,
-  options?: { reorder?: boolean }
+  options?: PersonaliseOptions
 ): PersonalisationOutcome<RankedProduct> {
   const reorder = options?.reorder ?? true;
   const originalOrder = results.map((ranked) => ranked.product.canonicalId);
@@ -248,7 +268,13 @@ export function personaliseRanked(
     };
   });
 
-  const outcome = settle(entries, hiddenIds, originalOrder, [...suppressions.values()]);
+  const outcome = settle(
+    entries,
+    hiddenIds,
+    originalOrder,
+    [...suppressions.values()],
+    options?.previousOrder
+  );
   // Keep the visible contract intact: a rank is positional, so renumber it.
   outcome.items = outcome.items.map((ranked, position) => ({ ...ranked, rank: position + 1 }));
   return outcome;
@@ -267,7 +293,7 @@ export function personaliseGeneric<T>(
     name: (item: T) => string;
     facets: (item: T) => TasteFacets;
   },
-  options?: { reorder?: boolean }
+  options?: PersonaliseOptions
 ): PersonalisationOutcome<T> {
   const reorder = options?.reorder ?? true;
   const originalOrder = items.map((item) => select.id(item));
@@ -290,14 +316,20 @@ export function personaliseGeneric<T>(
       index,
     };
   });
-  return settle(entries, hiddenIds, originalOrder, [...suppressions.values()]);
+  return settle(
+    entries,
+    hiddenIds,
+    originalOrder,
+    [...suppressions.values()],
+    options?.previousOrder
+  );
 }
 
 /** Same maths for the browse surfaces, which carry `UnifiedProduct`s. */
 export function personaliseUnified(
   products: readonly UnifiedProduct[],
   vector: TasteVector | null | undefined,
-  options?: { reorder?: boolean }
+  options?: PersonaliseOptions
 ): PersonalisationOutcome<UnifiedProduct> {
   return personaliseGeneric(
     products,

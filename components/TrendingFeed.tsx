@@ -7,7 +7,7 @@ import { ChevronRight, Sparkles } from 'lucide-react';
 import ProductCard from './ProductCard';
 import ProductModal from './ProductModal';
 import { getAllCategories, ProductCategory } from '@/types/categories';
-import { useTaste, useRecentVote } from '@/hooks/useTaste';
+import { useTaste, useRecentVote, useVoteBaseline } from '@/hooks/useTaste';
 import { personaliseUnified } from '@/lib/taste/rerank';
 import { useReorderAnimation } from '@/hooks/useReorderAnimation';
 import { useRegisterRefresh } from '@/hooks/useRegisterRefresh';
@@ -178,21 +178,38 @@ export default function TrendingFeed() {
 
   // Taste reorders each row against what the shopper has voted on. Applied
   // after the bandit/co-visitation composition, so a vote is visible without
-  // waiting for the hourly snapshot rebuild.
+  // waiting for the hourly snapshot rebuild. Each row keeps its own "before"
+  // order: a card's movement is only true inside the row that showed it.
+  const baseline = useVoteBaseline();
+  const rowsBefore = baseline.before;
   const personalisedRows = useMemo(
     () =>
       categoryData.map((catData) => {
-        const outcome = personaliseUnified(catData.items, taste.vector);
+        const previousOrder = rowsBefore?.[`row:${catData.category}`];
+        const outcome = personaliseUnified(
+          catData.items,
+          taste.vector,
+          previousOrder ? { previousOrder } : {}
+        );
         return {
           ...catData,
           items: outcome.items.slice(0, TRENDING_CARDS_PER_ROW),
+          // The row's whole order, before the display slice: positions below
+          // the fold are still positions, and the baseline must be comparable.
+          order: outcome.items.map((item) => item.id),
           movements: outcome.movements,
           hidden: outcome.hidden.length,
           suppressions: outcome.suppressions,
           ...(outcome.reason ? { reason: outcome.reason } : {}),
         };
       }),
-    [categoryData, taste.vector]
+    [categoryData, taste.vector, rowsBefore]
+  );
+
+  baseline.record(
+    Object.fromEntries(
+      personalisedRows.map((row) => [`row:${row.category}`, row.order])
+    )
   );
 
   const movementById = useMemo(() => {
@@ -206,14 +223,21 @@ export default function TrendingFeed() {
 
   // The first row that a vote actually moved explains itself at the top of the
   // page: on the home shelf a card can move three rows down, and without this
-  // the shopper just sees their favourite disappear.
+  // the shopper just sees their favourite disappear. The row holding the voted
+  // card wins over the row with the biggest displacement, so the banner names
+  // the product the shopper actually clicked.
   const strongest = useMemo(() => {
+    const votedId = recentVote?.direction === 'up' ? recentVote.facets.productId : undefined;
+    if (votedId) {
+      const holder = personalisedRows.find((row) => row.items.some((item) => item.id === votedId));
+      if (holder) return holder;
+    }
     const ranked = [...personalisedRows].sort(
       (a, b) => (b.movements[0] ? Math.abs(b.movements[0].from - b.movements[0].to) : 0) -
         (a.movements[0] ? Math.abs(a.movements[0].from - a.movements[0].to) : 0)
     );
     return ranked[0];
-  }, [personalisedRows]);
+  }, [personalisedRows, recentVote]);
 
   return (
     <div className="space-y-8">

@@ -7,7 +7,7 @@ import { ArrowLeft, BadgePercent, ShoppingBag, Sparkles } from 'lucide-react';
 import DealCard from '@/components/DealCard';
 import PersonalisationBanner from '@/components/PersonalisationBanner';
 import TastePanel from '@/components/TastePanel';
-import { useRecentVote, useTaste } from '@/hooks/useTaste';
+import { useRecentVote, useTaste, useVoteBaseline } from '@/hooks/useTaste';
 import { useRegisterRefresh } from '@/hooks/useRegisterRefresh';
 import { useReorderAnimation, flipSignature } from '@/hooks/useReorderAnimation';
 import { personaliseGeneric, tasteFacetsForUnified } from '@/lib/taste/rerank';
@@ -153,17 +153,22 @@ export default function DealsClient() {
   // a vote inside the row that showed it, instead of reshuffling the page.
   const taste = useTaste();
   const recentVote = useRecentVote();
+  const baseline = useVoteBaseline();
   const [tasteOpen, setTasteOpen] = useState(false);
 
+  // Each rail and each section is its own list, so each keeps its own "before"
+  // order: movements are measured against what the shopper saw in that row.
   const personaliseDeals = useMemo(
     () =>
-      (items: DealItem[]) =>
-        personaliseGeneric(items, taste.vector, {
+      (items: DealItem[], key: string) => {
+        const previousOrder = baseline.before?.[key];
+        return personaliseGeneric(items, taste.vector, {
           id: (deal) => deal.product.id,
           name: (deal) => deal.product.name,
           facets: (deal) => tasteFacetsForUnified(deal.product),
-        }),
-    [taste.vector]
+        }, previousOrder ? { previousOrder } : {});
+      },
+    [taste.vector, baseline.before]
   );
 
   // Group into sections. Uncategorized deals (categorizeProduct → 'all') land in
@@ -172,7 +177,7 @@ export default function DealsClient() {
     const wanted: ProductCategory[] = category ? [category] : [...SECTION_ORDER, 'all'];
     return wanted
       .map((cat) => {
-        const outcome = personaliseDeals(filteredDeals.filter((deal) => deal.category === cat));
+        const outcome = personaliseDeals(filteredDeals.filter((deal) => deal.category === cat), `section:${cat}`);
         return {
           category: cat,
           deals: outcome.items,
@@ -193,7 +198,7 @@ export default function DealsClient() {
       ids.map((id) => byId.get(id)).filter((deal): deal is DealItem => Boolean(deal));
     // Each rail is a list in its own right: a vote inside a rail must move that
     // rail, not silently re-sort the page below it.
-    const personalise = (items: DealItem[]) => personaliseDeals(items);
+    const personalise = (items: DealItem[], key: string) => personaliseDeals(items, key);
 
     return [
       {
@@ -201,7 +206,7 @@ export default function DealsClient() {
         title: 'Most popular',
         blurb: 'Voted up by the community that found them',
         ...(() => {
-          const outcome = personalise(resolve(lanes.popular));
+          const outcome = personalise(resolve(lanes.popular), 'rail:popular');
           return {
             deals: outcome.items,
             movements: outcome.movements,
@@ -216,7 +221,7 @@ export default function DealsClient() {
         title: 'Ending soon',
         blurb: 'Merchant-published end times in the next 48 hours',
         ...(() => {
-          const outcome = personalise(resolve(lanes.endingSoon));
+          const outcome = personalise(resolve(lanes.endingSoon), 'rail:endingSoon');
           return {
             deals: outcome.items,
             movements: outcome.movements,
@@ -231,7 +236,7 @@ export default function DealsClient() {
         title: 'New today',
         blurb: 'Posted by the source, or first spotted by us, in the last 24 hours',
         ...(() => {
-          const outcome = personalise(resolve(lanes.newToday));
+          const outcome = personalise(resolve(lanes.newToday), 'rail:newToday');
           return {
             deals: outcome.items,
             movements: outcome.movements,
@@ -243,6 +248,23 @@ export default function DealsClient() {
       },
     ].filter((rail) => rail.deals.length > 0);
   }, [deals, lanes, personaliseDeals]);
+
+  // Record what every list is showing now, so the next vote's movement is
+  // measured against these rows as they appear on screen.
+  baseline.record({
+    ...Object.fromEntries(
+      sections.map((section) => [
+        `section:${section.category}`,
+        section.deals.map((deal) => deal.product.id),
+      ])
+    ),
+    ...Object.fromEntries(
+      rails.map((rail) => [
+        `rail:${rail.key}`,
+        rail.deals.map((deal) => deal.product.id),
+      ])
+    ),
+  });
 
   // ── Movement badges and FLIP ─────────────────────────────────────────
   //
@@ -259,12 +281,19 @@ export default function DealsClient() {
 
   const strongest = useMemo(() => {
     const lists = [...rails, ...sections];
+    // Name the product the shopper voted on: the list that holds it wins over
+    // the list with the biggest displacement, which may not contain it at all.
+    const votedId = recentVote?.direction === 'up' ? recentVote.facets.productId : undefined;
+    if (votedId) {
+      const holder = lists.find((list) => list.deals.some((deal) => deal.product.id === votedId));
+      if (holder) return holder;
+    }
     return [...lists].sort(
       (a, b) =>
         (b.movements[0] ? Math.abs(b.movements[0].from - b.movements[0].to) : 0) -
         (a.movements[0] ? Math.abs(a.movements[0].from - a.movements[0].to) : 0)
     )[0];
-  }, [rails, sections]);
+  }, [rails, sections, recentVote]);
 
   // A deal can sit in a rail and in its category section at the same time, so
   // the count has to be de-duplicated by id — otherwise one downvote reads as two.
