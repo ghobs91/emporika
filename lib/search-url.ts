@@ -11,6 +11,7 @@
 
 import { z } from 'zod';
 import type { ProductFilters } from '@/lib/filters';
+import type { SpecRange } from '@/lib/spec-facets';
 import type { RetailerSource } from '@/types/unified';
 import { withoutDisabledProviders } from '@/search/providers/availability';
 
@@ -59,6 +60,21 @@ const conditionSchema = z.enum(['new', 'used', 'refurbished', 'open_box']);
 
 /** Keeps one hand-edited URL from producing an unbounded client-side filter. */
 const MAX_LIST_VALUES = 20;
+
+/**
+ * Specification facets ride in per-key parameters (`spec.shape=Round|Square`,
+ * `specRange.height=in|12..36`) instead of one packed string: the slug is the
+ * key the filter matches, and a value can contain a pipe-safe comma, a space or
+ * a quote without needing an escape scheme.
+ */
+const SPEC_PARAM_PREFIX = 'spec.';
+const SPEC_RANGE_PARAM_PREFIX = 'specRange.';
+/** The panel offers five; a few extra let a shared link survive its own state. */
+const MAX_SPEC_KEYS = 8;
+const SPEC_KEY_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const SPEC_MAX_KEY_LENGTH = 40;
+const SPEC_MAX_VALUE_LENGTH = 60;
+const SPEC_RANGE_PATTERN = /^(?:([a-z]{0,8})\|)?(-?\d+(?:\.\d+)?)?\.\.(-?\d+(?:\.\d+)?)?$/;
 
 export interface SearchUrlState {
   query: string;
@@ -160,6 +176,53 @@ function parseEnum<T extends string>(
 }
 
 /**
+ * Values selected in the specification facets, keyed by spec slug. Keys are
+ * taken from the URL itself (unlike the fixed `SEARCH_URL_KEYS`), so they are
+ * validated as slugs and capped at the number of facets the panel can show.
+ */
+function parseSpecSelections(params: URLSearchParams): Record<string, string[]> | undefined {
+  const specs: Record<string, string[]> = {};
+  for (const [rawKey, rawValue] of params) {
+    if (Object.keys(specs).length >= MAX_SPEC_KEYS) break;
+    if (!rawKey.startsWith(SPEC_PARAM_PREFIX)) continue;
+    const key = rawKey.slice(SPEC_PARAM_PREFIX.length);
+    if (key.length > SPEC_MAX_KEY_LENGTH || !SPEC_KEY_PATTERN.test(key)) continue;
+    const values = rawValue
+      .split('|')
+      .map((entry) => entry.trim())
+      .filter((entry) => entry.length > 0 && entry.length <= SPEC_MAX_VALUE_LENGTH);
+    const unique = Array.from(new Set(values)).slice(0, MAX_LIST_VALUES);
+    if (unique.length > 0) specs[key] = unique;
+  }
+  return Object.keys(specs).length > 0 ? specs : undefined;
+}
+
+/**
+ * Numeric spec bounds, written as `unit|min..max` (either bound may be empty).
+ * The unit is carried so a chip can say "12–36 in" without the result set.
+ */
+function parseSpecRanges(params: URLSearchParams): Record<string, SpecRange> | undefined {
+  const ranges: Record<string, SpecRange> = {};
+  for (const [rawKey, rawValue] of params) {
+    if (Object.keys(ranges).length >= MAX_SPEC_KEYS) break;
+    if (!rawKey.startsWith(SPEC_RANGE_PARAM_PREFIX)) continue;
+    const key = rawKey.slice(SPEC_RANGE_PARAM_PREFIX.length);
+    if (key.length > SPEC_MAX_KEY_LENGTH || !SPEC_KEY_PATTERN.test(key)) continue;
+    const match = SPEC_RANGE_PATTERN.exec(rawValue.trim());
+    if (!match) continue;
+    const unit = match[1] || undefined;
+    const min = match[2] !== undefined ? Number(match[2]) : undefined;
+    const max = match[3] !== undefined ? Number(match[3]) : undefined;
+    if (min === undefined && max === undefined) continue;
+    if (min !== undefined && !Number.isFinite(min)) continue;
+    if (max !== undefined && !Number.isFinite(max)) continue;
+    if (min !== undefined && max !== undefined && min > max) continue;
+    ranges[key] = { min, max, unit };
+  }
+  return Object.keys(ranges).length > 0 ? ranges : undefined;
+}
+
+/**
  * `sources` narrows the result set. Unknown and disabled ids are dropped; an
  * empty result falls back to every *enabled* retailer, so a shared link that
  * names only an unavailable retailer still shows results instead of an empty
@@ -199,6 +262,8 @@ export function parseSearchParams(params: URLSearchParams): SearchUrlState {
     // so they are read back verbatim rather than coerced into an enum.
     features: parsePipeList(get('features')),
     merchants: parsePipeList(get('merchants')),
+    specs: parseSpecSelections(params),
+    specRanges: parseSpecRanges(params),
   };
 
   // Drop the keys that resolved to undefined so callers can compare cleanly.
@@ -256,6 +321,22 @@ export function buildSearchParams(state: SearchUrlState): URLSearchParams {
   }
   if (filters.merchants?.length) {
     params.set(SEARCH_URL_KEYS.merchants, filters.merchants.join('|'));
+  }
+  // Spec facets are written key by key, sorted, so the same filter state always
+  // produces the same URL (tracked-search identity depends on it).
+  for (const key of Object.keys(filters.specs ?? {}).sort()) {
+    const values = (filters.specs ?? {})[key];
+    if (!values?.length) continue;
+    params.set(`${SPEC_PARAM_PREFIX}${key}`, values.join('|'));
+  }
+  for (const key of Object.keys(filters.specRanges ?? {}).sort()) {
+    const range = (filters.specRanges ?? {})[key];
+    if (!range || (range.min === undefined && range.max === undefined)) continue;
+    const bounds = `${range.min ?? ''}..${range.max ?? ''}`;
+    params.set(
+      `${SPEC_RANGE_PARAM_PREFIX}${key}`,
+      range.unit ? `${range.unit}|${bounds}` : bounds
+    );
   }
 
   // Retailers are written in canonical order, and only when narrowed.

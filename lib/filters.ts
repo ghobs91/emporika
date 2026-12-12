@@ -1,4 +1,9 @@
 import { UnifiedProduct } from '@/types/unified';
+import {
+  matchesSpecRange,
+  matchesSpecValues,
+  type SpecRange,
+} from '@/lib/spec-facets';
 
 export interface ProductFilters {
   minPrice?: number;
@@ -16,6 +21,18 @@ export interface ProductFilters {
   features?: string[];
   /** Merchants selling through Shopify's catalog ("target", "Lowe's"). */
   merchants?: string[];
+  /**
+   * Specification facets selected by value, keyed by the spec slug
+   * (`{ shape: ['Round'] }`). Values OR together inside one key and keys AND
+   * together, because two shapes are alternatives while two dimensions are
+   * constraints.
+   */
+  specs?: Record<string, string[]>;
+  /**
+   * Numeric specification bounds, keyed by spec slug and expressed in the
+   * facet's canonical unit (inches for length, pounds for weight).
+   */
+  specRanges?: Record<string, SpecRange>;
 }
 
 export interface PriceBucket {
@@ -131,6 +148,22 @@ export function matchesProductFilters(
     const merchant = productMerchant(product);
     if (!merchant || !filters.merchants.includes(merchant)) return false;
   }
+  // Specification facets: the same rule as above, applied to the properties a
+  // payload states ("Shape: Round", "Height: 16"). A product that never
+  // stated the property is excluded while its filter is active rather than
+  // assumed to match.
+  if (filters.specs) {
+    for (const [key, values] of Object.entries(filters.specs)) {
+      if (!values?.length) continue;
+      if (!matchesSpecValues(product, key, values)) return false;
+    }
+  }
+  if (filters.specRanges) {
+    for (const [key, range] of Object.entries(filters.specRanges)) {
+      if (!range || (range.min === undefined && range.max === undefined)) continue;
+      if (!matchesSpecRange(product, key, range)) return false;
+    }
+  }
   // Shipping speed filter
   if (filters.shippingSpeed === 'free') {
     if (!product.freeShipping && !product.shipping?.freeShipping) return false;
@@ -212,6 +245,13 @@ export function countActiveFilters(filters: ProductFilters): number {
   count += filters.conditions?.length ?? 0;
   count += filters.features?.length ?? 0;
   count += filters.merchants?.length ?? 0;
+  // A spec key is one question ("which shape?"), however many of its values
+  // are selected, so it counts once — like price counts once for two bounds.
+  count += Object.values(filters.specs ?? {}).filter((values) => values?.length)
+    .length;
+  count += Object.values(filters.specRanges ?? {}).filter(
+    (range) => range.min !== undefined || range.max !== undefined
+  ).length;
   return count;
 }
 

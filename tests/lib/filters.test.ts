@@ -203,3 +203,69 @@ describe('merchant facets (Shopify external stores)', () => {
     ]);
   });
 });
+
+// ── Specification facets ───────────────────────────────────────────────
+
+describe('specification filters', () => {
+  const spec = (label: string, value: string) => ({ label, value });
+  const products = [
+    makeProduct({
+      id: 'round-1',
+      specifications: [spec('Shape', 'Round'), spec('Height', '16"')],
+    }),
+    makeProduct({
+      id: 'round-2',
+      specifications: [spec('Shape', 'Round'), spec('Height', '18 in')],
+    }),
+    makeProduct({
+      id: 'square-1',
+      specifications: [spec('Shape', 'Square'), spec('Height', '40 cm')],
+    }),
+    makeProduct({ id: 'unknown', specifications: [] }),
+  ];
+
+  it('ORs values inside one spec key', () => {
+    expect(applyProductFilters(products, { specs: { shape: ['Round'] } }).map((p) => p.id))
+      .toEqual(['round-1', 'round-2']);
+    expect(
+      applyProductFilters(products, { specs: { shape: ['Round', 'Square'] } }).map((p) => p.id)
+    ).toEqual(['round-1', 'round-2', 'square-1']);
+  });
+
+  it('matches a different spelling of the same value', () => {
+    expect(matchesProductFilters(products[0], { specs: { shape: ['round'] } })).toBe(true);
+  });
+
+  it('excludes a product that never stated the spec', () => {
+    const result = applyProductFilters(products, { specs: { shape: ['Round'] } });
+    expect(result.map((p) => p.id)).not.toContain('unknown');
+  });
+
+  it('ANDs two different spec keys', () => {
+    const result = applyProductFilters(products, {
+      specs: { shape: ['Round'] },
+      specRanges: { height: { min: 17, max: 20, unit: 'in' } },
+    });
+    // 18 in matches; 16" is below the bound; 40 cm ≈ 15.75 in is below too.
+    expect(result.map((p) => p.id)).toEqual(['round-2']);
+  });
+
+  it('applies a numeric bound to the canonical unit', () => {
+    const result = applyProductFilters(products, {
+      specRanges: { height: { min: 15, max: 16 } },
+    });
+    // 16" (16) and 40 cm (15.75) qualify; 18 in does not.
+    expect(result.map((p) => p.id)).toEqual(['round-1', 'square-1']);
+  });
+
+  it('counts each spec key once, however many values it holds', () => {
+    expect(
+      countActiveFilters({
+        specs: { shape: ['Round', 'Square'] },
+        specRanges: { height: { min: 12 } },
+      })
+    ).toBe(2);
+    // A range with no bounds narrows nothing, so it is not counted.
+    expect(countActiveFilters({ specRanges: { height: {} } })).toBe(0);
+  });
+});

@@ -102,6 +102,24 @@ const filtersSchema = z.object({
   categories: z.array(z.string().min(1).max(80)).max(20).optional(),
   brands: z.array(z.string().min(1).max(80)).max(20).optional(),
   conditions: z.array(conditionSchema).max(4).optional(),
+  // Specification facets are discovered from the payloads, so the keys are
+  // free text; they are capped so one hand-edited row cannot bloat storage.
+  specs: z
+    .record(
+      z.string().min(1).max(40),
+      z.array(z.string().min(1).max(60)).max(20)
+    )
+    .optional(),
+  specRanges: z
+    .record(
+      z.string().min(1).max(40),
+      z.object({
+        min: z.number().finite().optional(),
+        max: z.number().finite().optional(),
+        unit: z.string().max(8).optional(),
+      })
+    )
+    .optional(),
 });
 
 /**

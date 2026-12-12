@@ -22,6 +22,14 @@ import {
   pickStoreSelection,
   toggleStoreSelection,
 } from '@/lib/filters';
+import {
+  formatSpecNumber,
+  formatSpecRange,
+  getSpecFacets,
+  specKeyLabel,
+  type SpecFacet,
+  type SpecRange,
+} from '@/lib/spec-facets';
 
 const CONDITION_LABELS: Record<string, string> = {
   new: 'New',
@@ -179,6 +187,10 @@ export default function SearchFilters({
   // Features and merchants are discovered, not declared: they exist because
   // some result's payload stated them, so the panel grows with the query.
   const featureFacets = useMemo(() => getFeatureFacets(products), [products]);
+  // Specifications are discovered too ("Shape: Round", "Height: 16"), and only
+  // the ones that can actually narrow the set are offered — see
+  // `lib/spec-facets.ts` for the gates.
+  const specFacets = useMemo(() => getSpecFacets(products), [products]);
   const merchantFacets = useMemo(() => getMerchantFacets(products), [products]);
 
   const activeCount = countActiveFilters(filters);
@@ -223,6 +235,35 @@ export default function SearchFilters({
       ? current.filter((v) => v !== value)
       : [...current, value];
     onChange({ ...filters, [key]: next.length > 0 ? next : undefined });
+  };
+
+  /** Values OR together inside one spec key; selecting none drops the key. */
+  const toggleSpecValue = (specKey: string, value: string) => {
+    const specs = { ...(filters.specs ?? {}) };
+    const current = specs[specKey] ?? [];
+    const next = current.includes(value)
+      ? current.filter((v) => v !== value)
+      : [...current, value];
+    if (next.length > 0) specs[specKey] = next;
+    else delete specs[specKey];
+    onChange({
+      ...filters,
+      specs: Object.keys(specs).length > 0 ? specs : undefined,
+    });
+  };
+
+  /** A bound covering the whole facet is no filter at all, so it is cleared. */
+  const setSpecRange = (facet: SpecFacet, next: SpecRange) => {
+    const ranges = { ...(filters.specRanges ?? {}) };
+    const bounds = facet.range;
+    const atMin = next.min === undefined || (bounds && next.min <= bounds.min);
+    const atMax = next.max === undefined || (bounds && next.max >= bounds.max);
+    if (atMin && atMax) delete ranges[facet.key];
+    else ranges[facet.key] = next;
+    onChange({
+      ...filters,
+      specRanges: Object.keys(ranges).length > 0 ? ranges : undefined,
+    });
   };
 
   const resetAll = () => {
@@ -446,6 +487,28 @@ export default function SearchFilters({
           />
         )}
 
+        {/* Specifications the payloads themselves state. A numeric dimension
+            gets a min/max bound, a categorical one a value list. */}
+        {specFacets.map((facet) =>
+          facet.kind === 'range' && facet.range ? (
+            <Section key={`spec-${facet.key}`} title={facet.label}>
+              <SpecRangeFilter
+                facet={facet}
+                value={filters.specRanges?.[facet.key]}
+                onChange={(next) => setSpecRange(facet, next)}
+              />
+            </Section>
+          ) : (
+            <FacetTextList
+              key={`spec-${facet.key}`}
+              title={facet.label}
+              facets={facet.values}
+              selected={filters.specs?.[facet.key] ?? []}
+              onToggle={(value) => toggleSpecValue(facet.key, value)}
+            />
+          )
+        )}
+
         {featureFacets.length > 0 && (
           <FacetTextList
             title="Features"
@@ -623,6 +686,90 @@ function FacetTextList({ title, facets, selected, onToggle }: FacetTextListProps
         })}
       </div>
     </Section>
+  );
+}
+
+// ── Specification range ────────────────────────────────────────────────
+
+interface SpecRangeFilterProps {
+  facet: SpecFacet;
+  value?: SpecRange;
+  onChange: (range: SpecRange) => void;
+}
+
+/**
+ * Min/max bound for a numeric specification ("Height"). Two inputs rather than
+ * a slider: the facet usually covers a handful of listings, and a typed bound
+ * ("under 20 inches") is more precise than dragging. Bounds are committed in
+ * the facet's canonical unit (inches, pounds), which is what the filter and the
+ * URL carry.
+ */
+function SpecRangeFilter({ facet, value, onChange }: SpecRangeFilterProps) {
+  const bounds = facet.range;
+  if (!bounds) return null;
+  const unit = bounds.unit;
+
+  const commit = (raw: string, kind: 'min' | 'max') => {
+    const cleaned = raw.replace(/[^0-9.]/g, '');
+    const parsed = cleaned === '' ? undefined : Number(cleaned);
+    if (parsed !== undefined && !Number.isFinite(parsed)) return;
+    const next: SpecRange = {
+      min: kind === 'min' ? parsed : value?.min,
+      max: kind === 'max' ? parsed : value?.max,
+      unit,
+    };
+    // A typed bound outside the listing's own range snaps to it, and the two
+    // bounds can never cross.
+    if (next.min !== undefined) {
+      next.min = Math.min(Math.max(next.min, bounds.min), next.max ?? bounds.max);
+    }
+    if (next.max !== undefined) {
+      next.max = Math.max(Math.min(next.max, bounds.max), next.min ?? bounds.min);
+    }
+    onChange(next);
+  };
+
+  const inputClass =
+    'w-full rounded-xl border border-gray-200 dark:border-[#4a4a4a] bg-transparent pl-3 py-2 text-[13px] text-gray-900 dark:text-gray-100 placeholder:text-gray-400 focus:outline-none focus:border-gray-400 dark:focus:border-gray-400 tabular-nums';
+
+  return (
+    <div className="space-y-2">
+      <div className="flex items-center gap-2">
+        {(
+          [
+            { kind: 'min' as const, value: value?.min, label: `Minimum ${facet.label}` },
+            { kind: 'max' as const, value: value?.max, label: `Maximum ${facet.label}` },
+          ] as const
+        ).map((field) => (
+          <div key={field.kind} className="relative flex-1">
+            <input
+              type="text"
+              inputMode="decimal"
+              aria-label={field.label}
+              placeholder={formatSpecNumber(
+                field.kind === 'min' ? bounds.min : bounds.max
+              )}
+              key={`${facet.key}-${field.kind}-${field.value ?? 'none'}`}
+              defaultValue={field.value === undefined ? '' : formatSpecNumber(field.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') event.currentTarget.blur();
+              }}
+              onBlur={(event) => commit(event.target.value, field.kind)}
+              className={`${inputClass} ${unit ? 'pr-7' : 'pr-3'}`}
+            />
+            {unit && (
+              <span className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-[12px] text-gray-400 dark:text-gray-500">
+                {unit}
+              </span>
+            )}
+          </div>
+        ))}
+      </div>
+      <p className="text-[11px] text-gray-400 dark:text-gray-500">
+        Listings state {formatSpecNumber(bounds.min)}–{formatSpecNumber(bounds.max)}
+        {unit ? ` ${unit}` : ''}
+      </p>
+    </div>
   );
 }
 
@@ -874,6 +1021,44 @@ export function ActiveFilters({ filters, onChange }: ActiveFiltersProps) {
   addFacetChips('conditions', (value) => CONDITION_LABELS[value] ?? value);
   addFacetChips('features');
   addFacetChips('merchants');
+
+  // Specification chips name their own spec ("Shape: Round") because the value
+  // alone ("Round") would read like a feature tag and two specs can share it.
+  for (const [specKey, values] of Object.entries(filters.specs ?? {})) {
+    for (const value of values ?? []) {
+      chips.push({
+        key: `spec:${specKey}:${value}`,
+        label: `${specKeyLabel(specKey)}: ${value}`,
+        remove: () => {
+          const specs = { ...(filters.specs ?? {}) };
+          const next = (specs[specKey] ?? []).filter((v) => v !== value);
+          if (next.length > 0) specs[specKey] = next;
+          else delete specs[specKey];
+          onChange({
+            ...filters,
+            specs: Object.keys(specs).length > 0 ? specs : undefined,
+          });
+        },
+      });
+    }
+  }
+
+  for (const [specKey, range] of Object.entries(filters.specRanges ?? {})) {
+    const label = formatSpecRange(range);
+    if (!label) continue;
+    chips.push({
+      key: `specRange:${specKey}`,
+      label: `${specKeyLabel(specKey)}: ${label}`,
+      remove: () => {
+        const ranges = { ...(filters.specRanges ?? {}) };
+        delete ranges[specKey];
+        onChange({
+          ...filters,
+          specRanges: Object.keys(ranges).length > 0 ? ranges : undefined,
+        });
+      },
+    });
+  }
 
   if (filters.shippingSpeed) {
     const labels: Record<string, string> = {

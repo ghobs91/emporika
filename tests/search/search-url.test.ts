@@ -103,6 +103,27 @@ describe('parseSearchParams', () => {
       minPrice: 10,
     });
   });
+
+  it('reads specification facets and their bounds', () => {
+    const state = parse(
+      '/search/results?query=table&spec.shape=Round%7CRectangular&specRange.height=in%7C12..36'
+    );
+
+    expect(state.filters.specs).toEqual({ shape: ['Round', 'Rectangular'] });
+    expect(state.filters.specRanges).toEqual({
+      height: { min: 12, max: 36, unit: 'in' },
+    });
+  });
+
+  it('drops malformed specification params', () => {
+    // A key that is not a slug, a range with one malformed bound and an
+    // inverted range are all ignored rather than half-applied.
+    const state = parse(
+      '/search/results?query=table&spec.Shape=Round&spec.=Round&specRange.height=12..abc&specRange.width=40..10&specRange.depth=..'
+    );
+
+    expect(state.filters).toEqual({});
+  });
 });
 
 describe('buildSearchQueryString', () => {
@@ -158,6 +179,23 @@ describe('buildSearchQueryString', () => {
       'query=desk&inStock=true&minRating=4&categories=Desks&sources=ebay&sort=rating-desc'
     );
   });
+
+  it('writes spec facets key by key, sorted, with the range unit', () => {
+    // Sorted keys keep a tracked search's id stable across selections made in
+    // a different order.
+    const queryString = buildSearchQueryString({
+      ...DEFAULT_STATE,
+      query: 'table',
+      filters: {
+        specs: { shape: ['Round', 'Rectangular'], material: ['Marble'] },
+        specRanges: { height: { min: 12, max: 36, unit: 'in' } },
+      },
+    });
+
+    expect(queryString).toBe(
+      'query=table&spec.material=Marble&spec.shape=Round%7CRectangular&specRange.height=in%7C12..36'
+    );
+  });
 });
 
 describe('round trip', () => {
@@ -173,6 +211,8 @@ describe('round trip', () => {
         categories: ['Desktops & All-in-Ones'],
         brands: ['Apple'],
         conditions: ['refurbished'],
+        specs: { shape: ['Round', 'Rectangular'] },
+        specRanges: { height: { min: 12.5, max: 36, unit: 'in' } },
       },
       sources: ['bestbuy', 'shopify'],
       sort: 'price-desc',

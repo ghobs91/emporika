@@ -57,6 +57,8 @@ const CARRIED_FILTER_KEYS = [
   'conditions',
   'features',
   'merchants',
+  'specs',
+  'specRanges',
   'shippingSpeed',
   'availableOnline',
   'hasReviews',
