@@ -15,6 +15,7 @@ import { subscribeTasteVotes, type TasteVoteEvent } from '@/lib/taste/client';
 import { useTaste } from '@/hooks/useTaste';
 import { suppressionFor } from '@/lib/taste/ledger';
 import type { Movement } from '@/lib/taste/rerank';
+import { narrateVote } from '@/lib/taste/narration';
 
 const VISIBLE_MS = 9000;
 
@@ -76,7 +77,6 @@ export default function PersonalisationBanner({
   if (!visible || !event) return null;
 
   const up = event.direction === 'up';
-  const biggest = movements[0];
   const texture = up ? 'emerald' : 'zinc';
 
   // What to say, in order of what the shopper can actually see change.
@@ -86,29 +86,17 @@ export default function PersonalisationBanner({
   // vote produced — the one thing every surface agrees on — never from the list
   // this banner happens to sit above.
   const suppressed = event.direction === 'down' ? suppressionFor(event.facets, vector) : null;
-  const headline = up
-    ? biggest
-      ? `${biggest.name.length > 42 ? `${biggest.name.slice(0, 42)}…` : biggest.name} moved up ${Math.abs(
-          biggest.to - biggest.from
-        )} ${Math.abs(biggest.to - biggest.from) === 1 ? 'spot' : 'spots'}`
-      : 'Taste saved — it will shape your next search'
-    : suppressed
-      ? `${suppressed.label[0].toUpperCase()}${suppressed.label.slice(1)} hidden from your lists`
-      : hiddenCount > 0
-        ? `Hidden from these results${hiddenCount > 1 ? ` (${hiddenCount})` : ''}`
-        : 'We will show fewer like this';
-
-  const detail = up
-    ? reason
-      ? `Learned: ${reason.toLowerCase()}`
-      : movements.length > 1
-        ? `${movements.length} items re-ranked`
-        : 'Saved to your profile'
-    : suppressed
-      ? 'Two thumbs-down and the whole group goes — undo to bring it back'
-      : hiddenCount > 0
-        ? 'Your other picks moved up'
-        : 'Saved to your profile';
+  // The headline names the product the shopper voted on and the distance *it*
+  // moved — never whichever card the re-rank happened to displace furthest (see
+  // `lib/taste/narration.ts`).
+  const { headline, detail } = narrateVote({
+    direction: up ? 'up' : 'down',
+    facets: event.facets,
+    movements,
+    hiddenCount,
+    suppressed,
+    ...(reason !== undefined ? { reason } : {}),
+  });
 
   return (
     <div
