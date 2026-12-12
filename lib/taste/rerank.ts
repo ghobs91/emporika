@@ -112,9 +112,17 @@ function spreadByType<T>(ordered: Entry<T>[]): Entry<T>[] {
   const typeOrder = [...buckets.keys()];
   const taken = new Map<string, number>();
   const head: Entry<T>[] = [];
+  // Every card that reaches the head is recorded here, including the pinned
+  // prefill. The bucket cursor below has to know about them: a pinned card is
+  // only lifted to the front of its bucket when its explicit-up affinity beats
+  // the base score of the cards above it, so on a long single-type list it can
+  // still sit mid-bucket. Trusting `bucket[used]` then pushed that same card
+  // twice — the duplicate React key that made a product render as two cards.
+  const consumed = new Set<Entry<T>>();
   const pinned = ordered.filter((entry) => entry.pinned);
-  head.push(...pinned.slice(0, MAX_PER_TYPE_IN_HEAD));
   for (const entry of pinned.slice(0, MAX_PER_TYPE_IN_HEAD)) {
+    head.push(entry);
+    consumed.add(entry);
     taken.set(entry.type, (taken.get(entry.type) ?? 0) + 1);
   }
   let exhausted = false;
@@ -122,17 +130,26 @@ function spreadByType<T>(ordered: Entry<T>[]): Entry<T>[] {
     exhausted = true;
     for (const type of typeOrder) {
       if (head.length >= HEAD_SIZE) break;
-      const used = taken.get(type) ?? 0;
+      let used = taken.get(type) ?? 0;
       if (used >= cap) continue;
       const bucket = buckets.get(type)!;
-      const next = bucket[used];
+      // Walk the cursor forward past anything already on screen, instead of
+      // assuming the pinned cards occupy this bucket's first slots.
+      let next: Entry<T> | undefined;
+      while (used < bucket.length) {
+        const candidate = bucket[used];
+        used += 1;
+        if (consumed.has(candidate)) continue;
+        next = candidate;
+        break;
+      }
+      taken.set(type, used);
       if (!next) continue;
       head.push(next);
-      taken.set(type, used + 1);
+      consumed.add(next);
       exhausted = false;
     }
   }
-  const consumed = new Set(head);
   const tail = ordered.filter((entry) => !consumed.has(entry));
   return [...head, ...tail];
 }

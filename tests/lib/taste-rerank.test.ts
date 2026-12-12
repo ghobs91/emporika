@@ -289,6 +289,33 @@ describe('Taste re-rank — diversity of the visible head', () => {
     expect(hidden).toEqual([]);
   });
 
+  it('never shows one card twice when a liked product sits mid-bucket', () => {
+    // The reported duplicate key: a 12-card row of near-identical earbuds, the
+    // shopper upvotes one that is not at the front. Its explicit-up affinity is
+    // not enough to lift it to the top of the bucket, so the prefill put it on
+    // screen and the bucket cursor then landed on the same entry again.
+    const row = Array.from({ length: 12 }, (_, i) =>
+      unified(`bestbuy-64${1000 + i}`, `Wireless Noise Cancelling Headphones ${i}`, 'JBL', 59 + i)
+    );
+    const likedId = row[9].id;
+    const vector = buildTasteVector(
+      recordVote(
+        emptyLedger(),
+        facetsFor({ id: likedId, name: row[9].name, brand: 'JBL', price: 68 }),
+        'up',
+        { now: NOW }
+      ),
+      undefined,
+      { now: NOW }
+    );
+
+    const { items } = personaliseUnified(row, vector);
+    const ids = items.map((entry) => entry.id);
+    expect(ids.filter((id) => id === likedId)).toHaveLength(1);
+    expect(ids).toHaveLength(row.length);
+    expect(new Set(ids).size).toBe(ids.length);
+  });
+
   it('lets an explicitly liked product lead even when its type is capped', () => {
     const liked = ranked('hp-liked', 'Crusher ANC 2 Headphones', 'Skullcandy', 129);
     const withLiked = [liked, ...headphones, ...laptops];
