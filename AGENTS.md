@@ -28,7 +28,7 @@ Emporika is a universal shopping search engine that federates product discovery 
 | `types/` | Retailer-specific type definitions (`unified.ts`, `cart.ts`, etc.) |
 | `tests/search/` | Vitest suites: `schemas`, `ranker`, `entity-resolution`, `provider-selection`, `product-type`, `department`, `diversity`, `covisitation`, `bandit`, `shopify-head`, `lowes-provider` |
 | `data/` | Runtime state, git-ignored: `data/events/` (JSONL behavioural event log) |
-| `scripts/` | `diagnose-ebay.mjs` (eBay integration diagnostics), `gift-learning-check.cjs` (real-browser check of per-recipient gift learning, needs `node scripts/...` against `npm run dev -- --port 3001`), `check-local-ai-model.mjs` (real-browser check that a page load downloads no model shards and the opt-in click does), `taste-retailer-check.cjs` (real-browser + real-provider check that a thumbs-down never becomes a retailer preference and only `sources=` removes a retailer; run against a live dev server: `node scripts/taste-retailer-check.cjs [baseUrl]`), `product-attributes-check.mjs` (real-browser check that the modal prints the mined brand, the spec grid and the feature tags: `node scripts/product-attributes-check.mjs [baseUrl] [query]`), `discovered-filters-check.mjs` (real-browser check that discovered features and Shopify merchant stores reach the filter panel, the retailers row and the grid: `node scripts/discovered-filters-check.mjs [baseUrl] [query]`), `saved-search-edit-check.mjs` (real-browser + real-provider check that editing a saved search renames in place, refuses contradictory price bounds, and re-asks `/api/search` for the new query while keeping one row: `node scripts/saved-search-edit-check.mjs [baseUrl]`), `taste-duplicate-card-check.mjs` (real-browser + real-provider check that upvoting a card never paints that product twice and React logs no duplicate-key warning: `node scripts/taste-duplicate-card-check.mjs [baseUrl] [query] [cardIndexes]`) |
+| `scripts/` | `diagnose-ebay.mjs` (eBay integration diagnostics), `gift-learning-check.cjs` (real-browser check of per-recipient gift learning, needs `node scripts/...` against `npm run dev -- --port 3001`), `check-local-ai-model.mjs` (real-browser check that a page load downloads no model shards and the opt-in click does), `taste-retailer-check.cjs` (real-browser + real-provider check that a thumbs-down never becomes a retailer preference and only `sources=` removes a retailer; run against a live dev server: `node scripts/taste-retailer-check.cjs [baseUrl]`), `product-attributes-check.mjs` (real-browser check that the modal prints the mined brand, the spec grid and the feature tags: `node scripts/product-attributes-check.mjs [baseUrl] [query]`), `discovered-filters-check.mjs` (real-browser check that discovered features and Shopify merchant stores reach the filter panel, the retailers row and the grid: `node scripts/discovered-filters-check.mjs [baseUrl] [query]`), `saved-search-edit-check.mjs` (real-browser + real-provider check that editing a saved search renames in place, refuses contradictory price bounds, and re-asks `/api/search` for the new query while keeping one row: `node scripts/saved-search-edit-check.mjs [baseUrl]`), `taste-duplicate-card-check.mjs` (real-browser + real-provider check that upvoting a card never paints that product twice and React logs no duplicate-key warning: `node scripts/taste-duplicate-card-check.mjs [baseUrl] [query] [cardIndexes]`), `spec-filters-check.mjs` (real-browser + real-provider check that the specifications the results state reach the filter panel as value options and dimension bounds, that a selection narrows the grid, survives a reload and stays in the URL, and that a listing whose only size is one composite text block is still filtered by the mined axis: `node scripts/spec-filters-check.mjs [baseUrl] [query]`) |
 | `public/` | Static assets, PWA icons, generated `sw.js` (git-ignored) |
 
 The `@/` import alias resolves to the repository root (see `tsconfig.json` `paths`).
@@ -141,6 +141,26 @@ labels. It is a pure module (no imports from `search/types.ts` or
   as brand and condition. Feature tags are free text containing commas
   ("20,000 Pa"), so they are serialized in the URL pipe-separated
   (`lib/search-url.ts`); a comma-joined list reads one tag back as two.
+- **Specifications become filters too, including dimensions written as one
+  block.** `lib/spec-facets.ts` turns the specifications the result set states
+  into panel sections: a value facet for a key whose value repeats (Material,
+  Shape, Panel Type), and a min/max facet for a key whose values are all one
+  dimension (Weight, Screen Size, Pile Height). `parseDimensions` mines the axes
+  out of a composite size block (`Dimensions: 24" H x 10" W x 13.75" D`, `Size:
+  55′′ L × 35′′ W × 16′′ H`, `W 31.5 x D 30.7 x H 13.8 in.`), reading the axis
+  from the number's suffix (`24H`) or the following token (`24" H`), honouring a
+  unit stated once (`24 x 10 x 13.75 in`) and a label that states the order
+  (`(L x W x H)`), and refusing a bare list with no axes — an unlabelled
+  `55" x 35"` is a guess, not a measurement. A directly stated
+  `Height: 18 in` always wins over the mined value, and `length` is mined but
+  never offered as a section on its own. Options need evidence (a value stated
+  by ≥2 listings, an axis by ≥3 with ≥2 distinct numbers) and the filters match
+  the same text the section was built from, so a selection can never empty the
+  grid by claiming a product states something it does not. The bounds travel as
+  `spec.<key>=` / `specRange.<key>=` in the URL and through `ProductFilters`
+  (`components/SearchFilters.tsx` renders them, `lib/search-url.ts` serializes
+  them, `EditTrackedSearchDialog` carries them so editing a tracked search
+  cannot silently widen it).
 - **Shopify external merchants are stores, not providers.** A Shopify result
   carries `sellerName`, so `productMerchant` maps it to a store name — but only
   for retailers in `MAJOR_RETAILERS` (Home Depot, Lowe's, Target, Etsy, Wayfair,
