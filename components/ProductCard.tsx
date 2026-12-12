@@ -160,7 +160,11 @@ export default function ProductCard({ product, rank, ranked, onClick, hideFeedba
             className={`taste-rise absolute bottom-2.5 right-2.5 inline-flex items-center gap-0.5 rounded-full px-2 py-0.5 text-[10px] font-semibold text-white shadow-sm ${
               movement > 0 ? 'bg-emerald-600' : 'bg-zinc-500'
             }`}
-            aria-label={movement > 0 ? `Moved up ${movement} spots` : `Moved down ${Math.abs(movement)} spots`}
+            aria-label={
+              movement > 0
+                ? `Moved up ${movement} ${movement === 1 ? 'spot' : 'spots'}`
+                : `Moved down ${Math.abs(movement)} ${Math.abs(movement) === 1 ? 'spot' : 'spots'}`
+            }
           >
             {movement > 0 ? <TrendingUp size={10} strokeWidth={3} /> : <TrendingDown size={10} strokeWidth={3} />}
             {movement > 0 ? `+${movement}` : movement}
