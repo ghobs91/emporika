@@ -21,6 +21,8 @@ import {
   formatPriceBucketLabel,
   pickStoreSelection,
   toggleStoreSelection,
+  effectiveStoreSelection,
+  storeSelectionFilter,
 } from '@/lib/filters';
 import {
   formatSpecNumber,
@@ -41,6 +43,8 @@ const CONDITION_LABELS: Record<string, string> = {
 // Facet lists grow with broad queries; show the most common values first and
 // let the user expand, so the panel stays scannable.
 const FACET_LIMIT = 8;
+// Storefronts the Stores row offers once Shopify's catalog is in the results.
+const MERCHANT_PILL_LIMIT = 20;
 
 interface SearchFiltersProps {
   products: UnifiedProduct[];
@@ -192,6 +196,15 @@ export default function SearchFilters({
   // `lib/spec-facets.ts` for the gates.
   const specFacets = useMemo(() => getSpecFacets(products), [products]);
   const merchantFacets = useMemo(() => getMerchantFacets(products), [products]);
+  // The storefronts the row actually shows, in the order it shows them: a
+  // selection can only be built from (and judged against) the pills on screen.
+  const merchantValues = useMemo(
+    () =>
+      merchantFacets
+        .slice(0, MERCHANT_PILL_LIMIT)
+        .map((facet) => facet.value),
+    [merchantFacets]
+  );
 
   const activeCount = countActiveFilters(filters);
 
@@ -209,6 +222,10 @@ export default function SearchFilters({
   // Stores are one section now, so "All stores" means no store restriction at
   // all: every retailer plus no merchant narrowing.
   const selectedMerchants = filters.merchants ?? [];
+  // A storefront with no narrowing still sells here, so its pill has to read
+  // as on: an empty merchant list means "all of them", the same way a full
+  // retailer list means "all of them".
+  const merchantsOn = effectiveStoreSelection(selectedMerchants, merchantValues);
   const allStores = allRetailersSelected && selectedMerchants.length === 0;
 
   /** Modifier click = add/remove one store; a plain click narrows to it. */
@@ -391,14 +408,13 @@ export default function SearchFilters({
                   </Pill>
                 );
               })}
-              {merchantFacets.slice(0, 20).map((facet) => {
-                const active = selectedMerchants.includes(facet.value);
+              {merchantFacets.slice(0, MERCHANT_PILL_LIMIT).map((facet) => {
+                const active = merchantsOn.includes(facet.value);
                 const favicon = getMerchantFavicon(facet.value, facet.domain);
                 return (
                   <Pill
                     key={`merchant:${facet.value}`}
                     active={active}
-                    count={facet.count}
                     // A store reached through Shopify's catalog sits next to the
                     // retailer of the same name (a "Lowe's" storefront beside
                     // Lowe's own listings), so the channel is part of its name
@@ -406,14 +422,23 @@ export default function SearchFilters({
                     label={`${facet.value} (Shopify store)`}
                     title={`Show only ${facet.value} — sold via Shopify (click again for all stores; Shift-click to add or remove it)`}
                     onClick={(event) => {
-                      // Same gesture as a retailer pill; an empty merchant list
-                      // means "no merchant restriction", i.e. all stores.
+                      // Same gesture as a retailer pill, applied to the set the
+                      // pills read as on: a plain click isolates the storefront,
+                      // a modifier click adds or removes it. Never zero stores,
+                      // and covering all of them is the same as no narrowing.
                       const next = isAdditiveClick(event)
-                        ? toggleStoreSelection(selectedMerchants, facet.value)
-                        : pickStoreSelection(selectedMerchants, facet.value, []);
+                        ? toggleStoreSelection(merchantsOn, facet.value)
+                        : pickStoreSelection(
+                            merchantsOn,
+                            facet.value,
+                            merchantValues
+                          );
                       onChange({
                         ...filters,
-                        merchants: next.length > 0 ? next : undefined,
+                        merchants: storeSelectionFilter(
+                          next.length > 0 ? next : [facet.value],
+                          merchantValues
+                        ),
                       });
                     }}
                   >
@@ -446,6 +471,98 @@ export default function SearchFilters({
             </p>
           </Section>
         )}
+
+        {/* Price and the shopper's own hard requirements sit directly
+            under the store picker: they are the cuts that discard whole
+            results, while the discovery facets below describe what is
+            left. */}
+        {priceSlider && priceBounds && (
+          <Section title="Price">
+            <PriceRangeSlider
+              bounds={priceBounds}
+              lower={priceSlider.lower}
+              upper={priceSlider.upper}
+              step={priceSlider.step}
+              onCommit={setPriceRange}
+            />
+          </Section>
+        )}
+
+        {/* Condition sits with price: it is a requirement, not a description. */}
+        {conditionFacets.length > 0 && (
+          <Section title="Condition">
+            <div className="flex flex-wrap gap-2">
+              {conditionFacets.map((facet) => (
+                <Pill
+                  key={facet.value}
+                  active={(filters.conditions ?? []).includes(facet.value)}
+                  count={facet.count}
+                  onClick={() => toggleFacet('conditions', facet.value)}
+                >
+                  {CONDITION_LABELS[facet.value] ?? facet.value}
+                </Pill>
+              ))}
+            </div>
+          </Section>
+        )}
+
+        {/* Ratings — single-select pills */}
+        <Section title="Ratings">
+          <div className="flex flex-wrap gap-2">
+            {RATING_PILLS.map((option) => (
+              <Pill
+                key={option.label}
+                active={filters.minRating === option.value}
+                label={
+                  option.value === undefined
+                    ? 'All ratings'
+                    : `${option.value} stars and up`
+                }
+                onClick={() => onChange({ ...filters, minRating: option.value })}
+              >
+                {option.value !== undefined && (
+                  <Star size={11} className="fill-current" aria-hidden="true" />
+                )}
+                {option.label}
+              </Pill>
+            ))}
+          </div>
+        </Section>
+
+        {/* Shipping */}
+        <Section title="Shipping">
+          <div className="flex flex-wrap gap-2">
+            {(
+              [
+                { value: undefined, label: 'Any' },
+                { value: 'free' as const, label: 'Free' },
+                { value: 'twoDay' as const, label: '2-day' },
+                { value: 'twoThreeDay' as const, label: '2-3 day' },
+              ] as const
+            ).map((option) => {
+              const count =
+                option.value === 'free'
+                  ? counts.freeShipping
+                  : option.value === 'twoDay'
+                    ? counts.twoDay
+                    : option.value === 'twoThreeDay'
+                      ? counts.twoThreeDay
+                      : undefined;
+              return (
+                <Pill
+                  key={option.label}
+                  active={filters.shippingSpeed === option.value}
+                  count={count}
+                  onClick={() =>
+                    onChange({ ...filters, shippingSpeed: option.value })
+                  }
+                >
+                  {option.label}
+                </Pill>
+              );
+            })}
+          </div>
+        </Section>
 
         {/* Quick toggles — the fastest way to cut a result set down */}
         <section className="pt-3 pb-4">
@@ -525,94 +642,6 @@ export default function SearchFilters({
             onToggle={(value) => toggleFacet('features', value)}
           />
         )}
-
-        {conditionFacets.length > 0 && (
-          <Section title="Condition">
-            <div className="flex flex-wrap gap-2">
-              {conditionFacets.map((facet) => (
-                <Pill
-                  key={facet.value}
-                  active={(filters.conditions ?? []).includes(facet.value)}
-                  count={facet.count}
-                  onClick={() => toggleFacet('conditions', facet.value)}
-                >
-                  {CONDITION_LABELS[facet.value] ?? facet.value}
-                </Pill>
-              ))}
-            </div>
-          </Section>
-        )}
-
-        {/* Price — range slider with editable bounds, shop.app style */}
-        {priceSlider && priceBounds && (
-          <Section title="Price">
-            <PriceRangeSlider
-              bounds={priceBounds}
-              lower={priceSlider.lower}
-              upper={priceSlider.upper}
-              step={priceSlider.step}
-              onCommit={setPriceRange}
-            />
-          </Section>
-        )}
-
-        {/* Ratings — single-select pills */}
-        <Section title="Ratings">
-          <div className="flex flex-wrap gap-2">
-            {RATING_PILLS.map((option) => (
-              <Pill
-                key={option.label}
-                active={filters.minRating === option.value}
-                label={
-                  option.value === undefined
-                    ? 'All ratings'
-                    : `${option.value} stars and up`
-                }
-                onClick={() => onChange({ ...filters, minRating: option.value })}
-              >
-                {option.value !== undefined && (
-                  <Star size={11} className="fill-current" aria-hidden="true" />
-                )}
-                {option.label}
-              </Pill>
-            ))}
-          </div>
-        </Section>
-
-        {/* Shipping */}
-        <Section title="Shipping">
-          <div className="flex flex-wrap gap-2">
-            {(
-              [
-                { value: undefined, label: 'Any' },
-                { value: 'free' as const, label: 'Free' },
-                { value: 'twoDay' as const, label: '2-day' },
-                { value: 'twoThreeDay' as const, label: '2-3 day' },
-              ] as const
-            ).map((option) => {
-              const count =
-                option.value === 'free'
-                  ? counts.freeShipping
-                  : option.value === 'twoDay'
-                    ? counts.twoDay
-                    : option.value === 'twoThreeDay'
-                      ? counts.twoThreeDay
-                      : undefined;
-              return (
-                <Pill
-                  key={option.label}
-                  active={filters.shippingSpeed === option.value}
-                  count={count}
-                  onClick={() =>
-                    onChange({ ...filters, shippingSpeed: option.value })
-                  }
-                >
-                  {option.label}
-                </Pill>
-              );
-            })}
-          </div>
-        </Section>
 
       </div>
 
@@ -706,47 +735,203 @@ interface SpecRangeFilterProps {
 }
 
 /**
- * Min/max bound for a numeric specification ("Height"). Two inputs rather than
- * a slider: the facet usually covers a handful of listings, and a typed bound
- * ("under 20 inches") is more precise than dragging. Bounds are committed in
- * the facet's canonical unit (inches, pounds), which is what the filter and the
- * URL carry.
+ * Slider granularity for a spec's own span.
+ *
+ * A height that runs 12–36 inches moves in whole inches; suction power that
+ * runs 2,000–30,000 Pa would need 28,000 keyboard presses at that step, so the
+ * step follows the span until a drag is one meaningful jump.
  */
+function specRangeStep(span: number): number {
+  if (span <= 5) return 0.5;
+  if (span <= 20) return 1;
+  if (span <= 200) return 5;
+  if (span <= 2000) return 10;
+  // Two decades below the span: a 1,300–25,000 Pa suction range gets a 100 Pa
+  // grid (≈240 notches), which is draggable and still lands on round numbers.
+  return Math.max(1, 10 ** Math.floor(Math.log10(span) - 2));
+}
+
+/** A numeric specification: a slider that states the bound it sets. */
 function SpecRangeFilter({ facet, value, onChange }: SpecRangeFilterProps) {
   const bounds = facet.range;
+  // Hooks live in the slider, so the guard is a wrapper and not an early return.
   if (!bounds) return null;
-  const unit = bounds.unit;
+  return (
+    <SpecRangeSlider
+      facetKey={facet.key}
+      label={facet.label}
+      bounds={bounds}
+      value={value}
+      onChange={onChange}
+    />
+  );
+}
 
-  const commit = (raw: string, kind: 'min' | 'max') => {
+interface SpecRangeSliderProps {
+  facetKey: string;
+  label: string;
+  bounds: { min: number; max: number; unit: string };
+  value?: SpecRange;
+  onChange: (range: SpecRange) => void;
+}
+
+/**
+ * Bound control for a property the listings quantify ("Suction Power: 15,000
+ * Pa", "Height: 16 in").
+ *
+ * The shopper's question about a number is almost always "at least this much",
+ * so the track's left handle sets exactly that and the section states it in
+ * words ("At least 20,000 Pa") rather than leaving a bare slider to be read. The
+ * right handle keeps the range expressible ("no taller than 20 inches"), and
+ * the two fields below the track still take a typed bound for precision. Bounds
+ * are committed in the facet's canonical unit, which is what the filter and the
+ * URL carry, so a saved search reopens the same cut.
+ */
+function SpecRangeSlider({
+  facetKey,
+  label,
+  bounds,
+  value,
+  onChange,
+}: SpecRangeSliderProps) {
+  const unit = bounds.unit;
+  const step = specRangeStep(bounds.max - bounds.min);
+  const committed = {
+    lower: Math.min(Math.max(value?.min ?? bounds.min, bounds.min), bounds.max),
+    upper: Math.max(Math.min(value?.max ?? bounds.max, bounds.max), bounds.min),
+  };
+
+  const [draft, setDraft] = useState(committed);
+  const [synced, setSynced] = useState(committed);
+  if (synced.lower !== committed.lower || synced.upper !== committed.upper) {
+    setSynced(committed);
+    setDraft(committed);
+  }
+
+  // Dragging repaints locally; the commit is a URL write, so it is coalesced.
+  const pendingRef = useRef<{ lower: number; upper: number } | null>(null);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const commit = useCallback(
+    (next: { lower: number; upper: number }) => {
+      onChange({
+        min: next.lower <= bounds.min ? undefined : next.lower,
+        max: next.upper >= bounds.max ? undefined : next.upper,
+        unit,
+      });
+    },
+    [onChange, bounds.min, bounds.max, unit]
+  );
+
+  const flush = useCallback(() => {
+    if (timerRef.current) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    const pending = pendingRef.current;
+    pendingRef.current = null;
+    if (pending) commit(pending);
+  }, [commit]);
+
+  const scheduleCommit = useCallback(
+    (next: { lower: number; upper: number }) => {
+      pendingRef.current = next;
+      if (timerRef.current) clearTimeout(timerRef.current);
+      timerRef.current = setTimeout(flush, 160);
+    },
+    [flush]
+  );
+
+  useEffect(
+    () => () => {
+      if (timerRef.current) clearTimeout(timerRef.current);
+    },
+    []
+  );
+
+  const snap = (input: number) => {
+    const stepped = Math.round((input - bounds.min) / step) * step + bounds.min;
+    return Math.min(Math.max(Number(stepped.toFixed(4)), bounds.min), bounds.max);
+  };
+
+  const setLower = (input: number) => {
+    const lower = Math.min(snap(input), draft.upper);
+    const next = { lower, upper: draft.upper };
+    setDraft(next);
+    scheduleCommit(next);
+  };
+
+  const setUpper = (input: number) => {
+    const upper = Math.max(snap(input), draft.lower);
+    const next = { lower: draft.lower, upper };
+    setDraft(next);
+    scheduleCommit(next);
+  };
+
+  /** "At least 20,000 Pa" — the bound in words, the way it is chosen. */
+  const summary =
+    draft.lower > bounds.min && draft.upper < bounds.max
+      ? `${formatSpecNumber(draft.lower)}–${formatSpecNumber(draft.upper)}${unit ? ` ${unit}` : ''}`
+      : draft.lower > bounds.min
+        ? `At least ${formatSpecNumber(draft.lower)}${unit ? ` ${unit}` : ''}`
+        : draft.upper < bounds.max
+          ? `Up to ${formatSpecNumber(draft.upper)}${unit ? ` ${unit}` : ''}`
+          : 'Any';
+
+  // A typed bound snaps to the listing's own range and can never cross the
+  // other handle, exactly as the handles themselves behave.
+  const commitTyped = (raw: string, kind: 'min' | 'max') => {
     const cleaned = raw.replace(/[^0-9.]/g, '');
     const parsed = cleaned === '' ? undefined : Number(cleaned);
     if (parsed !== undefined && !Number.isFinite(parsed)) return;
-    const next: SpecRange = {
-      min: kind === 'min' ? parsed : value?.min,
-      max: kind === 'max' ? parsed : value?.max,
-      unit,
-    };
-    // A typed bound outside the listing's own range snaps to it, and the two
-    // bounds can never cross.
-    if (next.min !== undefined) {
-      next.min = Math.min(Math.max(next.min, bounds.min), next.max ?? bounds.max);
+    // Typed numbers are *not* snapped to the handle grid: someone asking for
+    // "at least 20,000 Pa" means 20,000, not the nearest 100-step, and the
+    // filter compares stated numbers. Only the handles snap.
+    const clamp = (input: number) => Math.min(Math.max(input, bounds.min), bounds.max);
+    const next = { ...draft };
+    if (kind === 'min') {
+      next.lower = parsed === undefined ? bounds.min : Math.min(clamp(parsed), draft.upper);
+    } else {
+      next.upper = parsed === undefined ? bounds.max : Math.max(clamp(parsed), draft.lower);
     }
-    if (next.max !== undefined) {
-      next.max = Math.max(Math.min(next.max, bounds.max), next.min ?? bounds.min);
-    }
-    onChange(next);
+    setDraft(next);
+    commit(next);
   };
 
   const inputClass =
     'w-full rounded-xl border border-gray-200 dark:border-[#4a4a4a] bg-transparent pl-3 py-2 text-[13px] text-gray-900 dark:text-gray-100 placeholder:text-gray-400 focus:outline-none focus:border-gray-400 dark:focus:border-gray-400 tabular-nums';
 
   return (
-    <div className="space-y-2">
+    <div className="space-y-3">
+      <p
+        className={`text-[13px] font-medium ${
+          summary === 'Any'
+            ? 'text-gray-500 dark:text-gray-400'
+            : 'text-gray-900 dark:text-gray-100'
+        }`}
+        aria-live="polite"
+      >
+        {summary}
+      </p>
+
+      <RangeSliderTrack
+        min={bounds.min}
+        max={bounds.max}
+        step={step}
+        lower={draft.lower}
+        upper={draft.upper}
+        lowerLabel={`${label} slider minimum`}
+        upperLabel={`${label} slider maximum`}
+        onLower={setLower}
+        onUpper={setUpper}
+        onCommit={flush}
+      />
+
       <div className="flex items-center gap-2">
         {(
           [
-            { kind: 'min' as const, value: value?.min, label: `Minimum ${facet.label}` },
-            { kind: 'max' as const, value: value?.max, label: `Maximum ${facet.label}` },
+            { kind: 'min' as const, value: value?.min, label: `Minimum ${label}` },
+            { kind: 'max' as const, value: value?.max, label: `Maximum ${label}` },
           ] as const
         ).map((field) => (
           <div key={field.kind} className="relative flex-1">
@@ -757,13 +942,13 @@ function SpecRangeFilter({ facet, value, onChange }: SpecRangeFilterProps) {
               placeholder={formatSpecNumber(
                 field.kind === 'min' ? bounds.min : bounds.max
               )}
-              key={`${facet.key}-${field.kind}-${field.value ?? 'none'}`}
+              key={`${facetKey}-${field.kind}-${field.value ?? 'none'}`}
               defaultValue={field.value === undefined ? '' : formatSpecNumber(field.value)}
               onKeyDown={(event) => {
                 if (event.key === 'Enter') event.currentTarget.blur();
               }}
-              onBlur={(event) => commit(event.target.value, field.kind)}
-              className={`${inputClass} ${unit ? 'pr-7' : 'pr-3'}`}
+              onBlur={(event) => commitTyped(event.target.value, field.kind)}
+              className={`${inputClass} ${unit ? 'pr-10' : 'pr-3'}`}
             />
             {unit && (
               <span className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-[12px] text-gray-400 dark:text-gray-500">
@@ -777,6 +962,81 @@ function SpecRangeFilter({ facet, value, onChange }: SpecRangeFilterProps) {
         Listings state {formatSpecNumber(bounds.min)}–{formatSpecNumber(bounds.max)}
         {unit ? ` ${unit}` : ''}
       </p>
+    </div>
+  );
+}
+
+// ── Two-handle track ──────────────────────────────────────────────────
+
+interface RangeSliderTrackProps {
+  min: number;
+  max: number;
+  step: number;
+  lower: number;
+  upper: number;
+  lowerLabel: string;
+  upperLabel: string;
+  onLower: (value: number) => void;
+  onUpper: (value: number) => void;
+  onCommit: () => void;
+}
+
+/**
+ * The drag track shared by the price slider and every numeric specification.
+ * Two range inputs sit on one rail so both handles are reachable by pointer and
+ * by keyboard; the fill between them is drawn behind.
+ */
+function RangeSliderTrack({
+  min,
+  max,
+  step,
+  lower,
+  upper,
+  lowerLabel,
+  upperLabel,
+  onLower,
+  onUpper,
+  onCommit,
+}: RangeSliderTrackProps) {
+  const span = max - min;
+  const leftPct = span > 0 ? ((lower - min) / span) * 100 : 0;
+  const rightPct = span > 0 ? ((upper - min) / span) * 100 : 100;
+  const inputClass =
+    'pointer-events-none absolute inset-x-0 top-1/2 h-5 w-full -translate-y-1/2 appearance-none bg-transparent [&::-webkit-slider-thumb]:pointer-events-auto [&::-webkit-slider-thumb]:h-4 [&::-webkit-slider-thumb]:w-4 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:border-2 [&::-webkit-slider-thumb]:border-white [&::-webkit-slider-thumb]:bg-blue-600 [&::-webkit-slider-thumb]:shadow [&::-moz-range-thumb]:pointer-events-auto [&::-moz-range-thumb]:h-4 [&::-moz-range-thumb]:w-4 [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:border-2 [&::-moz-range-thumb]:border-white [&::-moz-range-thumb]:bg-blue-600';
+
+  return (
+    <div className="relative h-5">
+      <div className="absolute inset-x-0 top-1/2 h-1 -translate-y-1/2 rounded-full bg-gray-200 dark:bg-gray-700" />
+      <div
+        className="absolute top-1/2 h-1 -translate-y-1/2 rounded-full bg-blue-500"
+        style={{ left: `${leftPct}%`, right: `${100 - rightPct}%` }}
+      />
+      <input
+        type="range"
+        aria-label={lowerLabel}
+        min={min}
+        max={max}
+        step={step}
+        value={lower}
+        onChange={(event) => onLower(Number(event.target.value))}
+        onPointerUp={onCommit}
+        onKeyUp={onCommit}
+        onBlur={onCommit}
+        className={inputClass}
+      />
+      <input
+        type="range"
+        aria-label={upperLabel}
+        min={min}
+        max={max}
+        step={step}
+        value={upper}
+        onChange={(event) => onUpper(Number(event.target.value))}
+        onPointerUp={onCommit}
+        onKeyUp={onCommit}
+        onBlur={onCommit}
+        className={inputClass}
+      />
     </div>
   );
 }
@@ -842,10 +1102,6 @@ function PriceRangeSlider({
   const clampMax = (value: number) =>
     Math.max(Math.min(value, bounds.max), draft.lower);
 
-  const span = bounds.max - bounds.min;
-  const leftPct = span > 0 ? ((draft.lower - bounds.min) / span) * 100 : 0;
-  const rightPct = span > 0 ? ((draft.upper - bounds.min) / span) * 100 : 100;
-
   // Editing a bound then committing keeps the typed value honest: anything
   // outside the range snaps back to the nearest draggable value.
   const commitInput = (raw: string, kind: 'min' | 'max') => {
@@ -863,53 +1119,26 @@ function PriceRangeSlider({
 
   return (
     <div className="space-y-3">
-      <div className="relative h-5">
-        <div className="absolute inset-x-0 top-1/2 h-1 -translate-y-1/2 rounded-full bg-gray-200 dark:bg-gray-700" />
-        <div
-          className="absolute top-1/2 h-1 -translate-y-1/2 rounded-full bg-blue-500"
-          style={{ left: `${leftPct}%`, right: `${100 - rightPct}%` }}
-        />
-        <input
-          type="range"
-          aria-label="Minimum price"
-          min={bounds.min}
-          max={bounds.max}
-          step={step}
-          value={draft.lower}
-          onChange={(event) => {
-            const next = {
-              lower: Math.min(Number(event.target.value), draft.upper),
-              upper: draft.upper,
-            };
-            setDraft(next);
-            scheduleCommit(next);
-          }}
-          onPointerUp={flush}
-          onKeyUp={flush}
-          onBlur={flush}
-          className="pointer-events-none absolute inset-x-0 top-1/2 h-5 w-full -translate-y-1/2 appearance-none bg-transparent [&::-webkit-slider-thumb]:pointer-events-auto [&::-webkit-slider-thumb]:h-4 [&::-webkit-slider-thumb]:w-4 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:border-2 [&::-webkit-slider-thumb]:border-white [&::-webkit-slider-thumb]:bg-blue-600 [&::-webkit-slider-thumb]:shadow [&::-moz-range-thumb]:pointer-events-auto [&::-moz-range-thumb]:h-4 [&::-moz-range-thumb]:w-4 [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:border-2 [&::-moz-range-thumb]:border-white [&::-moz-range-thumb]:bg-blue-600"
-        />
-        <input
-          type="range"
-          aria-label="Maximum price"
-          min={bounds.min}
-          max={bounds.max}
-          step={step}
-          value={draft.upper}
-          onChange={(event) => {
-            const next = {
-              lower: draft.lower,
-              upper: Math.max(Number(event.target.value), draft.lower),
-            };
-            setDraft(next);
-            scheduleCommit(next);
-          }}
-          onPointerUp={flush}
-          onKeyUp={flush}
-          onBlur={flush}
-          className="pointer-events-none absolute inset-x-0 top-1/2 h-5 w-full -translate-y-1/2 appearance-none bg-transparent [&::-webkit-slider-thumb]:pointer-events-auto [&::-webkit-slider-thumb]:h-4 [&::-webkit-slider-thumb]:w-4 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:border-2 [&::-webkit-slider-thumb]:border-white [&::-webkit-slider-thumb]:bg-blue-600 [&::-webkit-slider-thumb]:shadow [&::-moz-range-thumb]:pointer-events-auto [&::-moz-range-thumb]:h-4 [&::-moz-range-thumb]:w-4 [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:border-2 [&::-moz-range-thumb]:border-white [&::-moz-range-thumb]:bg-blue-600"
-        />
-      </div>
+      <RangeSliderTrack
+        min={bounds.min}
+        max={bounds.max}
+        step={step}
+        lower={draft.lower}
+        upper={draft.upper}
+        lowerLabel="Minimum price"
+        upperLabel="Maximum price"
+        onLower={(value) => {
+          const next = { lower: Math.min(value, draft.upper), upper: draft.upper };
+          setDraft(next);
+          scheduleCommit(next);
+        }}
+        onUpper={(value) => {
+          const next = { lower: draft.lower, upper: Math.max(value, draft.lower) };
+          setDraft(next);
+          scheduleCommit(next);
+        }}
+        onCommit={flush}
+      />
 
       <div className="flex items-center gap-2">
         {(

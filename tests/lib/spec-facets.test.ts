@@ -93,6 +93,48 @@ describe('parseSpecNumber', () => {
   it('reads a bare number as a count, not a dimension', () => {
     expect(parseSpecNumber('3')).toMatchObject({ value: 3, family: 'count', canonical: 3 });
   });
+
+  it('reads a thousands separator and a unit it has no table for', () => {
+    // The shape a vacuum listing writes suction power in: the number is
+    // grouped, the unit is Pascal, and neither has a place in the table above.
+    expect(parseSpecNumber('15,000 Pa')).toMatchObject({
+      value: 15000,
+      family: 'unit:pa',
+      canonical: 15000,
+      unit: 'Pa',
+    });
+    expect(parseSpecNumber('2000Pa')).toMatchObject({ canonical: 2000, family: 'unit:pa' });
+    expect(parseSpecNumber('20,000Pa')?.canonical).toBe(20000);
+    // A rate and a two-word unit are one token each, not prose.
+    expect(parseSpecNumber('1.5 gal/min')?.unit).toBe('gal/min');
+    expect(parseSpecNumber('12 sq ft')?.unit).toBe('sq ft');
+    // Prose after the number is still refused.
+    expect(parseSpecNumber('2 including packaging')).toBeNull();
+  });
+
+  it('takes the measurement and ignores the bullets a retailer appends', () => {
+    // Walmart and eBay both state the number and then the feature list inside
+    // the same "Suction Power" spec value.
+    expect(parseSpecNumber('18500Pa - Includes main and side brushes - Compatible with app control')).toMatchObject({
+      canonical: 18500,
+      unit: 'Pa',
+    });
+    expect(parseSpecNumber('up to 30,000Pa - Self-cleaning OZMO Roller 3.0 - Auto-empty')).toMatchObject({
+      canonical: 30000,
+      unit: 'Pa',
+    });
+    // The tail is not a unit, so an unquantified value stays refused.
+    expect(parseSpecNumber('10x stronger than standard vacuums - Compatible with Alexa')).toBeNull();
+    expect(parseSpecNumber('2-in-1 sweeping and mopping')).toBeNull();
+  });
+
+  it('reads through a qualifier and merges the same unit written two ways', () => {
+    // Both shapes a vacuum listing uses: "Up to 6000 Pa" states a number, and
+    // "10,000Pascal" is the same unit as "Pa".
+    expect(parseSpecNumber('Up to 6000 Pa')).toMatchObject({ canonical: 6000, unit: 'Pa' });
+    expect(parseSpecNumber('10,000Pascal')).toMatchObject({ family: 'unit:pa', unit: 'Pa' });
+    expect(parseSpecNumber('at least 2 hours')?.unit).toBe('hr');
+  });
 });
 
 describe('parseDimensions', () => {
@@ -237,6 +279,64 @@ describe('getSpecFacets', () => {
     ];
     // Different families cannot share bounds, and no value repeats, so no facet.
     expect(getSpecFacets(products)).toEqual([]);
+  });
+
+  it('offers a range for a quantifiable property whose unit it does not know', () => {
+    const products = [
+      makeProduct({ 'Suction Power': '15,000 Pa' }),
+      makeProduct({ 'Suction Power': '20,000 Pa' }),
+      makeProduct({ 'Suction Power': '30000Pa' }),
+      makeProduct({ 'Suction Power': '2000Pa' }),
+    ];
+    const [facet] = getSpecFacets(products);
+    expect(facet).toMatchObject({
+      key: 'suction-power',
+      label: 'Suction Power',
+      kind: 'range',
+      range: { min: 2000, max: 30000, unit: 'Pa' },
+    });
+    // "at least 20,000 Pa" keeps the 30,000 Pa listing and drops the rest.
+    expect(matchesSpecRange(products[0], 'suction-power', { min: 20000, unit: 'Pa' })).toBe(false);
+    expect(matchesSpecRange(products[2], 'suction-power', { min: 20000, unit: 'Pa' })).toBe(true);
+    expect(specNumberFor(products[1], 'suction-power')).toBe(20000);
+  });
+
+  it('lets bare numbers join the one unit the key states', () => {
+    const products = [
+      makeProduct({ 'Suction Power': '15,000 Pa' }),
+      makeProduct({ 'Suction Power': '15000' }),
+      makeProduct({ 'Suction Power': '25,000 Pa' }),
+    ];
+    const [facet] = getSpecFacets(products);
+    expect(facet).toMatchObject({ kind: 'range', range: { min: 15000, max: 25000, unit: 'Pa' } });
+  });
+
+  it('never merges two stated units into one bound', () => {
+    // 8 kPa is 8,000 Pa; without a conversion the numbers are not comparable,
+    // so the property is offered as values (or not at all), never as a range.
+    const products = [
+      makeProduct({ 'Suction Power': '15,000 Pa' }),
+      makeProduct({ 'Suction Power': '8 kPa' }),
+      makeProduct({ 'Suction Power': '20,000 Pa' }),
+    ];
+    const facet = getSpecFacets(products).find((entry) => entry.key === 'suction-power');
+    expect(facet?.kind).not.toBe('range');
+  });
+
+  it('builds one range when the same unit is spelled differently', () => {
+    const products = [
+      makeProduct({ 'Suction power': '2000 Pa' }),
+      makeProduct({ 'Suction Power': '10,000Pascal' }),
+      makeProduct({ 'Suction Power': 'Up to 22,000Pa' }),
+    ];
+    const [facet] = getSpecFacets(products);
+    expect(facet).toMatchObject({
+      key: 'suction-power',
+      kind: 'range',
+      range: { min: 2000, max: 22000, unit: 'Pa' },
+    });
+    expect(matchesSpecRange(products[2], 'suction-power', { min: 20000, unit: 'Pa' })).toBe(true);
+    expect(matchesSpecRange(products[0], 'suction-power', { min: 20000, unit: 'Pa' })).toBe(false);
   });
 
   it('keeps identifier and already-faceted keys out of the panel', () => {

@@ -28,7 +28,7 @@ Emporika is a universal shopping search engine that federates product discovery 
 | `types/` | Retailer-specific type definitions (`unified.ts`, `cart.ts`, etc.) |
 | `tests/search/` | Vitest suites: `schemas`, `ranker`, `entity-resolution`, `provider-selection`, `product-type`, `department`, `diversity`, `covisitation`, `bandit`, `shopify-head`, `lowes-provider` |
 | `data/` | Runtime state, git-ignored: `data/events/` (JSONL behavioural event log) |
-| `scripts/` | `diagnose-ebay.mjs` (eBay integration diagnostics), `gift-learning-check.cjs` (real-browser check of per-recipient gift learning, needs `node scripts/...` against `npm run dev -- --port 3001`), `check-local-ai-model.mjs` (real-browser check that a page load downloads no model shards and the opt-in click does), `taste-retailer-check.cjs` (real-browser + real-provider check that a thumbs-down never becomes a retailer preference and only `sources=` removes a retailer; run against a live dev server: `node scripts/taste-retailer-check.cjs [baseUrl]`), `product-attributes-check.mjs` (real-browser check that the modal prints the mined brand, the spec grid and the feature tags: `node scripts/product-attributes-check.mjs [baseUrl] [query]`), `discovered-filters-check.mjs` (real-browser check that discovered features and Shopify merchant stores reach the filter panel, the retailers row and the grid: `node scripts/discovered-filters-check.mjs [baseUrl] [query]`), `saved-search-edit-check.mjs` (real-browser + real-provider check that editing a saved search renames in place, refuses contradictory price bounds, and re-asks `/api/search` for the new query while keeping one row: `node scripts/saved-search-edit-check.mjs [baseUrl]`), `taste-duplicate-card-check.mjs` (real-browser + real-provider check that upvoting a card never paints that product twice and React logs no duplicate-key warning: `node scripts/taste-duplicate-card-check.mjs [baseUrl] [query] [cardIndexes]`), `spec-filters-check.mjs` (real-browser + real-provider check that the specifications the results state reach the filter panel as value options and dimension bounds, that a selection narrows the grid, survives a reload and stays in the URL, and that a listing whose only size is one composite text block is still filtered by the mined axis: `node scripts/spec-filters-check.mjs [baseUrl] [query]`) |
+| `scripts/` | `diagnose-ebay.mjs` (eBay integration diagnostics), `gift-learning-check.cjs` (real-browser check of per-recipient gift learning, needs `node scripts/...` against `npm run dev -- --port 3001`), `check-local-ai-model.mjs` (real-browser check that a page load downloads no model shards and the opt-in click does), `taste-retailer-check.cjs` (real-browser + real-provider check that a thumbs-down never becomes a retailer preference and only `sources=` removes a retailer; run against a live dev server: `node scripts/taste-retailer-check.cjs [baseUrl]`), `product-attributes-check.mjs` (real-browser check that the modal prints the mined brand, the spec grid and the feature tags: `node scripts/product-attributes-check.mjs [baseUrl] [query]`), `discovered-filters-check.mjs` (real-browser check that discovered features and Shopify merchant stores reach the filter panel, the retailers row and the grid: `node scripts/discovered-filters-check.mjs [baseUrl] [query]`), `saved-search-edit-check.mjs` (real-browser + real-provider check that editing a saved search renames in place, refuses contradictory price bounds, and re-asks `/api/search` for the new query while keeping one row: `node scripts/saved-search-edit-check.mjs [baseUrl]`), `taste-duplicate-card-check.mjs` (real-browser + real-provider check that upvoting a card never paints that product twice and React logs no duplicate-key warning: `node scripts/taste-duplicate-card-check.mjs [baseUrl] [query] [cardIndexes]`), `store-pills-check.mjs` (real-browser + real-provider check that the Shopify storefront pills read as on by default, paint exactly like a federated retailer pill, isolate / shift-remove without issuing a provider search, and survive a reload: `node scripts/store-pills-check.mjs [baseUrl] [query]`), `spec-slider-check.mjs` (real-browser + real-provider check that a measurable specification renders as a two-handle slider, that a typed "at least" bound is taken literally, narrows the grid, survives a reload, is written into a tracked search, and that dragging the handle commits: `node scripts/spec-slider-check.mjs [baseUrl] [query]`), `spec-filters-check.mjs` (real-browser + real-provider check that the specifications the results state reach the filter panel as value options and dimension bounds, that a selection narrows the grid, survives a reload and stays in the URL, and that a listing whose only size is one composite text block is still filtered by the mined axis: `node scripts/spec-filters-check.mjs [baseUrl] [query]`) |
 | `public/` | Static assets, PWA icons, generated `sw.js` (git-ignored) |
 
 The `@/` import alias resolves to the repository root (see `tsconfig.json` `paths`).
@@ -144,8 +144,26 @@ labels. It is a pure module (no imports from `search/types.ts` or
 - **Specifications become filters too, including dimensions written as one
   block.** `lib/spec-facets.ts` turns the specifications the result set states
   into panel sections: a value facet for a key whose value repeats (Material,
-  Shape, Panel Type), and a min/max facet for a key whose values are all one
-  dimension (Weight, Screen Size, Pile Height). `parseDimensions` mines the axes
+  Shape, Panel Type), and a **range facet — a two-handle slider plus typed
+  bounds — for a key whose values are all one measurable quantity** (Suction
+  Power in Pa, Weight, Screen Size, Pile Height). The range facet is what
+  "filter for at least 20,000 Pa" means: `SpecRange` carries `min`/`max`/`unit`,
+  the slider spans the stated span, and a typed bound is taken literally rather
+  than snapped to the drag grid (`commitTyped` in `components/SearchFilters.tsx`
+  only clamps to the span), because a shopper who types 20,000 wants 20,000 and
+  must not be handed 20,300. The step comes from `specRangeStep` (a span of
+  23,700 Pa drags in 100 Pa increments; small integer spans drag by 1). A key
+  only becomes a range when every stated value parses to one unit family and at
+  least 80% of the listing's values parse (`parseSpecNumber` in
+  `lib/spec-facets.ts`), so a batch of marketing prose
+  (`"18500Pa - Includes main and side brushes - Compatible with app control"`)
+  is read as its number rather than demoting the section to a list of strings;
+  a genuinely unquantified value ("High", "10x stronger than standard") is
+  ignored rather than invented. The unit is written into the URL exactly as the
+  listings state it (`specRange.suction-power=Pa|20000..`, hence the
+  case-preserving unit group in `SPEC_RANGE_PATTERN`), and `formatSpecRange`
+  gives the chip and the slider the same words ("At least 20,000 Pa",
+  "Up to 10,000 Pa", "1,300–36,000 Pa"). `parseDimensions` mines the axes
   out of a composite size block (`Dimensions: 24" H x 10" W x 13.75" D`, `Size:
   55′′ L × 35′′ W × 16′′ H`, `W 31.5 x D 30.7 x H 13.8 in.`), reading the axis
   from the number's suffix (`24H`) or the following token (`24" H`), honouring a
@@ -160,17 +178,31 @@ labels. It is a pure module (no imports from `search/types.ts` or
   `spec.<key>=` / `specRange.<key>=` in the URL and through `ProductFilters`
   (`components/SearchFilters.tsx` renders them, `lib/search-url.ts` serializes
   them, `EditTrackedSearchDialog` carries them so editing a tracked search
-  cannot silently widen it).
+  cannot silently widen it). The panel's section order is deliberate —
+  **Stores (retailers and storefronts in one row) → Price → Condition → Ratings →
+  Shipping → the discovered specification facets (ranges before values) →
+  Category → Brand → Features** — so the filters every shopper reaches for sit
+  directly under the stores they picked, and the per-query discoveries that only
+  some searches have stay below them.
 - **Shopify external merchants are stores, not providers.** A Shopify result
   carries `sellerName`, so `productMerchant` maps it to a store name — but only
   for retailers in `MAJOR_RETAILERS` (Home Depot, Lowe's, Target, Etsy, Wayfair,
   and the other chains a shopper recognises). The catalog also carries thousands
   of one-off merchants ("shopabunda", "PawsDrift"), and each of those would turn
   the Stores filter into a list of strangers. Recognised merchants appear as
-  pills under "Merchants selling here" in the Stores filter and as text after the
-  retailer counts in the coverage row (`components/ProviderStatusBar.tsx`); the
-  merchant list and the facet list are derived from the same product set so the
-  row and the panel never disagree. Both state the store's icon —
+  pills in the same Stores row as the federated retailers (they answer the same
+  shopper question — "which store is this from?") and as text after the retailer
+  counts in the coverage row (`components/ProviderStatusBar.tsx`); the merchant
+  list and the facet list are derived from the same product set so the row and
+  the panel never disagree. A storefront pill is `Pill` exactly like a retailer
+  pill: no count, and pressed whenever that store's products are in the grid.
+  `filters.merchants` is inclusion-only, so an empty list is how "no merchant
+  narrowing" is said, which means every offered storefront — `effectiveStoreSelection`
+  (`lib/filters.ts`) expands it for the pills, and `storeSelectionFilter` writes
+  a selection covering all of them back as `undefined` (anything else would leave
+  "All stores" reading as off while every store is on screen). Isolating or
+  adding a storefront stays a client-side filter: it must not re-ask the
+  providers. Both state the store's icon —
   `getMerchantFavicon` (`lib/retailer.ts`) uses a shipped asset for a chain we
   already ship one for, otherwise `favicon.ico` on the storefront the payload
   named (validated as a bare hostname, never a URL); a storefront that refuses

@@ -198,6 +198,37 @@ describe('buildSearchQueryString', () => {
   });
 });
 
+describe('spec sliders', () => {
+  it('round-trips a lower bound with the unit the listings stated', () => {
+    // What the Suction Power slider writes: "at least 20,000 Pa" means min only.
+    const state: SearchUrlState = {
+      ...DEFAULT_STATE,
+      query: 'robot vacuum',
+      filters: { specRanges: { 'suction-power': { min: 20000, unit: 'Pa' } } },
+    };
+    const url = buildSearchUrl(state);
+
+    expect(url).toContain('specRange.suction-power=Pa%7C20000..');
+    expect(parse(url).filters.specRanges).toEqual({
+      'suction-power': { min: 20000, unit: 'Pa' },
+    });
+  });
+
+  it('keeps a unit whose spelling the listings use, not a lowercased slug', () => {
+    // "Pa", "kPa", "mAh" and "sq ft" are what the specs say; lowercasing them
+    // would make the label in the panel disagree with the card.
+    for (const unit of ['Pa', 'kPa', 'mAh', 'sq ft', 'gal/min', '°F']) {
+      const state: SearchUrlState = {
+        ...DEFAULT_STATE,
+        filters: { specRanges: { weight: { min: 1, max: 2, unit } } },
+      };
+      expect(parse(buildSearchUrl(state)).filters.specRanges, unit).toEqual({
+        weight: { min: 1, max: 2, unit },
+      });
+    }
+  });
+});
+
 describe('round trip', () => {
   it('parse(build(state)) is identity', () => {
     const state: SearchUrlState = {

@@ -74,7 +74,9 @@ const MAX_SPEC_KEYS = 8;
 const SPEC_KEY_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const SPEC_MAX_KEY_LENGTH = 40;
 const SPEC_MAX_VALUE_LENGTH = 60;
-const SPEC_RANGE_PATTERN = /^(?:([a-z]{0,8})\|)?(-?\d+(?:\.\d+)?)?\.\.(-?\d+(?:\.\d+)?)?$/;
+// The unit is written as the listings state it ("Pa", "kPa", "mAh", "sq ft"),
+// so it is not lowercased and may contain a space, a slash or a degree sign.
+const SPEC_RANGE_PATTERN = /^(?:([A-Za-z\u00b0\u00b5%][A-Za-z0-9\u00b0\u00b5%/ .-]{0,11})\|)?(-?\d+(?:\.\d+)?)?\.\.(-?\d+(?:\.\d+)?)?$/;
 
 export interface SearchUrlState {
   query: string;

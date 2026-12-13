@@ -14,7 +14,12 @@
  *     ("Round", "Rectangular"), so each option removes something real;
  *   - a **range** facet is offered for a numeric spec whose values all measure
  *     the same dimension ("Height: 16", "18 in", "45 cm"), converted to one
- *     canonical unit (inches / pounds) and filtered with a min/max bound.
+ *     canonical unit (inches / pounds / whatever unit the listings state) and
+ *     filtered with a min/max bound.
+ *
+ * A unit the module has no conversion table for is not a reason to drop the
+ * facet: "Suction Power: 15,000 Pa" / "20,000Pa" are one measurable property,
+ * so they get bounds in Pa and a slider, exactly as a height does.
  *
  * A composite size is not one dimension, so it never becomes a range itself
  * ("35" W x 35" D x 16" H" would make "under 20 inches" mean nothing). Its
@@ -144,10 +149,15 @@ const TITLE_SMALL_WORDS = new Set([
   'on',
 ]);
 
-type DimensionFamily = 'length' | 'weight' | 'count';
+/**
+ * What a spec's numbers measure. A unit we have no conversion table for gets a
+ * family of its own (`unit:pa`), so "20,000 Pa" and "18,000 Pa" share bounds
+ * while "Pa" and "kPa" never silently mix.
+ */
+type DimensionFamily = 'length' | 'weight' | 'count' | `unit:${string}`;
 
 interface UnitDefinition {
-  family: DimensionFamily;
+  family: 'length' | 'weight' | 'count';
   /** Multiplier into the canonical unit (inches / pounds). */
   factor: number;
 }
@@ -183,7 +193,7 @@ const UNITS: Record<string, UnitDefinition> = {
   g: { family: 'weight', factor: 0.00220462 },
 };
 
-const CANONICAL_UNIT: Record<DimensionFamily, string> = {
+const CANONICAL_UNIT: Record<'length' | 'weight' | 'count', string> = {
   length: 'in',
   weight: 'lb',
   count: '',
@@ -235,10 +245,93 @@ interface ParsedSpecNumber {
   family: DimensionFamily;
   /** Value converted into the family's canonical unit. */
   canonical: number;
+  /** Unit label to show next to a bound ("in", "lb", "Pa", "" for a count). */
+  unit: string;
 }
 
-const NUMBER_WITH_UNIT =
-  /^(\d+(?:\.\d+)?)\s*(in\.?|inch(?:es)?|cm|mm|ft|feet|foot|m|lb\.?|lbs?|pounds?|oz|kg|g|["′″'])?\s*$/i;
+/** A number, then whatever follows it. Commas are thousands separators. */
+const NUMBER_PREFIX = /^(\d[\d,]*(?:\.\d+)?)\s*(.*)$/;
+/**
+ * Words a retailer puts in front of the measurement. "Suction: Up to 6000
+ * Pa" names the same number as "Suction: 6000 Pa"; refusing it would hide the
+ * listing from a bound it actually meets.
+ */
+const MEASUREMENT_PREFIX =
+  /^(?:up to|at least|more than|less than|approximately|approx\.?|about|around|over|under|maximum|max|minimum|min)\s+/i;
+/**
+ * The same unit written two ways. "10,000Pascal" and "2000 Pa" are one
+ * measurement; without this they look like two dimensions and neither key can
+ * be offered as a range.
+ */
+const UNIT_ALIASES: Record<string, string> = {
+  pascal: 'pa',
+  pascals: 'pa',
+  decibel: 'db',
+  decibels: 'db',
+  watt: 'w',
+  watts: 'w',
+  kilowatt: 'kw',
+  kilowatts: 'kw',
+  volt: 'v',
+  volts: 'v',
+  amp: 'a',
+  amps: 'a',
+  ampere: 'a',
+  amperes: 'a',
+  second: 'sec',
+  seconds: 'sec',
+  minute: 'min',
+  minutes: 'min',
+  hour: 'hr',
+  hours: 'hr',
+};
+/** One unit token: "in", "lbs", "Pa", "°", "%", '24"', "gal/min". */
+const UNIT_TOKEN = /^[a-z\u00b5\u00b0"'\u2032\u2033%+\/][a-z0-9\u00b5\u00b0\u00b2\u00b3"'\u2032\u2033%+\/.]*$/i;
+/** A two-word unit the payloads use: "sq ft", "cu ft", "fl oz". */
+const COMPOUND_UNIT = /^(sq|cu|fl|cubic|square|fluid)\s+([a-z]+)$/i;
+/** A per-unit rate: "gal/min", "m/s", "CFM/watt". */
+const RATE_UNIT = /^([a-z\u00b5]+)\s*\/\s*([a-z\u00b5]+)$/i;
+
+/**
+ * How a unit nobody taught us is spelled. A retailer's own casing is kept
+ * ("Pa", "dB"); a lowercase token that has a conventional spelling gets it.
+ */
+const UNIT_DISPLAY: Record<string, string> = {
+  pa: 'Pa',
+  kpa: 'kPa',
+  db: 'dB',
+  rpm: 'RPM',
+  cfm: 'CFM',
+  psi: 'PSI',
+  gpm: 'GPM',
+  btu: 'BTU',
+  mah: 'mAh',
+  wh: 'Wh',
+  kwh: 'kWh',
+  hz: 'Hz',
+  khz: 'kHz',
+  w: 'W',
+  kw: 'kW',
+  v: 'V',
+  ah: 'Ah',
+  mph: 'mph',
+  lm: 'lm',
+};
+
+function displayUnit(token: string): string {
+  const trimmed = token.replace(/\s+/g, ' ').replace(/\s*\/\s*/g, '/');
+  return UNIT_DISPLAY[trimmed.toLowerCase()] ?? trimmed;
+}
+
+/** The unit token after the number, or null when the text is prose. */
+function unitTokenOf(rest: string): string | null {
+  if (COMPOUND_UNIT.test(rest) || RATE_UNIT.test(rest)) {
+    return rest.replace(/\s+/g, ' ').replace(/\s*\/\s*/g, '/');
+  }
+  // "75 lbs including packaging" is a sentence, not a measurement: one token
+  // only, so the trailing words cannot be waved through as a unit.
+  return UNIT_TOKEN.test(rest) ? rest : null;
+}
 
 /**
  * Read a spec value as one number and one unit.
@@ -247,26 +340,52 @@ const NUMBER_WITH_UNIT =
  * three numbers: a range built from a random axis would be a lie about what
  * the bound means. Parenthesised conversions ("24" (610mm)") are dropped so
  * the first measurement wins.
+ *
+ * A unit outside the conversion table is not a reason to give up: "20,000 Pa"
+ * is as filterable as "20 in", it just has no smaller/larger sibling, so it
+ * becomes a family of its own whose canonical unit is its own spelling.
  */
 export function parseSpecNumber(raw: string): ParsedSpecNumber | null {
   const text = raw
     .replace(/\s*\([^)]*\)\s*/g, ' ')
     .replace(/^[~≈<>≤≥]+/, '')
     .replace(/\s+/g, ' ')
+    .trim()
+    .replace(MEASUREMENT_PREFIX, '')
     .trim();
   if (!text) return null;
-  if (/\d\s*[a-z"'″′.]*\s*[x×]\s*\d/i.test(text)) return null;
-  const match = NUMBER_WITH_UNIT.exec(text);
+  // A retailer value often carries the marketing bullets after the number
+  // ("18500Pa - Includes main and side brushes - Compatible with app control"),
+  // so the measurement is the head of the string; the tail describes a product,
+  // not a quantity. Splitting on the spaced separators keeps "2-in-1" intact.
+  const head = text.split(/\s+[-–—|;]\s+|[;|]\s+|\s*\|\s*/)[0].trim();
+  if (!head) return null;
+  if (/\d\s*[a-z"'″′.]*\s*[x×]\s*\d/i.test(head)) return null;
+  const match = NUMBER_PREFIX.exec(head);
   if (!match) return null;
-  const value = Number(match[1]);
+  const value = Number(match[1].replace(/,/g, ''));
   if (!Number.isFinite(value)) return null;
-  const token = match[2]?.toLowerCase();
-  const unit = token ? UNITS[token] : undefined;
-  if (!unit) {
-    // A bare number is a count ("Number of drawers: 3"), not a measurement.
-    return { value, family: 'count', canonical: value };
+  const rest = match[2].trim();
+  // A bare number is a count ("Number of drawers: 3"), not a measurement.
+  if (!rest) return { value, family: 'count', canonical: value, unit: '' };
+  const token = unitTokenOf(rest);
+  if (!token) return null;
+  const normalized = UNIT_ALIASES[token.toLowerCase()] ?? token.toLowerCase();
+  const unit = UNITS[normalized];
+  if (unit) {
+    return {
+      value,
+      family: unit.family,
+      canonical: value * unit.factor,
+      unit: CANONICAL_UNIT[unit.family],
+    };
   }
-  return { value, family: unit.family, canonical: value * unit.factor };
+  return {
+    value,
+    family: `unit:${normalized}`,
+    canonical: value,
+    unit: displayUnit(normalized),
+  };
 }
 
 /** A composite size string: `24" H x 10" W x 13.75" D`, or the ordered form. */
@@ -535,26 +654,37 @@ function buildKeyBuckets(products: UnifiedProduct[]): Map<string, KeyBucket> {
   return buckets;
 }
 
-/** One numeric range for a key, or null when its values are not one dimension. */
-function rangeFacetFor(bucket: KeyBucket, unit: string): SpecFacet['range'] | null {
-  const numbers: number[] = [];
-  const families = new Set<DimensionFamily>();
-  let parsedProducts = 0;
-  for (const valueBucket of bucket.values.values()) {
-    for (const parsed of valueBucket.numbers) {
-      families.add(parsed.family);
-      numbers.push(parsed.canonical);
-      parsedProducts += 1;
-    }
-  }
-  if (parsedProducts < RANGE_MIN_PRODUCTS) return null;
-  if (parsedProducts < bucket.productCount * RANGE_MIN_PARSE_RATIO) return null;
-  if (families.size !== 1) return null;
+/**
+ * One numeric range for a key, or null when its values are not one dimension.
+ *
+ * A key that states one unit and also some bare numbers ("Suction Power:
+ * 15,000 Pa" beside "Suction Power: 15000") is one dimension with a sloppy
+ * spelling, so the bare numbers join the stated unit rather than forbidding the
+ * facet. Two stated units ("Pa" beside "kPa") never merge — their numbers are
+ * not comparable without a conversion we do not have.
+ */
+function rangeFacetFor(bucket: KeyBucket): SpecFacet['range'] | null {
+  const parsed: ParsedSpecNumber[] = [];
+  for (const valueBucket of bucket.values.values()) parsed.push(...valueBucket.numbers);
+  if (parsed.length < RANGE_MIN_PRODUCTS) return null;
+  if (parsed.length < bucket.productCount * RANGE_MIN_PARSE_RATIO) return null;
+
+  const measuredFamilies = new Set(
+    parsed.map((entry) => entry.family).filter((family) => family !== 'count')
+  );
+  if (measuredFamilies.size > 1) return null;
+
+  const numbers = parsed.map((entry) => entry.canonical);
   const distinct = new Set(numbers.map((number) => number.toFixed(3)));
   if (distinct.size < RANGE_MIN_DISTINCT_VALUES) return null;
   const min = Math.min(...numbers);
   const max = Math.max(...numbers);
   if (!(max > min)) return null;
+
+  const measured = [...measuredFamilies][0];
+  const unit = measured
+    ? (parsed.find((entry) => entry.family === measured)?.unit ?? '')
+    : CANONICAL_UNIT.count;
   return { min, max, unit };
 }
 
@@ -585,14 +715,8 @@ export function getSpecFacets(products: UnifiedProduct[]): SpecFacet[] {
     if (!label) continue;
 
     // A numeric spec is a range only when every stated value measures the same
-    // dimension; the unit of the first parsed value names the family.
-    const families = new Set(
-      [...bucket.values.values()].flatMap((valueBucket) =>
-        valueBucket.numbers.map((parsed) => parsed.family)
-      )
-    );
-    const family: DimensionFamily | null = families.size === 1 ? [...families][0] : null;
-    const range = family ? rangeFacetFor(bucket, CANONICAL_UNIT[family]) : null;
+    // dimension (`rangeFacetFor` decides), otherwise it is a value list.
+    const range = rangeFacetFor(bucket);
     if (range) {
       facets.push({
         facet: { key: bucket.key, label, kind: 'range', values: [], range },

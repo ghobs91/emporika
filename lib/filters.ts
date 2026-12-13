@@ -472,7 +472,8 @@ export function getConditionFacets(products: UnifiedProduct[]): FacetValue[] {
  *
  * A store that is not the only selection becomes the only selection; clicking
  * the store that is already the only one goes back to the full set (`all`),
- * which for merchants is an empty list = no merchant restriction.
+ * which for merchants is every offered storefront — see
+ * `storeSelectionFilter`, which writes that back as no narrowing at all.
  *
  * An arbitrary set ("every store but Walmart") stays one click away through
  * `toggleStoreSelection`, which the modifier click uses.
@@ -498,6 +499,36 @@ export function toggleStoreSelection<T extends string>(
   return selected.includes(key)
     ? selected.filter((value) => value !== key)
     : [...selected, key];
+}
+
+/**
+ * The stores a pill list actually reads as on.
+ *
+ * A retailer set is written out in full, but a merchant set is inclusion-only:
+ * an empty `filters.merchants` is how "no merchant narrowing" is said, and that
+ * means every storefront is selling in the grid. So an empty selection has to
+ * expand to the offered stores, or the pill paints itself as switched off while
+ * its products are on screen.
+ */
+export function effectiveStoreSelection<T extends string>(
+  selected: readonly T[],
+  all: readonly T[]
+): T[] {
+  return selected.length > 0 ? [...selected] : [...all];
+}
+
+/**
+ * The filter value a store click writes. `undefined` is "no narrowing", so a
+ * selection that covers every offered store has to collapse back to it —
+ * otherwise "All stores" would read as off while every store is in the grid.
+ */
+export function storeSelectionFilter<T extends string>(
+  next: readonly T[],
+  all: readonly T[]
+): T[] | undefined {
+  const coversAll = all.every((value) => next.includes(value));
+  if (next.length === 0 || coversAll) return undefined;
+  return [...next];
 }
 
 /**

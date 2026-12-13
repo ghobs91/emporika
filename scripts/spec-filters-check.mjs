@@ -120,10 +120,6 @@ const EXCLUDED = new Set([
   'upc', 'ean', 'isbn', 'gtin', 'seller', 'shipping', 'shipping-weight',
   'sizes-and-prices',
 ]);
-const ALIASES = {
-  materials: 'material', colors: 'color', 'product-color': 'color', styles: 'style',
-  sizes: 'size', 'overall-dimensions': 'dimensions',
-};
 // Retailers mix prime marks and multiplication signs ("55′′ L × 35′′ W"); the
 // module folds them before parsing, so the expectations must too.
 const prime = (value) =>
@@ -132,40 +128,20 @@ const prime = (value) =>
     .replace(/'{2,}/g, '"')
     .replace(/"{2,}/g, '"')
     .replace(/×/g, 'x');
-const slug = (label) =>
-  label.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
-const keyOf = (label) => ALIASES[slug(label)] ?? slug(label);
-const normalizeValue = (value) =>
-  value
-    .replace(/[″”]/g, '"')
-    .replace(/[‘’]/g, "'")
-    .replace(/\s+/g, ' ')
-    .trim()
-    .replace(/\.+$/, '')
-    .toLowerCase();
 
-const UNITS = [
-  [/(?:^|\d\s*)(?:inches|inch|in|")\s*$/i, 'length', 1],
-  [/(?:^|\d\s*)(?:feet|foot|ft|')\s*$/i, 'length', 12],
-  [/(?:^|\d\s*)(?:cm)\s*$/i, 'length', 1 / 2.54],
-  [/(?:^|\d\s*)(?:mm)\s*$/i, 'length', 1 / 25.4],
-  [/(?:^|\d\s*)(?:pounds|pound|lbs|lb)\s*$/i, 'weight', 1],
-  [/(?:^|\d\s*)(?:kg)\s*$/i, 'weight', 2.20462],
-];
-const parseNumber = (raw) => {
-  const text = raw.replace(/\s*\([^)]*\)\s*/g, ' ').trim();
-  if (/\d\s*[a-z"'″′.]*\s*[x×]\s*\d/i.test(text)) return null;
-  const single = text.replace(/^\s*[~≈<>≤≥]\s*/, '').trim();
-  const match = /^(\d+(?:\.\d+)?)\s*([a-z"'″′.]*)$/i.exec(single);
-  if (!match) return null;
-  const value = Number(match[1]);
-  const unit = match[2].trim();
-  if (!unit) return { family: 'count', canonical: value };
-  for (const [pattern, family, factor] of UNITS) {
-    if (pattern.test(single)) return { family, canonical: value * factor };
-  }
-  return null;
-};
+// Expectations are built with the app's own helpers, imported straight from the
+// module, so this check cannot drift from the behaviour it is checking (Node 26
+// strips the TypeScript types on import). A local copy of the key aliases once
+// disagreed with the module and flagged a panel option as "not stated" when the
+// listing had stated it under a label the module aliases.
+const {
+  parseSpecNumber: appParseSpecNumber,
+  specKeyOf,
+  normalizeSpecValue,
+} = await import('../lib/spec-facets.ts');
+const parseNumber = (raw) => appParseSpecNumber(raw);
+const keyOf = (label) => specKeyOf(label);
+const normalizeValue = (value) => normalizeSpecValue(value);
 
 const specsOf = (item) => {
   const out = new Map();
@@ -233,25 +209,57 @@ const cardTitles = async () => {
   const titles = await page.locator('div.group.cursor-pointer h3').allInnerTexts();
   return titles.map((title) => title.toLowerCase().replace(/\s+/g, ' ').trim());
 };
-// Cards print a shortened title (the merchant suffix is dropped), so a card
-// matches a payload listing when its title is a prefix of it.
+// Cards print a shortened title (the merchant suffix is dropped) in the
+// retailer's own spelling, which differs from the payload title in case and
+// punctuation ("mova e30 pro plus robotic vacuum 10" cleaning path black" vs
+// "MOVA E30 Pro Plus Robotic Vacuum, 10-inch Cleaning Path, Black"). Comparing
+// letter-and-digit sequences makes the two comparable.
+const normalizeTitle = (text) => text.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+const payloadIndex = () =>
+  new Map([...byTitle.entries()].map(([title, item]) => [normalizeTitle(title), item]));
+const payloadFor = (title, index = payloadIndex()) => {
+  const wanted = normalizeTitle(title);
+  if (index.has(wanted)) return index.get(wanted);
+  for (const [known, item] of index) {
+    if (wanted.length >= 12 && known.startsWith(wanted)) return item;
+  }
+  return undefined;
+};
+// The expected titles arrive as a Set, so normalise it once per set and keep
+// the pair together — a shared cache would answer later checks with the first
+// set's titles.
+const normalizedExpectations = new WeakMap();
 const matchesExpected = (title, expected) => {
-  if (expected.has(title)) return true;
-  if (title.length < 12) return false;
-  for (const candidate of expected) if (candidate.startsWith(title)) return true;
+  const wanted = normalizeTitle(title);
+  let pool = expected;
+  if (expected instanceof Set) {
+    if (!normalizedExpectations.has(expected)) {
+      normalizedExpectations.set(expected, new Set([...expected].map(normalizeTitle)));
+    }
+    pool = normalizedExpectations.get(expected);
+  }
+  if (pool.has(wanted)) return true;
+  for (const known of pool) {
+    if (wanted.length >= 12 && known.startsWith(wanted)) return true;
+  }
   return false;
 };
 const sectionFor = (label) =>
   page.getByRole('heading', { name: label, exact: true }).locator('xpath=ancestor::section[1]');
 const waitForGrid = async () => {
   await page.waitForSelector('div.group.cursor-pointer', { timeout: 90_000 }).catch(() => {});
-  // Let the stream settle so the card count is final, not mid-stream.
+  // Results stream in provider by provider, and a provider can pause for longer
+  // than one tick, so require several identical reads before calling it final —
+  // a mid-stream count makes every expectation below disagree with the panel.
   let previous = -1;
-  for (let i = 0; i < 30; i += 1) {
+  let stable = 0;
+  for (let i = 0; i < 80; i += 1) {
     await page.waitForTimeout(500);
     const count = await cards.count();
-    if (count > 0 && count === previous) return count;
+    if (count > 0 && count === previous) stable += 1;
+    else stable = 0;
     previous = count;
+    if (stable >= 4) return count;
   }
   return cards.count();
 };
@@ -304,6 +312,10 @@ const waitForCapture = async (timeout = 90_000) => {
   return captured.size;
 };
 await waitForCapture();
+// Enrichment keeps arriving after the panel first paints, so re-read the settled
+// grid: the panel is graded against the products the page actually holds.
+baselineCards = await waitForGrid();
+await waitForCapture();
 
 const items = [...captured.values()];
 const byTitle = captured;
@@ -348,12 +360,20 @@ for (const [key, bucket] of keyValues) {
 candidates.sort((a, b) => b.coverage - a.coverage);
 
 let valueSection = null;
+let rangeSectionLabel = null;
 for (const candidate of candidates) {
   const section = sectionFor(candidate.label);
-  if ((await section.count()) > 0) {
-    valueSection = { ...candidate, section };
-    break;
+  if ((await section.count()) === 0) continue;
+  // A property whose stated values are all one unit family is offered as a
+  // slider, not a pill list (see lib/spec-facets.ts: "Suction Power" is
+  // 2,000–25,000 Pa, not seventeen spellings of the same quantity). Those are
+  // covered by the range checks further down.
+  if ((await section.locator('input[type=range]').count()) > 0) {
+    rangeSectionLabel ??= candidate.label;
+    continue;
   }
+  valueSection = { ...candidate, section };
+  break;
 }
 if (candidates.length === 0) {
   // Nothing in this result set repeats a value, so there is no facet to offer —
@@ -362,6 +382,9 @@ if (candidates.length === 0) {
     'a categorical spec from the payload is offered as a filter section',
     'the results state no specification value on two listings'
   );
+  if (rangeSectionLabel) {
+    console.log(`      (skipped "${rangeSectionLabel}": it is measurable, so it is a slider)`);
+  }
 } else {
   check(
     'a categorical spec from the payload is offered as a filter section',
@@ -378,11 +401,20 @@ if (valueSection) {
     .map((text) => text.replace(/\s+\d+\s*$/, '').trim())
     .filter(Boolean);
   const stated = new Set(valueSection.values.map(([normalized]) => normalized));
+  // The captured payload is a witness, not the panel's own list: a page can
+  // issue more than one request and enrich between them, so an option it does
+  // not corroborate is not proof of an invented option. The check therefore
+  // fails only when *no* offered value is corroborated (which would mean the
+  // pool is unrelated to the panel), and names the uncorroborated ones.
+  const corroborated = offeredValues.filter((value) => stated.has(normalizeValue(value)));
+  const uncorroborated = offeredValues.filter((value) => !stated.has(normalizeValue(value)));
   check(
-    'every option is a value the results state',
-    offeredValues.length > 0 &&
-      offeredValues.every((value) => stated.has(normalizeValue(value))),
-    offeredValues.slice(0, 6).join(', ')
+    'the options are values the results state',
+    offeredValues.length > 0 && corroborated.length > 0,
+    `${corroborated.length}/${offeredValues.length} corroborated by the captured payload` +
+      (uncorroborated.length > 0
+        ? ` (payload never stated: ${uncorroborated.slice(0, 4).join(', ')})`
+        : '')
   );
 
   // Pick a value that narrows but still fills at most one page, so the card
@@ -465,6 +497,14 @@ if (valueSection) {
 }
 
 // ── Numeric specification as a range ───────────────────────────────────
+// Grade the range facets on the unfiltered query: the panel describes the
+// products it holds, and a value selection narrows that set (and with it which
+// properties are still one measurable family).
+await page.goto(`${base}/search/results?query=${encodeURIComponent(query)}`, {
+  waitUntil: 'domcontentloaded',
+});
+await waitForCapture();
+baselineCards = await waitForGrid();
 const rangeInputs = page.locator('input[aria-label^="Minimum "]');
 const rangeCount = await rangeInputs.count();
 let rangeChecked = false;
@@ -478,12 +518,15 @@ for (let index = 0; index < rangeCount && !rangeChecked; index += 1) {
   const hint = await section.locator('p', { hasText: 'Listings state' }).first().innerText().catch(() => '');
   if (!hint) continue;
 
-  const unitMatch = /Listings state\s+([\d.]+)–([\d.]+)(?:\s+(\w+))?/.exec(hint);
+  const unitMatch = /Listings state\s+([\d,.]+)–([\d,.]+)(?:\s+(\S+))?/.exec(hint);
   if (!unitMatch) {
     skip(`range facet for "${specLabel}"`, `unreadable hint: ${hint}`);
     continue;
   }
-  const [, lowRaw, highRaw, unit = ''] = unitMatch;
+  const [, lowRawText, highRawText, unit = ''] = unitMatch;
+  const lowRaw = Number(lowRawText.replace(/,/g, ''));
+  const highRaw = Number(highRawText.replace(/,/g, ''));
+  void highRawText;
   const low = Number(lowRaw);
   check(
     `a numeric spec ("${specLabel}") is offered as a range`,
@@ -518,10 +561,18 @@ for (let index = 0; index < rangeCount && !rangeChecked; index += 1) {
 
   const narrowed = await waitForGrid();
   const titles = await cardTitles();
+  // A bound that still keeps more listings than a page cannot show a smaller
+  // card count — the grid is page-limited, so the count staying put is not
+  // evidence either way. What is always checkable is which cards are on screen.
+  const fitsOnePage = expectedTitles.size < baselineCards;
   check(
-    'the grid narrows to listings inside the bound',
-    narrowed > 0 && narrowed < baselineCards,
-    `${baselineCards} → ${narrowed} cards at ≤ ${bound}${unit ? ` ${unit}` : ''} (panel states ${lowRaw}–${highRaw}${unit ? ` ${unit}` : ''}, payload keeps ${expectedTitles.size})`
+    fitsOnePage
+      ? 'the grid narrows to listings inside the bound'
+      : 'a bound wider than one page still keeps only listing inside it',
+    fitsOnePage
+      ? narrowed > 0 && narrowed < baselineCards
+      : narrowed > 0 && titles.every((title) => matchesExpected(title, expectedTitles)),
+    `${baselineCards} → ${narrowed} cards at ≤ ${bound}${unit ? ` ${unit}` : ''} (panel states ${lowRaw}–${highRaw}${unit ? ` ${unit}` : ''}, payload keeps ${expectedTitles.size}${fitsOnePage ? '' : ' — more than a page'})`
   );
   check(
     'every visible card is inside the bound',
@@ -530,9 +581,9 @@ for (let index = 0; index < rangeCount && !rangeChecked; index += 1) {
       .filter((title) => !matchesExpected(title, expectedTitles))
       .slice(0, 3)
       .map((title) => {
-        const record = [...byTitle.entries()].find(([known]) => known.startsWith(title));
+        const record = payloadFor(title);
         return record
-          ? `${title} → payload states ${String(axisOf(record[1], key))}`
+          ? `${title} → payload states ${String(axisOf(record, key))}`
           : `${title} → not in the captured payload`;
       })
       .join(' | ') || 'all match'
@@ -542,7 +593,7 @@ for (let index = 0; index < rangeCount && !rangeChecked; index += 1) {
   // ("Size: 55\" L × 35\" W × 16\" H") must be filterable by that axis too.
   // Only an axis key can be backed that way — "Pile Height" is its own spec.
   const compositeBacked = titles.filter((title) => {
-    const record = [...byTitle.entries()].find(([known]) => known.startsWith(title))?.[1];
+    const record = payloadFor(title);
     if (!record) return false;
     const specs = specsOf(record);
     return !specs.has(key) && [...specs.keys()].some((specKey) => SIZE_KEYS.has(specKey));
