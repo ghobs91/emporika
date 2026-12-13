@@ -327,14 +327,22 @@ export default function SearchFilters({
               <Pill
                 active={allStores}
                 onClick={() => {
-                  // One write: restoring every store also drops a merchant
-                  // narrowing, so the two cannot be applied separately.
-                  onSourcesChange(
-                    enabledRetailerIds,
+                  const cleared =
                     selectedMerchants.length > 0
                       ? { ...filters, merchants: undefined }
-                      : undefined
-                  );
+                      : undefined;
+                  // Every store is already on: this is a merchant clear and
+                  // nothing else. Writing the source list anyway rewrote the
+                  // URL, and a new URL is a new search — measured 2026-12-13,
+                  // clearing the Wayfair narrowing re-asked every provider.
+                  if (allRetailersSelected) {
+                    if (cleared) onChange(cleared);
+                    return;
+                  }
+                  // One write when a store was switched off: restoring the
+                  // retail set and dropping the merchant narrowing are one
+                  // gesture, so they cannot be applied separately.
+                  onSourcesChange(enabledRetailerIds, cleared);
                 }}
               >
                 All stores

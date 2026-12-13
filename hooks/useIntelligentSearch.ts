@@ -37,6 +37,15 @@ export type { SearchStatusType, SearchApiResponse };
  */
 const MAX_RESULTS = 120;
 
+/**
+ * How many results a store-scoped request asks for. Same cap as a normal
+ * search, for the same reason: the catalog answers a scoped question with a
+ * blend of storefronts, so the cap is what decides how much of the store's own
+ * shelf survives — at 50 the store held 10 of the rows, at 120 it held 49
+ * (measured 2026-12-13).
+ */
+const STORE_RESULT_LIMIT = MAX_RESULTS;
+
 export interface IntelligentSearchState {
   response: SearchApiResponse | null;
   isLoading: boolean;
@@ -275,14 +284,6 @@ export function useIntelligentSearch() {
     selectedSources?: RetailerSource[],
     destination?: { country: string; postalCode?: string },
     sort?: SearchSort,
-    /**
-     * Stores the shopper narrowed to in the Stores filter. Sent so a retailer
-     * whose catalog can be asked a store-scoped question returns that store's
-     * listings instead of a page they were never on (see
-     * `searchRequestSchema.merchantScope`). Filtering still happens
-     * client-side; this only improves what the fetch contained.
-     */
-    merchantScope?: string[],
   ) => {
     abortRef.current?.abort();
     const controller = new AbortController();
@@ -336,7 +337,6 @@ export function useIntelligentSearch() {
       destination,
       sort,
       preferences: requestPreferences,
-      ...(merchantScope?.length ? { merchantScope } : {}),
       // No candidatePlan on first search — WebLLM may not be ready yet
       // Server falls back to deterministic planner
       ...(browserResults ? { browserResults } : {}),
@@ -375,7 +375,6 @@ export function useIntelligentSearch() {
               destination,
               sort,
               preferences: requestPreferences,
-              ...(merchantScope?.length ? { merchantScope } : {}),
               candidatePlan: planResult.plan,
               ...(browserResults ? { browserResults } : {}),
             }),
@@ -398,9 +397,53 @@ export function useIntelligentSearch() {
     }
   }, [client, runBatched, runStreamed]);
 
+  /**
+   * Ask the catalog a store-scoped question without touching the results on
+   * screen.
+   *
+   * A bare `"coffee table"` is answered from the catalog's own popularity
+   * model, not by relevance, so the stores that hold real depth are barely
+   * represented in it: the feed held 4 Wayfair listings for that query across
+   * ten pages, while `"coffee table Wayfair"` holds 135 (measured 2026-12-13).
+   * Asking per store is therefore the only way to state a store's real count,
+   * and doing it here — not inside `search()` — is what keeps picking a store
+   * in the filters free: the caller merges these in the background and the
+   * click itself only filters.
+   *
+   * Only Shopify is asked. A store is a storefront on the Shopify catalog, so
+   * the other retailers cannot add its shelf and would multiply the request by
+   * every provider we run.
+   */
+  const fetchStoreResults = useCallback(
+    async (
+      query: string,
+      store: string,
+      options?: { sort?: SearchSort; signal?: AbortSignal }
+    ): Promise<RankedProduct[]> => {
+      const response = await fetch('/api/search', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          query,
+          sort: options?.sort,
+          preferences: { includedProviders: ['shopify'], maxResults: STORE_RESULT_LIMIT },
+          merchantScope: [store],
+        }),
+        signal: options?.signal,
+      });
+      if (!response.ok) {
+        throw new Error(`Store search failed (${response.status})`);
+      }
+      const data = (await response.json()) as SearchApiResponse;
+      return data.results ?? [];
+    },
+    []
+  );
+
   return {
     state,
     search,
+    fetchStoreResults,
     enableLocalAI,
   };
 }

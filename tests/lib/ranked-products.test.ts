@@ -1,7 +1,12 @@
 // ── Ranked-product projection tests ─────────────────────────────────────
 
 import { describe, it, expect } from 'vitest';
-import { rankedProductToUnified } from '@/lib/ranked-products';
+import {
+  mergeSupplemental,
+  productIdentity,
+  rankedProductToUnified,
+  supplementalEntry,
+} from '@/lib/ranked-products';
 import type { NormalizedOffer, RankedProduct } from '@/search/types';
 
 function makeOffer(overrides: Partial<NormalizedOffer> = {}): NormalizedOffer {
@@ -185,5 +190,127 @@ describe('rankedProductToUnified', () => {
       },
     });
     expect(rankedProductToUnified(ranked).availableOnline).toBe(false);
+  });
+});
+
+// ── Joining a store's separately fetched shelf ──────────────────────────
+//
+// The server numbers `canonicalId` per response, so the same id names a
+// different product in a different answer. Anything that joins two responses
+// has to key on something stable, or the join silently drops rows and React
+// renders duplicate keys.
+
+function makeUnified(overrides: Partial<ReturnType<typeof rankedProductToUnified>> = {}) {
+  return {
+    id: 'cp-1',
+    name: 'Test Product',
+    image: '',
+    productUrl: 'https://example.com/p/1',
+    source: 'shopify' as const,
+    ...overrides,
+  };
+}
+
+/**
+ * A ranked row shaped like one the store-scoped request returns: the server's
+ * own per-response id, a listing URL, and a seller name.
+ */
+function makeShelfRanked(productUrl: string): RankedProduct {
+  return makeRanked({
+    product: {
+      ...makeRanked().product,
+      canonicalId: 'cp-72',
+      title: 'Shelf Product',
+    },
+    bestOffer: {
+      offer: makeOffer({
+        productUrl,
+        providerId: 'shopify',
+        title: 'Shelf Product',
+        seller: { name: 'Wayfair' },
+      }),
+      offerScore: 1,
+      reasonsToChoose: [],
+      tradeoffs: [],
+      uncertaintyFlags: [],
+    },
+  });
+}
+
+describe('productIdentity', () => {
+  it('uses the listing URL when the payload has one', () => {
+    expect(productIdentity(makeUnified({ id: 'cp-7' }))).toBe('https://example.com/p/1');
+  });
+
+  it('falls back to source + name when the offer has no URL', () => {
+    expect(
+      productIdentity(makeUnified({ id: 'cp-7', productUrl: '#', name: 'LACK table' }))
+    ).toBe('shopify|LACK table');
+  });
+
+  it('is equal for the same listing across two responses with different ids', () => {
+    const fromSearch = makeUnified({ id: 'cp-54' });
+    const fromStoreShelf = makeUnified({ id: 'cp-12' });
+    expect(productIdentity(fromSearch)).toBe(productIdentity(fromStoreShelf));
+  });
+});
+
+describe('mergeSupplemental', () => {
+  it('returns the base list untouched when there is nothing to add', () => {
+    const base = [{ product: makeUnified({ id: 'cp-1' }) }];
+    expect(mergeSupplemental(base, [])).toBe(base);
+  });
+
+  it('keeps a row both sets contain once', () => {
+    const base = [{ product: makeUnified({ id: 'cp-1', productUrl: 'https://example.com/p/1' }) }];
+    const shelf = [{ product: makeUnified({ id: 'cp-9', productUrl: 'https://example.com/p/1' }) }];
+    expect(mergeSupplemental(base, shelf)).toHaveLength(1);
+  });
+
+  it('appends a new row, keyed so the base response cannot shadow it', () => {
+    // Both responses number their products from cp-72, for different products.
+    const base = [{ product: makeUnified({ id: 'cp-72', productUrl: 'https://example.com/p/a' }) }];
+    const shelf = [supplementalEntry(makeShelfRanked('https://example.com/p/b'))];
+
+    const merged = mergeSupplemental(base, shelf);
+
+    expect(merged).toHaveLength(2);
+    expect(merged[0].product.id).toBe('cp-72');
+    expect(merged[1].product.id).toBe('https://example.com/p/b');
+    expect(new Set(merged.map((entry) => entry.product.id)).size).toBe(2);
+  });
+
+  it('keeps the ranked entry alongside the product it was projected from', () => {
+    const base = [
+      {
+        ranked: makeRanked(),
+        product: makeUnified({ id: 'cp-72', productUrl: 'https://example.com/p/a' }),
+      },
+    ];
+    const shelf = [supplementalEntry(makeShelfRanked('https://example.com/p/b'))];
+
+    const merged = mergeSupplemental(base, shelf);
+
+    expect(merged[1].ranked).toBe(shelf[0].ranked);
+    expect(merged[1].product.name).toBe('Shelf Product');
+  });
+});
+
+describe('supplementalEntry', () => {
+  it('re-keys the product and the ranked product to the listing URL', () => {
+    const entry = supplementalEntry(makeShelfRanked('https://example.com/p/b'));
+
+    // The server's per-response numbering is gone from both sides, so a React
+    // key, a vote and a merchant count all name the same product.
+    expect(entry.product.id).toBe('https://example.com/p/b');
+    expect(entry.ranked.product.canonicalId).toBe('https://example.com/p/b');
+    expect(entry.ranked.product.title).toBe('Shelf Product');
+  });
+
+  it('falls back to source + name for a listing with no URL', () => {
+    const entry = supplementalEntry(makeShelfRanked('#'));
+
+    expect(entry.product.id).toBe('shopify|Shelf Product');
+    expect(entry.ranked.product.canonicalId).toBe('shopify|Shelf Product');
   });
 });

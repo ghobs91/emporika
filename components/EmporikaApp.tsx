@@ -30,6 +30,7 @@ import {
   matchesProductFilters,
   countActiveFilters,
   getMerchantFacets,
+  productMerchants,
 } from '@/lib/filters';
 import {
   DEFAULT_SORT,
@@ -38,7 +39,12 @@ import {
   parseSearchParams,
   type SearchUrlState,
 } from '@/lib/search-url';
-import { rankedProductToUnified } from '@/lib/ranked-products';
+import {
+  mergeSupplemental,
+  rankedProductToUnified,
+  supplementalEntry,
+} from '@/lib/ranked-products';
+import type { RankedProduct } from '@/search/types';
 import { useIntelligentSearch } from '@/hooks/useIntelligentSearch';
 import SortSelect, { SortOption } from '@/components/SortSelect';
 import Pagination from '@/components/Pagination';
@@ -67,6 +73,13 @@ const SORT_TO_SEARCH_SORT: Record<SortOption, import('@/search/types').SearchSor
 // Results are fetched once per search (server caps at 120) and paginated
 // locally so turning pages never re-hits retailer APIs.
 const RESULTS_PER_PAGE = 24;
+
+/**
+ * How many of the stores on screen get their own shelf fetched. Each one is a
+ * scoped catalog question served only by Shopify, so the cap is what keeps a
+ * broad result set from turning into four background searches.
+ */
+const MAX_SUPPLEMENT_STORES = 4;
 
 export default function EmporikaApp() {
   const router = useRouter();
@@ -100,7 +113,7 @@ export default function EmporikaApp() {
 
   const [selectedProduct, setSelectedProduct] = useState<UnifiedProduct | null>(null);
   const { storeInfo } = useTargetStore();
-  const { state: aiState, search: aiSearch, enableLocalAI } = useIntelligentSearch();
+  const { state: aiState, search: aiSearch, fetchStoreResults, enableLocalAI } = useIntelligentSearch();
 
   // Detect if search query is shoe-related
   const isShoeSearch = searchQuery.toLowerCase().match(/\b(shoe|shoes|sneaker|sneakers|boot|boots|sandal|sandals|slipper|slippers|heel|heels|loafer|loafers|oxford|oxfords|moccasin|moccasins|clog|clogs)\b/);
@@ -182,12 +195,12 @@ export default function EmporikaApp() {
         country: 'US',
         ...(storeInfo?.zip ? { postalCode: storeInfo.zip } : {}),
       };
-      // Store narrowing travels with the request so the catalog can answer a
-      // scoped question ("what does Wayfair have for coffee table"); the grid
-      // still filters client-side over whatever comes back.
-      const merchantScope = filters.merchants ?? [];
-      lastMerchantScope.current = merchantScope.join('|');
-      aiSearch(query, undefined, sources, destination, SORT_TO_SEARCH_SORT[sort], merchantScope).catch((err) => {
+      // A store's shelf is not something a fetched page can be filtered into
+      // (the catalog answers "coffee table" from its popularity model, not by
+      // relevance), so it arrives separately — see the supplement effect
+      // below. The request itself stays unscoped, which is what keeps it
+      // cached per query and shared across store picks.
+      aiSearch(query, undefined, sources, destination, SORT_TO_SEARCH_SORT[sort]).catch((err) => {
         console.error('AI search failed:', err);
       });
     }
@@ -239,17 +252,12 @@ export default function EmporikaApp() {
 
   // ── (Re)run the search when the URL's *search* inputs change ─────────
   // Deliberately keyed on query + retailers only. Filter edits rewrite the
-  // URL but are applied client-side over the fetched set, so they must not
-  // trigger a fetch. The one exception is the store scope — see the effect
-  // below, which refetches because a store is not something a fetched page
-  // can be filtered into.
+  // URL but are applied client-side over the fetched set, so they must never
+  // trigger a fetch — including a store pick, which fires nothing at all: the
+  // store's shelf was already fetched in the background (see the supplement
+  // effect further down).
   const searchKey = [searchQuery, selectedSources.join(',')].join('|');
   const lastSearchKey = useRef<string | null>(null);
-  /**
-   * The store scope the last `/api/search` carried (see the effect below).
-   * Kept in a ref, not state: it records what was requested, never paints.
-   */
-  const lastMerchantScope = useRef<string>('');
 
   useEffect(() => {
     if (!searchQuery) return;
@@ -261,37 +269,6 @@ export default function EmporikaApp() {
     runSearch(searchQuery, { sources: selectedSources, sort: sortBy });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchKey]);
-
-  // ── Narrowing to a store re-asks the catalog ─────────────────────────
-  // Every other filter narrows the fetched set locally, which is instant and
-  // correct. A store does not work that way: the catalog returns the 50
-  // listings its own popularity model picked, and Wayfair's coffee tables sit
-  // at rows 69 and 79 of that ranking — so filtering locally showed a shopper
-  // 2 of the 4 Wayfair rows the feed even held, and the Store click looked
-  // broken. Asking the scoped question ("coffee table wayfair") returns 50
-  // Wayfair rows instead (measured 2026-12-13). The grid keeps filtering
-  // client-side; this only refetches once per scope change.
-  const merchantScopeKey = (filters.merchants ?? []).join('|');
-  useEffect(() => {
-    if (!aiState.aiEnabled || !searchQuery) return;
-    if (merchantScopeKey === lastMerchantScope.current) return;
-    lastMerchantScope.current = merchantScopeKey;
-    const destination = {
-      country: 'US',
-      ...(storeInfo?.zip ? { postalCode: storeInfo.zip } : {}),
-    };
-    aiSearch(
-      searchQuery,
-      undefined,
-      selectedSources,
-      destination,
-      SORT_TO_SEARCH_SORT[sortBy],
-      merchantScopeKey ? merchantScopeKey.split('|') : []
-    ).catch((err) => {
-      console.error('AI merchant-scope search failed:', err);
-    });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [merchantScopeKey, searchQuery, aiState.aiEnabled]);
 
   /**
    * Submit a new query. Filters reset (a new search starts clean) and the
@@ -437,9 +414,7 @@ export default function EmporikaApp() {
         country: 'US',
         ...(storeInfo?.zip ? { postalCode: storeInfo.zip } : {}),
       };
-      const merchantScope = filters.merchants ?? [];
-      lastMerchantScope.current = merchantScope.join('|');
-      aiSearch(searchQuery, undefined, selectedSources, destination, SORT_TO_SEARCH_SORT[next], merchantScope).catch((err) => {
+      aiSearch(searchQuery, undefined, selectedSources, destination, SORT_TO_SEARCH_SORT[next]).catch((err) => {
         console.error('AI re-sort failed:', err);
       });
     }
@@ -450,13 +425,32 @@ export default function EmporikaApp() {
   // renumbers ranks to match, so the returned order is already correct here.
   // Ranked results are projected into the unified shape so the same sidebar
   // filters that drive the classic grid also apply to AI-ranked results.
+  //
+  // A store's own shelf is appended to that list (see the supplement effect
+  // below). It is keyed on the query it was fetched for, so results for a
+  // query the shopper has already left are ignored rather than painted.
+  const supplementScopeKey = [searchQuery, selectedSources.join(',')].join('|');
+  const [supplementState, setSupplementState] = useState<{
+    key: string;
+    results: RankedProduct[];
+  }>({ key: '', results: [] });
+  // Shelves belong to the question they answered: a row fetched for a query
+  // the shopper has since changed would be painted onto the new one.
+  const supplementResults = useMemo(
+    () => (supplementState.key === supplementScopeKey ? supplementState.results : []),
+    [supplementState, supplementScopeKey]
+  );
+
   const aiProducts = useMemo(
     () =>
-      (aiState.response?.results ?? []).map((ranked) => ({
-        ranked,
-        product: rankedProductToUnified(ranked),
-      })),
-    [aiState.response]
+      mergeSupplemental(
+        (aiState.response?.results ?? []).map((ranked) => ({
+          ranked,
+          product: rankedProductToUnified(ranked),
+        })),
+        supplementResults.map(supplementalEntry)
+      ),
+    [aiState.response, supplementResults]
   );
   const filteredAiProducts = aiProducts.filter(({ product }) =>
     selectedSources.includes(product.source) && matchesProductFilters(product, filters)
@@ -481,6 +475,82 @@ export default function EmporikaApp() {
     () => getMerchantFacets(filterFacetProducts),
     [filterFacetProducts]
   );
+
+  // ── A store's shelf arrives in the background, never on a click ──────
+  // The catalog answers a bare "coffee table" with the listings its own
+  // popularity model picked, not by relevance: across ten pages of that feed
+  // Wayfair held 4 of ~490 rows, so the row said "Wayfair 2" while the store's
+  // scoped shelf holds 135 (measured 2026-12-13). Asking each store the scoped
+  // question once — in the background, cached per (query, store) — makes that
+  // count real, and because the answer is already here by the time the shopper
+  // picks the store, the pick itself only filters. One request per store per
+  // query, no matter how many times the filters are toggled.
+  const supplementFetched = useRef(new Map<string, RankedProduct[]>());
+  // The store list comes from the response the search returned, never from the
+  // merged list below: the merge changes the facets, and feeding a changed
+  // store list back into this effect would re-run it mid-flight (aborting the
+  // shelf it was fetching) for as long as the counts keep moving.
+  const supplementStores = useMemo(
+    () =>
+      getMerchantFacets(
+        (aiState.response?.results ?? [])
+          .map((ranked) => rankedProductToUnified(ranked))
+          .filter((product) => selectedSources.includes(product.source))
+      )
+        .slice(0, MAX_SUPPLEMENT_STORES)
+        .map((facet) => facet.value)
+        .join('|'),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [aiState.response, selectedSources.join(',')]
+  );
+  useEffect(() => {
+    const stores = supplementStores ? supplementStores.split('|') : [];
+    if (!aiState.aiEnabled || !searchQuery || stores.length === 0) return;
+    if (!selectedSources.includes('shopify')) return;
+    // While the base answer is still streaming, its store list grows with every
+    // frame — starting now aborts a shelf mid-flight and asks for it again under
+    // a new list (measured: IKEA requested twice on one page load).
+    if (aiState.streaming) return;
+    const controller = new AbortController();
+    void (async () => {
+      for (const store of stores) {
+        if (controller.signal.aborted) return;
+        const cacheKey = `${searchQuery}|${store}`;
+        if (!supplementFetched.current.has(cacheKey)) {
+          try {
+            const ranked = await fetchStoreResults(searchQuery, store, {
+              signal: controller.signal,
+            });
+            // Only that store's own rows: the catalog blends storefronts even
+            // for a scoped question, and a row from another store would inflate
+            // the count the shopper is about to click.
+            supplementFetched.current.set(
+              cacheKey,
+              ranked.filter((entry) =>
+                productMerchants(rankedProductToUnified(entry)).some(
+                  (merchant) => merchant.name === store
+                )
+              )
+            );
+          } catch {
+            // A refused store keeps the count the page already showed; it is
+            // not retried on every filter change.
+            if (controller.signal.aborted) return;
+            supplementFetched.current.set(cacheKey, []);
+          }
+        }
+        if (controller.signal.aborted) return;
+        setSupplementState({
+          key: supplementScopeKey,
+          results: stores.flatMap(
+            (name) => supplementFetched.current.get(`${searchQuery}|${name}`) ?? []
+          ),
+        });
+      }
+    })();
+    return () => controller.abort();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [supplementStores, supplementScopeKey, aiState.aiEnabled, aiState.streaming]);
 
   // ── Personalisation ─────────────────────────────────────────────────
   // Votes are applied on top of the server's order, never instead of it: the

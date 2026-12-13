@@ -43,6 +43,71 @@ function merchantOffers(ranked: RankedProduct): UnifiedProduct['merchants'] {
   return merchants.length ? merchants : undefined;
 }
 
+/**
+ * A product's identity across two responses.
+ *
+ * `UnifiedProduct.id` is the server's `canonicalId`, which is numbered per
+ * response (`cp-1`, `cp-2`, …) — the same number names a different product in a
+ * different answer. It is therefore the right key inside one result set and the
+ * wrong key for joining two: merging a store's separately fetched shelf on it
+ * collapsed 82 Wayfair rows to 15, because `cp-54` from one response matched an
+ * unrelated `cp-54` from the other (measured 2026-12-13). The listing URL is the
+ * product's own address and is stable in both.
+ */
+export function productIdentity(product: UnifiedProduct): string {
+  if (product.productUrl && product.productUrl !== '#') return product.productUrl;
+  return `${product.source}|${product.name}`;
+}
+
+/**
+ * A row of a separately fetched store shelf, keyed so it can join the results
+ * on screen.
+ *
+ * The server numbers `canonicalId` per response ("cp-1", "cp-2", …), so the
+ * same number names a different product in a different answer. A shelf fetched
+ * on its own therefore has to be re-keyed to `productIdentity` before it is
+ * merged: on the raw ids, 82 Wayfair rows collapsed to 15 (because `cp-54`
+ * matched an unrelated `cp-54` from the base answer) and React warned
+ * "Encountered two children with the same key … cp-72" for two products the
+ * server had numbered independently (measured 2026-12-13). Both the ranked
+ * product — which is what taste and votes are keyed on — and the projected
+ * product carry the same identity, so the card, its filters and its votes all
+ * name one product.
+ */
+export function supplementalEntry(ranked: RankedProduct): {
+  ranked: RankedProduct;
+  product: UnifiedProduct;
+} {
+  const product = rankedProductToUnified(ranked);
+  const identity = productIdentity(product);
+  return {
+    ranked: { ...ranked, product: { ...ranked.product, canonicalId: identity } },
+    product: { ...product, id: identity },
+  };
+}
+
+/**
+ * Join a store's separately fetched shelf onto the results already on screen.
+ * A row both sets contain is one product, so it is kept once — joined on
+ * `productIdentity`, never on the per-response id. Entries must already be
+ * keyed by `supplementalEntry`; this only decides what is new.
+ */
+export function mergeSupplemental<T extends { product: UnifiedProduct }>(
+  base: T[],
+  extra: T[]
+): T[] {
+  if (extra.length === 0) return base;
+  const merged = [...base];
+  const seen = new Set(base.map((entry) => productIdentity(entry.product)));
+  for (const entry of extra) {
+    const identity = productIdentity(entry.product);
+    if (seen.has(identity)) continue;
+    seen.add(identity);
+    merged.push(entry);
+  }
+  return merged;
+}
+
 export function rankedProductToUnified(ranked: RankedProduct): UnifiedProduct {
   const best = ranked.bestOffer?.offer;
   // Do NOT default to 0: a price-less offer (Target's catalog has no prices at
