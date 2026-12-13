@@ -41,6 +41,19 @@ const TOKEN_ENDPOINT = 'https://api.shopify.com/auth/access_token';
  * caller asking for more does not pay for a deeper external walk.
  */
 const EXTERNAL_PAGE_LIMIT = 50;
+/**
+ * How many external-brand pages one search walks.
+ *
+ * The Catalog orders external brands by its own popularity model, so the first
+ * page belongs almost entirely to the page leader and every other merchant on
+ * it is an outlier: measured 2026-12-13 for `"coffee table"` (974 external
+ * matches), page 1 held two Wayfair rows at positions 19 and 29, and the next
+ * two pages held six more (positions 68, 124, 187, 260, 267, 292). Walking
+ * three pages is what makes a mid-tail merchant visible at all; the cost is two
+ * extra sequential round trips inside one provider slot, not a slower search
+ * pipeline (merchant paging and every other provider are untouched).
+ */
+const EXTERNAL_PAGES = 3;
 const SHOPIFY_CLIENT_ID = process.env.SHOPIFY_CLIENT_ID;
 const SHOPIFY_CLIENT_SECRET = process.env.SHOPIFY_CLIENT_SECRET;
 /**
@@ -288,6 +301,67 @@ export async function searchShopifyProducts(
 }
 
 /**
+ * Walk the external-brand source for up to `EXTERNAL_PAGES` pages.
+ *
+ * Cursors are sequential (page N's cursor comes from page N-1), so the pages
+ * are fetched one after another. A page that fails past the first keeps the
+ * products already collected and logs a warning: the external beta is a
+ * top-up, and losing it must never cost the merchant results or the search.
+ *
+ * The returned `pagination` is the FIRST page's, so the caller sees the
+ * source's own `total_count` and treats the walk depth as this function's
+ * business rather than as a paging surface.
+ */
+async function searchExternalBrands(
+  params: ShopifySearchParams,
+  limit: number,
+  /** Query to use for the external source only (a store-scoped question). */
+  externalQuery?: string
+): Promise<ShopifySearchResponse | null> {
+  const products: ShopifyProduct[] = [];
+  const seenIds = new Set<string>();
+  let first: ShopifySearchResponse | null = null;
+  let cursor: string | undefined;
+
+  for (let page = 0; page < EXTERNAL_PAGES; page += 1) {
+    let response: ShopifySearchResponse | null;
+    try {
+      response = await searchShopifyProducts({
+        ...params,
+        query: externalQuery ?? params.query,
+        sources: SHOPIFY_SOURCES_EXTERNAL_ONLY,
+        pagination: { cursor, limit: Math.min(limit, EXTERNAL_PAGE_LIMIT) },
+      });
+    } catch (error) {
+      if (page === 0) throw error;
+      console.warn('Shopify external page failed; keeping the pages already fetched', {
+        page: page + 1,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      break;
+    }
+    if (!response) break;
+    first ??= response;
+
+    let fresh = 0;
+    for (const product of response.products ?? []) {
+      if (seenIds.has(product.id)) continue;
+      seenIds.add(product.id);
+      products.push(product);
+      fresh += 1;
+    }
+
+    // A page that added nothing (or that carries no cursor) ends the walk: the
+    // next request would return the same rows and burn a round trip.
+    const next = response.pagination;
+    if (fresh === 0 || !next?.has_next_page || !next.cursor) break;
+    cursor = next.cursor;
+  }
+
+  return first ? { ...first, products } : null;
+}
+
+/**
  * Search the Global Catalog including brands that don't sell on Shopify.
  *
  * `sources: ['shopify', 'external']` accepts both sources in one call, but the
@@ -298,12 +372,25 @@ export async function searchShopifyProducts(
  * of 41). Asking for both sources in one request would therefore buy nothing.
  *
  * So the two sources are fetched side by side — merchants at the caller's
- * limit, external brands at their own — and merged, merchants first. The merged
- * `pagination` describes the *merchant* page, so cursor paging keeps working;
- * external brands are a one-page top-up per query.
+ * limit, external brands walked for `EXTERNAL_PAGES` pages — and merged,
+ * merchants first. The merged `pagination` describes the *merchant* page, so
+ * cursor paging keeps working; the external brands are a bounded top-up per
+ * query.
  */
 export async function searchShopifyWithExternalMerchants(
-  params: ShopifySearchParams
+  params: ShopifySearchParams,
+  options: {
+    /**
+     * Query for the external source alone. A shopper who narrowed to one store
+     * is answering "what does THIS store have", and the catalog only answers
+     * that when the store is part of the question — its structured `shops`
+     * filter rejects the storefront names we hold (measured 2026-12-13:
+     * `shops: ['Wayfair']` returned 0 rows, `"coffee table wayfair"` returned
+     * 50 of 50). The merchant source keeps the unscoped query, so the Shopify
+     * results are unaffected.
+     */
+    externalQuery?: string;
+  } = {}
 ): Promise<ShopifySearchResponse | null> {
   const limit = Math.min(Math.max(params.pagination?.limit ?? 10, 1), 50);
   const cursor = params.pagination?.cursor;
@@ -317,11 +404,7 @@ export async function searchShopifyWithExternalMerchants(
     // The external slice is a top-up, not a paging surface: it starts at page
     // one every time, so a caller walking cursors keeps seeing the same
     // external products, which their own de-duplication folds away.
-    searchShopifyProducts({
-      ...params,
-      sources: SHOPIFY_SOURCES_EXTERNAL_ONLY,
-      pagination: { limit: Math.min(limit, EXTERNAL_PAGE_LIMIT) },
-    }),
+    searchExternalBrands(params, limit, options.externalQuery),
   ]);
 
   const merchantResponse =

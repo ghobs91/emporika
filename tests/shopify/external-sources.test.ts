@@ -373,3 +373,190 @@ describe('searchShopifyWithExternalMerchants', () => {
     expect(result?.products).toHaveLength(1);
   });
 });
+
+// ── External walk depth ─────────────────────────────────────────────────
+//
+// Measured against the live endpoint 2026-12-13 ("coffee table", 974 external
+// matches, limit 50): page 1 held two Wayfair rows — positions 19 and 29 — and
+// the next two pages held six more (positions 68, 124, 187, 260, 267, 292).
+// A mid-tail merchant is therefore invisible from one page, so the external
+// source is walked for three pages and merged after the merchant page.
+
+function externalProductWith(id: string, sellerName: string, domain?: string): ShopifyProduct {
+  const variant = externalProduct.variants?.[0];
+  if (!variant) throw new Error('fixture has no variant');
+  const sellerDomain = domain ?? variant.seller?.domain;
+  return {
+    ...externalProduct,
+    id,
+    title: `Product ${id}`,
+    variants: [
+      {
+        ...variant,
+        seller: {
+          id: variant.seller?.id ?? 'gid://catalog/ExternalMerchant/x',
+          name: sellerName,
+          ...(sellerDomain ? { domain: sellerDomain } : {}),
+        },
+      },
+    ],
+  };
+}
+
+function pagedExternalFetch(
+  externalPages: Array<() => Promise<Response>>,
+  merchantPage: () => Promise<Response> = async () =>
+    jsonRpcResponse({
+      ucp: { version: '2026-08-25' },
+      products: [shopifyProduct],
+      pagination: { cursor: 'merchant-cursor', has_next_page: true, total_count: 500 },
+    })
+) {
+  let page = 0;
+  const fetchMock = vi.fn(async (url: string, init?: { body?: string }) => {
+    if (!String(url).includes('catalog.shopify.com')) {
+      return new Response(JSON.stringify({ access_token: 'test-token' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    const sources: string[] =
+      JSON.parse(init?.body ?? '{}')?.params?.arguments?.catalog?.sources ?? [];
+    if (!sources.includes('external')) return merchantPage();
+    const respond = externalPages[Math.min(page, externalPages.length - 1)];
+    page += 1;
+    return respond();
+  });
+  return fetchMock;
+}
+
+function externalCallCursors(fetchMock: ReturnType<typeof vi.fn>) {
+  return catalogCalls(fetchMock)
+    .filter((catalog) => catalog.sources?.includes('external'))
+    .map((catalog) => catalog.pagination?.cursor);
+}
+
+describe('external walk depth', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('walks three external pages, following the cursor, and appends them after the merchants', async () => {
+    const wayfair = externalProductWith('gid://shopify/p/wayfair', 'Wayfair', 'www.wayfair.com');
+    const fetchMock = pagedExternalFetch([
+      async () =>
+        jsonRpcResponse({
+          ucp: { version: '2026-08-25' },
+          products: [externalProduct],
+          pagination: { cursor: 'external-page-2', has_next_page: true, total_count: 974 },
+        }),
+      async () =>
+        jsonRpcResponse({
+          ucp: { version: '2026-08-25' },
+          products: [wayfair],
+          pagination: { cursor: 'external-page-3', has_next_page: true, total_count: 974 },
+        }),
+      async () =>
+        jsonRpcResponse({
+          ucp: { version: '2026-08-25' },
+          products: [externalProductWith('gid://shopify/p/third', 'Overstock')],
+          pagination: { cursor: 'external-page-4', has_next_page: true, total_count: 974 },
+        }),
+    ]);
+    vi.stubGlobal('fetch', fetchMock);
+
+    const result = await searchShopifyWithExternalMerchants({
+      query: 'coffee table',
+      pagination: { limit: 50 },
+    });
+
+    expect(externalCallCursors(fetchMock)).toEqual([undefined, 'external-page-2', 'external-page-3']);
+    expect(result?.products.map((p) => p.id)).toEqual([
+      shopifyProduct.id,
+      externalProduct.id,
+      wayfair.id,
+      'gid://shopify/p/third',
+    ]);
+    // The merged page still describes the merchant page, so the caller's own
+    // cursor paging is unaffected by how deep the external walk went.
+    expect(result?.pagination.cursor).toBe('merchant-cursor');
+    expect(result?.pagination.total_count).toBe(500 + 974);
+  });
+
+  it('stops walking when a page reports no next page', async () => {
+    const fetchMock = pagedExternalFetch([
+      async () =>
+        jsonRpcResponse({
+          ucp: { version: '2026-08-25' },
+          products: [externalProduct],
+          pagination: { cursor: 'external-page-2', has_next_page: true, total_count: 60 },
+        }),
+      async () =>
+        jsonRpcResponse({
+          ucp: { version: '2026-08-25' },
+          products: [externalProductWith('gid://shopify/p/last', 'Wayfair')],
+          pagination: { has_next_page: false, total_count: 60 },
+        }),
+    ]);
+    vi.stubGlobal('fetch', fetchMock);
+
+    const result = await searchShopifyWithExternalMerchants({
+      query: 'coffee table',
+      pagination: { limit: 50 },
+    });
+
+    expect(externalCallCursors(fetchMock)).toHaveLength(2);
+    expect(result?.products.map((p) => p.id)).toContain('gid://shopify/p/last');
+  });
+
+  it('keeps the pages already fetched when a later page fails', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const wayfair = externalProductWith('gid://shopify/p/wayfair', 'Wayfair');
+    const fetchMock = pagedExternalFetch([
+      async () =>
+        jsonRpcResponse({
+          ucp: { version: '2026-08-25' },
+          products: [wayfair],
+          pagination: { cursor: 'external-page-2', has_next_page: true, total_count: 974 },
+        }),
+      async () => new Response('beta unavailable', { status: 500 }),
+    ]);
+    vi.stubGlobal('fetch', fetchMock);
+
+    const result = await searchShopifyWithExternalMerchants({
+      query: 'coffee table',
+      pagination: { limit: 50 },
+    });
+
+    expect(result?.products.map((p) => p.id)).toEqual([shopifyProduct.id, wayfair.id]);
+    expect(warn).toHaveBeenCalled();
+    warn.mockRestore();
+  });
+
+  it('drops duplicate products that appear on two external pages', async () => {
+    const fetchMock = pagedExternalFetch([
+      async () =>
+        jsonRpcResponse({
+          ucp: { version: '2026-08-25' },
+          products: [externalProduct],
+          pagination: { cursor: 'external-page-2', has_next_page: true, total_count: 974 },
+        }),
+      async () =>
+        jsonRpcResponse({
+          ucp: { version: '2026-08-25' },
+          products: [externalProduct],
+          pagination: { cursor: 'external-page-3', has_next_page: true, total_count: 974 },
+        }),
+    ]);
+    vi.stubGlobal('fetch', fetchMock);
+
+    const result = await searchShopifyWithExternalMerchants({
+      query: 'coffee table',
+      pagination: { limit: 50 },
+    });
+
+    expect(result?.products.map((p) => p.id)).toEqual([shopifyProduct.id, externalProduct.id]);
+    // A page that adds nothing ends the walk rather than paying for the next one.
+    expect(externalCallCursors(fetchMock)).toHaveLength(2);
+  });
+});
