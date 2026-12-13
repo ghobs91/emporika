@@ -47,6 +47,22 @@ describe('buildSearchCacheKey', () => {
     expect(a).toBe(b);
   });
 
+  it('separates a store-scoped search from the unscoped one', () => {
+    const unscoped = buildSearchCacheKey(makeRequest());
+    const scoped = buildSearchCacheKey(makeRequest({ merchantScope: ['Wayfair'] }));
+
+    // The scoped request asks the external catalog a different question, so
+    // reusing the unscoped page would hide the store's listings for the TTL.
+    expect(scoped).not.toBe(unscoped);
+  });
+
+  it('treats the store scope as an unordered set', () => {
+    const a = buildSearchCacheKey(makeRequest({ merchantScope: ['Wayfair', 'Target'] }));
+    const b = buildSearchCacheKey(makeRequest({ merchantScope: ['Target', 'Wayfair'] }));
+
+    expect(a).toBe(b);
+  });
+
   it('separates different queries, destinations, and plans', () => {
     const base = buildSearchCacheKey(makeRequest());
     expect(buildSearchCacheKey(makeRequest({ query: 'boots' }))).not.toBe(base);

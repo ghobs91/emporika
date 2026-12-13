@@ -46,6 +46,13 @@ export function buildSearchCacheKey(request: SearchRequest): string {
     p: request.preferences ?? {},
     c: request.candidatePlan ?? null,
     s: request.sort ?? 'relevance',
+    // Store narrowing changes what the catalog is asked (a scoped external
+    // query), so a scoped and an unscoped search are different answers and
+    // must not share an entry — serving the unscoped page would drop the
+    // store's listings for up to the cache TTL.
+    ms: request.merchantScope && request.merchantScope.length
+      ? [...request.merchantScope].map((name) => name.trim()).sort()
+      : null,
     // Which browser-collected providers this request carried. The listings
     // themselves are interchangeable for one query, but a cached response
     // must never be served to a user whose browser cannot produce them.
