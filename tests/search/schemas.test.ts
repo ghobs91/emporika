@@ -1,7 +1,7 @@
 // ── SearchPlan validation tests ─────────────────────────────────────────
 
 import { describe, it, expect } from 'vitest';
-import { validatePlan, searchPlanSchema, shopperPreferencesSchema, WEIGHT_SUM_TOLERANCE } from '@/search/schemas';
+import { validatePlan, searchPlanSchema, shopperPreferencesSchema, searchRequestSchema, WEIGHT_SUM_TOLERANCE } from '@/search/schemas';
 
 const validPlan = {
   version: '1' as const,
@@ -122,6 +122,50 @@ describe('Shopper preferences validation', () => {
 
   it('rejects maxResults above 120', () => {
     const result = shopperPreferencesSchema.safeParse({ maxResults: 121 });
+    expect(result.success).toBe(false);
+  });
+});
+
+// ── Store scope on the search request ───────────────────────────────────
+//
+// `merchantScope` is the shopper's Stores-filter narrowing, travelling with
+// the request so a retailer whose catalog can be asked a store-scoped question
+// ("coffee table wayfair") returns that store's listings instead of a page they
+// were never on. It originates in the URL, so it is validated like any other
+// client input: trimmed, bounded, and never a reason to fail a search.
+describe('search request merchant scope', () => {
+  it('accepts a bounded list of store names and trims them', () => {
+    const result = searchRequestSchema.safeParse({
+      query: 'coffee table',
+      merchantScope: ['  Wayfair ', 'Target'],
+    });
+
+    expect(result.success).toBe(true);
+    expect(result.data?.merchantScope).toEqual(['Wayfair', 'Target']);
+  });
+
+  it('is optional, so every existing caller is unaffected', () => {
+    const result = searchRequestSchema.safeParse({ query: 'coffee table' });
+
+    expect(result.success).toBe(true);
+    expect(result.data?.merchantScope).toBeUndefined();
+  });
+
+  it('refuses more stores than the filter can hold', () => {
+    const result = searchRequestSchema.safeParse({
+      query: 'coffee table',
+      merchantScope: ['a', 'b', 'c', 'd', 'e', 'f'],
+    });
+
+    expect(result.success).toBe(false);
+  });
+
+  it('refuses a blank store name rather than scoping on nothing', () => {
+    const result = searchRequestSchema.safeParse({
+      query: 'coffee table',
+      merchantScope: ['   '],
+    });
+
     expect(result.success).toBe(false);
   });
 });

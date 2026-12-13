@@ -654,25 +654,42 @@ const shopifyAdapter: RetailerSearchProvider = {
       : request.query;
     if (categoryHint) applied.push('categoryHints');
 
+    // A shopper who narrowed to a store is asking "what does THIS store have".
+    // The catalog only answers that when the store is part of the question:
+    // its structured `shops` filter rejects the storefront names we hold
+    // (`shops:['Wayfair']` on "coffee table" returned 0 rows, while
+    // "coffee table wayfair" returned 50 of 50). Scoping the external source
+    // alone keeps the Shopify-native results on the unscoped query, and it
+    // cannot widen a search — a store with nothing for the query contributes
+    // nothing.
+    const merchantScope = request.merchantScope?.filter(Boolean) ?? [];
+    const externalQuery = merchantScope.length
+      ? `${effectiveQuery} ${merchantScope.join(' ')}`
+      : undefined;
+    if (merchantScope.length) applied.push('merchantScope');
+
     try {
-      const response = await searchShopifyWithExternalMerchants({
-        query: effectiveQuery,
-        // Brands that don't sell on Shopify join the same result set; their
-        // offers link to the brand's own product page (no Shopify checkout —
-        // see convertShopifyToUnified).
-        pagination: { limit: Math.min(request.resultLimit, 50) },
-        filters: {
-          available: request.availabilityRequired || undefined,
-          ships_to: request.destination ? {
-            country: request.destination.country,
-            postal_code: request.destination.postalCode,
-          } : { country: 'US' },
-          price: (request.minPrice || request.maxPrice) ? {
-            min: request.minPrice ? request.minPrice.amount * 100 : undefined,
-            max: request.maxPrice ? request.maxPrice.amount * 100 : undefined,
-          } : undefined,
+      const response = await searchShopifyWithExternalMerchants(
+        {
+          query: effectiveQuery,
+          // Brands that don't sell on Shopify join the same result set; their
+          // offers link to the brand's own product page (no Shopify checkout —
+          // see convertShopifyToUnified).
+          pagination: { limit: Math.min(request.resultLimit, 50) },
+          filters: {
+            available: request.availabilityRequired || undefined,
+            ships_to: request.destination ? {
+              country: request.destination.country,
+              postal_code: request.destination.postalCode,
+            } : { country: 'US' },
+            price: (request.minPrice || request.maxPrice) ? {
+              min: request.minPrice ? request.minPrice.amount * 100 : undefined,
+              max: request.maxPrice ? request.maxPrice.amount * 100 : undefined,
+            } : undefined,
+          },
         },
-      });
+        { externalQuery }
+      );
 
       if (request.preferredBrands) unsupported.push('preferredBrands');
       if (request.excludedBrands) unsupported.push('excludedBrands');

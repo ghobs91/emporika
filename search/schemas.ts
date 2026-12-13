@@ -155,6 +155,18 @@ export const searchRequestSchema = z.object({
   sort: z
     .enum(['relevance', 'most-popular', 'price-asc', 'price-desc', 'rating-desc'])
     .optional(),
+  /**
+   * Stores the shopper narrowed to in the Stores filter, matched against what
+   * a retailer reports as the seller (`sellerName`), not against provider ids.
+   *
+   * Only Shopify's external-brand source can act on it, and only by asking the
+   * catalog a scoped question: the catalog orders external brands by its own
+   * popularity model, so `filters.shops` restricted to a Wayfair storefront
+   * returned zero rows while `"coffee table wayfair"` returned only Wayfair
+   * rows (measured 2026-12-13). It can never widen a search — a store that
+   * sells nothing for the query simply contributes nothing.
+   */
+  merchantScope: z.array(z.string().trim().min(1).max(120)).max(5).optional(),
 });
 
 export type ValidatedSearchRequest = z.infer<typeof searchRequestSchema>;

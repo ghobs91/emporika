@@ -182,7 +182,12 @@ export default function EmporikaApp() {
         country: 'US',
         ...(storeInfo?.zip ? { postalCode: storeInfo.zip } : {}),
       };
-      aiSearch(query, undefined, sources, destination, SORT_TO_SEARCH_SORT[sort]).catch((err) => {
+      // Store narrowing travels with the request so the catalog can answer a
+      // scoped question ("what does Wayfair have for coffee table"); the grid
+      // still filters client-side over whatever comes back.
+      const merchantScope = filters.merchants ?? [];
+      lastMerchantScope.current = merchantScope.join('|');
+      aiSearch(query, undefined, sources, destination, SORT_TO_SEARCH_SORT[sort], merchantScope).catch((err) => {
         console.error('AI search failed:', err);
       });
     }
@@ -235,9 +240,16 @@ export default function EmporikaApp() {
   // ── (Re)run the search when the URL's *search* inputs change ─────────
   // Deliberately keyed on query + retailers only. Filter edits rewrite the
   // URL but are applied client-side over the fetched set, so they must not
-  // trigger a fetch.
+  // trigger a fetch. The one exception is the store scope — see the effect
+  // below, which refetches because a store is not something a fetched page
+  // can be filtered into.
   const searchKey = [searchQuery, selectedSources.join(',')].join('|');
   const lastSearchKey = useRef<string | null>(null);
+  /**
+   * The store scope the last `/api/search` carried (see the effect below).
+   * Kept in a ref, not state: it records what was requested, never paints.
+   */
+  const lastMerchantScope = useRef<string>('');
 
   useEffect(() => {
     if (!searchQuery) return;
@@ -249,6 +261,37 @@ export default function EmporikaApp() {
     runSearch(searchQuery, { sources: selectedSources, sort: sortBy });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchKey]);
+
+  // ── Narrowing to a store re-asks the catalog ─────────────────────────
+  // Every other filter narrows the fetched set locally, which is instant and
+  // correct. A store does not work that way: the catalog returns the 50
+  // listings its own popularity model picked, and Wayfair's coffee tables sit
+  // at rows 69 and 79 of that ranking — so filtering locally showed a shopper
+  // 2 of the 4 Wayfair rows the feed even held, and the Store click looked
+  // broken. Asking the scoped question ("coffee table wayfair") returns 50
+  // Wayfair rows instead (measured 2026-12-13). The grid keeps filtering
+  // client-side; this only refetches once per scope change.
+  const merchantScopeKey = (filters.merchants ?? []).join('|');
+  useEffect(() => {
+    if (!aiState.aiEnabled || !searchQuery) return;
+    if (merchantScopeKey === lastMerchantScope.current) return;
+    lastMerchantScope.current = merchantScopeKey;
+    const destination = {
+      country: 'US',
+      ...(storeInfo?.zip ? { postalCode: storeInfo.zip } : {}),
+    };
+    aiSearch(
+      searchQuery,
+      undefined,
+      selectedSources,
+      destination,
+      SORT_TO_SEARCH_SORT[sortBy],
+      merchantScopeKey ? merchantScopeKey.split('|') : []
+    ).catch((err) => {
+      console.error('AI merchant-scope search failed:', err);
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [merchantScopeKey, searchQuery, aiState.aiEnabled]);
 
   /**
    * Submit a new query. Filters reset (a new search starts clean) and the
@@ -394,7 +437,9 @@ export default function EmporikaApp() {
         country: 'US',
         ...(storeInfo?.zip ? { postalCode: storeInfo.zip } : {}),
       };
-      aiSearch(searchQuery, undefined, selectedSources, destination, SORT_TO_SEARCH_SORT[next]).catch((err) => {
+      const merchantScope = filters.merchants ?? [];
+      lastMerchantScope.current = merchantScope.join('|');
+      aiSearch(searchQuery, undefined, selectedSources, destination, SORT_TO_SEARCH_SORT[next], merchantScope).catch((err) => {
         console.error('AI re-sort failed:', err);
       });
     }

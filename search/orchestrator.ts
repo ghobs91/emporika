@@ -204,7 +204,9 @@ async function searchProviders(
   plan: SearchPlan,
   telemetry: Telemetry,
   browserResults?: Partial<Record<BrowserProviderId, ProviderSearchResult>>,
-  onProviderDone?: (outcome: ProviderOutcome) => void
+  onProviderDone?: (outcome: ProviderOutcome) => void,
+  /** Stores the shopper narrowed to; only a store-scoped catalog uses it. */
+  merchantScope?: string[]
 ): Promise<ProviderOutcome[]> {
   return mapWithConcurrency(
     eligibleProviders,
@@ -269,6 +271,7 @@ async function searchProviders(
                   destination: plan.hardFilters.shipsTo,
                   availabilityRequired: plan.hardFilters.availabilityRequired,
                   resultLimit: Math.min(50, provider.capabilities.maxResultsPerQuery),
+                  ...(merchantScope?.length ? { merchantScope } : {}),
                 }),
                 CONFIG.providerTimeoutMs
               );
@@ -586,7 +589,9 @@ export async function executeSearch(request: SearchRequest): Promise<SearchApiRe
     queryVariants,
     plan,
     telemetry,
-    browserResults
+    browserResults,
+    undefined,
+    request.merchantScope
   );
   timing.search = Math.round(performance.now() - searchStart);
 
@@ -752,7 +757,7 @@ export async function executeSearchStream(
       partial: !outcome.ok || outcome.results.some((r) => r.partial),
     });
     emitPartial();
-  });
+  }, request.merchantScope);
   timing.search = Math.round(performance.now() - searchStart);
 
   const settled = outcomes.filter((o): o is ProviderOutcome => o !== null);

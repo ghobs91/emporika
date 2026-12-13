@@ -130,3 +130,57 @@ describe('shopify adapter currency containment', () => {
     expect(result.warnings).toEqual([]);
   });
 });
+
+// ── Store narrowing ────────────────────────────────────────────────────
+//
+// The Stores filter used to be a pure client-side narrow, which meant it could
+// only show a store the catalog's popularity ranking happened to surface:
+// "coffee table" returned 4 Wayfair rows, two of them beyond row 50, so
+// clicking Wayfair showed 2 of 4 — and the count in the row (1) was not what
+// the grid held either. The catalog has no `shops` filter that accepts the
+// storefront names we hold (`shops: ['Wayfair']` answered 0 rows), but it does
+// answer a scoped keyword question: "coffee table wayfair" returned 50 of 50.
+// The adapter folds the selected store into the external source's query only,
+// so the Shopify-native results are unaffected.
+describe('shopify adapter merchant scope', () => {
+  beforeEach(() => {
+    mocks.searchShopifyWithExternalMerchants.mockReset();
+    mocks.searchShopifyWithExternalMerchants.mockResolvedValue({ products: [] });
+  });
+
+  const scopedSearch = async (merchantScope?: string[]) =>
+    getProvider('shopify').search({
+      requestId: 'req-scope',
+      query: 'coffee table',
+      destination: { country: 'US' },
+      resultLimit: 50,
+      ...(merchantScope ? { merchantScope } : {}),
+    });
+
+  it('asks the store-scoped question for the external source only', async () => {
+    const result = await scopedSearch(['Wayfair']);
+
+    expect(mocks.searchShopifyWithExternalMerchants).toHaveBeenCalledTimes(1);
+    const [params, options] = mocks.searchShopifyWithExternalMerchants.mock.calls[0];
+    expect(params.query).toBe('coffee table');
+    expect(options).toEqual({ externalQuery: 'coffee table Wayfair' });
+    expect(result.metadata.appliedFilters).toContain('merchantScope');
+  });
+
+  it('leaves both queries untouched when no store is selected', async () => {
+    const result = await scopedSearch();
+
+    const [params, options] = mocks.searchShopifyWithExternalMerchants.mock.calls[0];
+    expect(params.query).toBe('coffee table');
+    expect(options).toEqual({ externalQuery: undefined });
+    expect(result.metadata.appliedFilters).not.toContain('merchantScope');
+  });
+
+  it('ignores an empty scope list rather than scoping on nothing', async () => {
+    await scopedSearch([]);
+
+    const [params, options] = mocks.searchShopifyWithExternalMerchants.mock.calls[0];
+    expect(params.query).toBe('coffee table');
+    expect(options).toEqual({ externalQuery: undefined });
+  });
+});

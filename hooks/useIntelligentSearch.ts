@@ -275,6 +275,14 @@ export function useIntelligentSearch() {
     selectedSources?: RetailerSource[],
     destination?: { country: string; postalCode?: string },
     sort?: SearchSort,
+    /**
+     * Stores the shopper narrowed to in the Stores filter. Sent so a retailer
+     * whose catalog can be asked a store-scoped question returns that store's
+     * listings instead of a page they were never on (see
+     * `searchRequestSchema.merchantScope`). Filtering still happens
+     * client-side; this only improves what the fetch contained.
+     */
+    merchantScope?: string[],
   ) => {
     abortRef.current?.abort();
     const controller = new AbortController();
@@ -328,6 +336,7 @@ export function useIntelligentSearch() {
       destination,
       sort,
       preferences: requestPreferences,
+      ...(merchantScope?.length ? { merchantScope } : {}),
       // No candidatePlan on first search — WebLLM may not be ready yet
       // Server falls back to deterministic planner
       ...(browserResults ? { browserResults } : {}),
@@ -366,6 +375,7 @@ export function useIntelligentSearch() {
               destination,
               sort,
               preferences: requestPreferences,
+              ...(merchantScope?.length ? { merchantScope } : {}),
               candidatePlan: planResult.plan,
               ...(browserResults ? { browserResults } : {}),
             }),

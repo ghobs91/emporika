@@ -60,6 +60,13 @@ export interface ProviderSearchRequest {
   };
   availabilityRequired?: boolean;
   resultLimit: number;
+  /**
+   * Stores the shopper narrowed to (Stores filter). Only a provider whose
+   * catalog can be asked a store-scoped question acts on it — today that is
+   * Shopify's external-brand source; everything else ignores it and the narrow
+   * is applied client-side as before.
+   */
+  merchantScope?: string[];
   signal?: AbortSignal;
 }
 
@@ -468,6 +475,13 @@ export interface SearchRequest {
    * Defaults to the server's relevance ranking.
    */
   sort?: SearchSort;
+  /**
+   * Stores the shopper narrowed to in the Stores filter (see
+   * `searchRequestSchema.merchantScope`). A retailer that can scope its own
+   * catalog uses it to ask for that store's listings instead of filtering a
+   * page that never contained them; every other provider ignores it.
+   */
+  merchantScope?: string[];
 }
 
 export interface SearchMetadata {
