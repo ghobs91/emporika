@@ -169,6 +169,16 @@ export interface UnifiedProduct {
   sellerDomain?: string;
   /** Shopify only: merchant/storefront display name */
   sellerName?: string;
+  /**
+   * Shopify only: every store offering this product, best offer first.
+   *
+   * `sellerName` is the store the card actually buys from; this list is the
+   * wider answer to "who sells it", which is what the Stores filter asks. A
+   * canonical product merged from a Walmart offer and a Wayfair offer is sold
+   * by both, and dropping the second one made the facet undercount the tail
+   * (the very merchants external search exists to surface).
+   */
+  merchants?: Array<{ name: string; domain?: string }>;
   /** Shopify only: variant GID for Cart MCP calls (never an external variant) */
   variantId?: string;
 }

@@ -145,8 +145,8 @@ export function matchesProductFilters(
     if (!filters.features.some((feature) => tags.includes(feature))) return false;
   }
   if (filters.merchants?.length) {
-    const merchant = productMerchant(product);
-    if (!merchant || !filters.merchants.includes(merchant)) return false;
+    const labels = productMerchants(product).map((merchant) => merchant.name);
+    if (!labels.some((label) => filters.merchants!.includes(label))) return false;
   }
   // Specification facets: the same rule as above, applied to the properties a
   // payload states ("Shape: Round", "Height: 16"). A product that never
@@ -365,14 +365,47 @@ function normalizeMerchantName(name: string): string {
  * "shopify", so a merchant is never invented as a provider.
  */
 export function productMerchant(product: UnifiedProduct): string | undefined {
-  if (product.source !== 'shopify') return undefined;
-  const name = product.sellerName?.trim();
-  if (!name) return undefined;
-  const normalized = normalizeMerchantName(name);
-  const match = MAJOR_RETAILERS.find(
-    ([candidate]) => normalized === candidate || normalized.startsWith(`${candidate} `)
-  );
-  return match ? match[1] : undefined;
+  return productMerchants(product)[0]?.name;
+}
+
+/**
+ * Every recognised store selling a product, best offer first.
+ *
+ * A product merged from several offers is sold by several stores, and a shopper
+ * asking "who sells this" means all of them — so the Stores filter and its
+ * facets read this list, not just the winning offer's seller. Names still come
+ * from a seller field only (never guessed from a title), and a store the shopper
+ * would not recognise is dropped exactly as before.
+ */
+export function productMerchants(
+  product: UnifiedProduct
+): Array<{ name: string; domain?: string }> {
+  if (product.source !== 'shopify') return [];
+
+  const candidates: Array<{ name?: string; domain?: string }> =
+    product.merchants?.length
+      ? product.merchants
+      : [{ name: product.sellerName, domain: product.sellerDomain }];
+
+  const merchants: Array<{ name: string; domain?: string }> = [];
+  const seen = new Set<string>();
+  for (const candidate of candidates) {
+    const name = candidate.name?.trim();
+    if (!name) continue;
+    const normalized = normalizeMerchantName(name);
+    const match = MAJOR_RETAILERS.find(
+      ([known]) => normalized === known || normalized.startsWith(`${known} `)
+    );
+    if (!match || seen.has(match[1])) continue;
+    seen.add(match[1]);
+    // The offer's own domain wins; falling back to `sellerDomain` is only
+    // correct for the store that actually is the card's seller (same name).
+    const domain =
+      candidate.domain ??
+      (name === product.sellerName ? product.sellerDomain : undefined);
+    merchants.push(domain ? { name: match[1], domain } : { name: match[1] });
+  }
+  return merchants;
 }
 
 /** A merchant facet plus the storefront its icon is served from. */
@@ -384,19 +417,19 @@ export interface MerchantFacet extends FacetValue {
 export function getMerchantFacets(products: UnifiedProduct[]): MerchantFacet[] {
   const facets = new Map<string, MerchantFacet>();
   for (const product of products) {
-    const name = productMerchant(product);
-    if (!name) continue;
-    const existing = facets.get(name);
-    if (existing) {
-      existing.count += 1;
-      if (!existing.domain && product.sellerDomain) existing.domain = product.sellerDomain;
-      continue;
+    for (const merchant of productMerchants(product)) {
+      const existing = facets.get(merchant.name);
+      if (existing) {
+        existing.count += 1;
+        if (!existing.domain && merchant.domain) existing.domain = merchant.domain;
+        continue;
+      }
+      facets.set(merchant.name, {
+        value: merchant.name,
+        count: 1,
+        ...(merchant.domain ? { domain: merchant.domain } : {}),
+      });
     }
-    facets.set(name, {
-      value: name,
-      count: 1,
-      ...(product.sellerDomain ? { domain: product.sellerDomain } : {}),
-    });
   }
   return [...facets.values()].sort(
     (a, b) => b.count - a.count || a.value.localeCompare(b.value)

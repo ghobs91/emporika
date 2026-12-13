@@ -20,6 +20,29 @@ import {
  * `attributes`, `features`) are carried too, so the modal shows the retailer's
  * own facts instead of the ranking reasons it used to display.
  */
+/**
+ * The stores offering a ranked product, best offer first, one entry per store.
+ * Only Shopify offers carry a seller, so this is empty for every other
+ * provider (and the projection then falls back to `sellerName`).
+ */
+function merchantOffers(ranked: RankedProduct): UnifiedProduct['merchants'] {
+  const offers = [ranked.bestOffer, ...(ranked.alternateOffers ?? [])];
+  const seen = new Set<string>();
+  const merchants: NonNullable<UnifiedProduct['merchants']> = [];
+  for (const offer of offers) {
+    const offer_ = offer?.offer;
+    const name = offer_?.seller?.name?.trim();
+    if (!name) continue;
+    const key = name.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    merchants.push(
+      offer_?.seller?.domain ? { name, domain: offer_.seller.domain } : { name }
+    );
+  }
+  return merchants.length ? merchants : undefined;
+}
+
 export function rankedProductToUnified(ranked: RankedProduct): UnifiedProduct {
   const best = ranked.bestOffer?.offer;
   // Do NOT default to 0: a price-less offer (Target's catalog has no prices at
@@ -66,6 +89,11 @@ export function rankedProductToUnified(ranked: RankedProduct): UnifiedProduct {
     condition,
     sellerName: best?.seller?.name,
     sellerDomain: best?.seller?.domain,
+    // Every store that offers it, best offer first. `sellerName` above stays
+    // the store the card buys from; the Stores filter counts these, so a
+    // product resold by a recognised merchant is visible under that merchant
+    // instead of only under whoever happened to win the price comparison.
+    merchants: merchantOffers(ranked),
     customerRating: ranked.product.rating,
     reviewCount: ranked.product.reviewCount,
     // The retailer's own description travels with the result now, not the

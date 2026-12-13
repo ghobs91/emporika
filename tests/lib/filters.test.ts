@@ -188,6 +188,38 @@ describe('merchant facets (Shopify external stores)', () => {
     expect(countActiveFilters({ merchants: ['Target'] })).toBe(1);
   });
 
+  it('states every recognised store that offers a product, not just the cheapest offer', () => {
+    // A product merged from a Walmart offer and a Wayfair offer is sold by both;
+    // counting only the winning offer hid the merchant this filter is for.
+    const merged = makeProduct({
+      id: 'merged-1',
+      source: 'shopify',
+      sellerName: 'Walmart',
+      sellerDomain: 'www.walmart.com',
+      merchants: [
+        { name: 'Walmart', domain: 'www.walmart.com' },
+        { name: 'Wayfair', domain: 'www.wayfair.com' },
+      ],
+    });
+    expect(getMerchantFacets([merged])).toEqual([
+      { value: 'Walmart', count: 1, domain: 'www.walmart.com' },
+      { value: 'Wayfair', count: 1, domain: 'www.wayfair.com' },
+    ]);
+    expect(applyProductFilters([merged], { merchants: ['Wayfair'] }).map((p) => p.id)).toEqual([
+      'merged-1',
+    ]);
+  });
+
+  it('counts a product once per store even when it lists the same store twice', () => {
+    const product = makeProduct({
+      id: 'dup-1',
+      source: 'shopify',
+      sellerName: 'Wayfair',
+      merchants: [{ name: 'Wayfair' }, { name: 'wayfair' }],
+    });
+    expect(getMerchantFacets([product])).toEqual([{ value: 'Wayfair', count: 1 }]);
+  });
+
   it('carries the storefront the merchant icon is served from', () => {
     const facets = getMerchantFacets([
       makeProduct({

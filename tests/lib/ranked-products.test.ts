@@ -106,6 +106,40 @@ describe('rankedProductToUnified', () => {
     expect(product.sellerName).toBe('Allbirds');
   });
 
+  it('carries every store offering the product, best offer first', () => {
+    const ranked = makeRanked({
+      bestOffer: {
+        offer: makeOffer({
+          providerId: 'shopify',
+          seller: { name: 'Walmart', domain: 'www.walmart.com' } as never,
+        }),
+        offerScore: 1,
+        reasonsToChoose: [],
+        tradeoffs: [],
+        uncertaintyFlags: [],
+      },
+      alternateOffers: [
+        {
+          offer: makeOffer({
+            providerId: 'shopify',
+            seller: { name: 'Wayfair', domain: 'www.wayfair.com' } as never,
+          }),
+          offerScore: 0.5,
+          reasonsToChoose: [],
+          tradeoffs: [],
+          uncertaintyFlags: [],
+        },
+      ],
+    });
+
+    const product = rankedProductToUnified(ranked);
+    expect(product.sellerName).toBe('Walmart');
+    expect(product.merchants).toEqual([
+      { name: 'Walmart', domain: 'www.walmart.com' },
+      { name: 'Wayfair', domain: 'www.wayfair.com' },
+    ]);
+  });
+
   it('does not attach a variant id for non-Shopify offers', () => {
     const ranked = makeRanked({
       bestOffer: {
