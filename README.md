@@ -33,6 +33,102 @@ The search engine works without WebLLM. WebLLM is **progressive enhancement**, n
 11. **Server**: Returns `SearchApiResponse` with ranked products, metadata, and source coverage
 12. **Browser**: Renders ranked product cards with offer comparisons, reasons, tradeoffs, and ranking transparency
 
+## Remote MCP Server
+
+Emporika also exposes the same federated search as a **remote MCP server**, so a
+local model (Claude Desktop, Cursor, Codex, an Ollama-backed agent, anything that
+speaks MCP) can call Emporika as a shopping tool instead of scraping a web
+search engine. The model gets live retailer prices, stores, stock, shipping and
+links — and a result set that is already deduplicated across stores.
+
+- **Endpoint**: `POST /api/mcp` (Streamable HTTP transport, stateless, JSON
+  responses — no session to resume, no server-side state between calls)
+- **Tools**:
+  - `search_products` — `query` plus optional `max_price`, `min_price`,
+    `currency`, `condition` (`new`/`used`/`refurbished`/`open_box`/`any`),
+    `retailers` (provider ids), `sort` (`relevance`/`price_low_to_high`/
+    `price_high_to_low`/`rating`), `limit` (1–30, default 10), `country`,
+    `postal_code`, `details` (adds description and feature tags)
+  - `list_retailers` — which stores this deployment can actually search, and why
+    the others cannot
+- **Resource**: `emporika://retailers` — the same roster as JSON
+
+The response is built for a model, not for a browser: every product carries the
+store, a numeric price (or no price at all — never `0`), the URL, condition,
+stock, shipping text, and `alsoAt` with the cheapest offer at each *other*
+store. `retailers.searched` names the stores the answer is limited to, and
+`retailers.failed` / `retailers.unavailable` explain every gap, so a model can
+say "the cheapest of these five stores" instead of "the cheapest".
+
+```jsonc
+// POST /api/mcp  →  tools/call search_products {"query": "cast iron skillet 12 inch", "max_price": 60}
+{
+  "status": "results",
+  "query": "cast iron skillet 12 inch",
+  "returned": 2,
+  "priceRange": { "min": 10.83, "max": 15.84, "median": 13.34, "currency": "USD" },
+  "retailers": {
+    "searched": ["Walmart", "Best Buy", "eBay", "Shopify"],
+    "failed": [],
+    "unavailable": [{ "retailer": "Amazon", "reason": "not configured on this server — its API credentials are not set" }]
+  },
+  "products": [
+    {
+      "title": "12-Inch Cast Iron Skillet with Lid Pre-Seasoned Frying Pan",
+      "price": 10.83, "currency": "USD", "retailer": "Shopify",
+      "url": "https://…", "condition": "new", "inStock": true, "shipping": "free",
+      "alsoAt": [{ "retailer": "eBay", "price": 30.99, "currency": "USD" }]
+    }
+  ]
+}
+```
+
+**Authentication is optional and off by default.** With `MCP_API_KEY` unset the
+endpoint is open (a production deployment logs a warning on first use). Set it
+and every request must carry `Authorization: Bearer <key>` (or `X-Api-Key`, or
+`?key=`); a mismatch is a `401` and never reaches a retailer. `MCP_RATE_LIMIT_PER_MINUTE`
+(default 30) caps requests per caller per minute, counted in memory per server
+instance. Note that a real MCP client spends about five requests on one search
+(`initialize`, `tools/list`, then the tool call, plus optional `resources/read`),
+so do not set the limit below that.
+
+The caller is identified by the address the edge observed
+(`X-Nf-Client-Connection-Ip` on Netlify, `X-Vercel-Forwarded-For` on Vercel,
+`CF-Connecting-IP` on Cloudflare), falling back to the **last**
+`X-Forwarded-For` hop. Measured on a local dev server: 3 requests/min with a
+fixed platform header and a rotating `X-Forwarded-For` gives `200, 200, 200,
+429, 429`, while the same rotation with *no* platform header gives five `200`s —
+so a self-hosted deployment behind a reverse proxy must set one of those headers
+(or overwrite `X-Forwarded-For`) or the limit is advisory only.
+
+Client configuration (Claude Desktop / Cursor / any MCP client with remote
+server support):
+
+```json
+{
+  "mcpServers": {
+    "emporika": {
+      "type": "http",
+      "url": "https://emporika.netlify.app/api/mcp",
+      "headers": { "Authorization": "Bearer ${MCP_API_KEY}" }
+    }
+  }
+}
+```
+
+For a stdio-only client, bridge it with `npx mcp-remote https://emporika.netlify.app/api/mcp`.
+
+Verify the whole surface against a running server with a real MCP client:
+
+```bash
+npm run dev -- --port 3000 &
+node scripts/mcp-check.mjs http://localhost:3000 "robot vacuum with a mop under $400"
+```
+
+That script asserts the handshake, both tools, at least one searchable retailer,
+the payload contract and the product shape — it is the check to re-run after any
+change on this path.
+
 ## Tech Stack
 
 - **Framework**: Next.js 16 (App Router)
@@ -175,6 +271,12 @@ EBAY_SANDBOX=false   # set true when using eBay sandbox keys
 
 # Cron auth (when set, /api/cron/rebuild-covisitation requires this as Bearer token)
 CRON_SECRET=
+
+# Remote MCP server (/api/mcp)
+# Unset MCP_API_KEY = open endpoint (a production deployment logs a warning).
+# When set, every request needs `Authorization: Bearer <key>`, `X-Api-Key`, or `?key=`.
+# MCP_API_KEY=
+# MCP_RATE_LIMIT_PER_MINUTE=30
 
 # Shopify
 SHOPIFY_CLIENT_ID=

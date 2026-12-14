@@ -22,13 +22,13 @@ Emporika is a universal shopping search engine that federates product discovery 
 | `app/` | Next.js App Router pages and API routes (`app/page.tsx` = main search UI, `app/api/*/route.ts` = route handlers) |
 | `components/` | React UI components (SearchBar, ProductCard, filters, pagination, cart, trending, PWA) |
 | `search/` | Domain core: orchestrator, planner, schemas, normalize, entity-resolution, offer-normalize, filter, ranker, errors, telemetry, providers, `attributes.ts` (brand + property/feature extraction from retailer text), plus the home-row pipeline (`product-type.ts`, `department.ts`, `diversity.ts`, `shopify-head.ts`, `bestbuy-recommendations.ts`) and personalisation (`recommendations/`) |
-| `lib/` | Retailer API clients (`bestbuy.ts`, `ebay.ts`, `target.ts`, `walmart.ts`, `shopify.ts`, `lowes.ts`), `webllm/` adapters, `learning.ts` (on-device interest profile), `events/` (behavioural event log: server store + browser tracker + recent-seed ring) |
+| `lib/mcp/` | Remote MCP server (`POST /api/mcp`): `server.ts` (tools + instructions), `search-tool.ts` (tool args → `SearchRequest`), `format.ts` (search response → model-facing JSON), `retailers.ts` (availability roster), `auth.ts` (optional API key, CORS, per-caller rate limit) |
 | `hooks/` | `useIntelligentSearch.ts`, `useMerchantCheckout.ts`, `useTargetStore.ts` |
 | `context/` | `CartContext.tsx` (client-side cart state) |
 | `types/` | Retailer-specific type definitions (`unified.ts`, `cart.ts`, etc.) |
 | `tests/search/` | Vitest suites: `schemas`, `ranker`, `entity-resolution`, `provider-selection`, `product-type`, `department`, `diversity`, `covisitation`, `bandit`, `shopify-head`, `lowes-provider` |
 | `data/` | Runtime state, git-ignored: `data/events/` (JSONL behavioural event log) |
-| `scripts/` | `diagnose-ebay.mjs` (eBay integration diagnostics), `gift-learning-check.cjs` (real-browser check of per-recipient gift learning, needs `node scripts/...` against `npm run dev -- --port 3001`), `check-local-ai-model.mjs` (real-browser check that a page load downloads no model shards and the opt-in click does), `taste-retailer-check.cjs` (real-browser + real-provider check that a thumbs-down never becomes a retailer preference and only `sources=` removes a retailer; run against a live dev server: `node scripts/taste-retailer-check.cjs [baseUrl]`), `product-attributes-check.mjs` (real-browser check that the modal prints the mined brand, the spec grid and the feature tags: `node scripts/product-attributes-check.mjs [baseUrl] [query]`), `discovered-filters-check.mjs` (real-browser check that discovered features and Shopify merchant stores reach the filter panel, the retailers row and the grid: `node scripts/discovered-filters-check.mjs [baseUrl] [query]`), `saved-search-edit-check.mjs` (real-browser + real-provider check that editing a saved search renames in place, refuses contradictory price bounds, and re-asks `/api/search` for the new query while keeping one row: `node scripts/saved-search-edit-check.mjs [baseUrl]`), `taste-duplicate-card-check.mjs` (real-browser + real-provider check that upvoting a card never paints that product twice and React logs no duplicate-key warning: `node scripts/taste-duplicate-card-check.mjs [baseUrl] [query] [cardIndexes]`), `store-pills-check.mjs` (real-browser + real-provider check that the Shopify storefront pills read as on by default, paint exactly like a federated retailer pill, isolate / shift-remove without issuing a provider search, and survive a reload: `node scripts/store-pills-check.mjs [baseUrl] [query]`), `spec-slider-check.mjs` (real-browser + real-provider check that a measurable specification renders as a two-handle slider, that a typed "at least" bound is taken literally, narrows the grid, survives a reload, is written into a tracked search, and that dragging the handle commits: `node scripts/spec-slider-check.mjs [baseUrl] [query]`), `spec-filters-check.mjs` (real-browser + real-provider check that the specifications the results state reach the filter panel as value options and dimension bounds, that a selection narrows the grid, survives a reload and stays in the URL, and that a listing whose only size is one composite text block is still filtered by the mined axis: `node scripts/spec-filters-check.mjs [baseUrl] [query]`) |
+| `scripts/` | `diagnose-ebay.mjs` (eBay integration diagnostics), `gift-learning-check.cjs` (real-browser check of per-recipient gift learning, needs `node scripts/...` against `npm run dev -- --port 3001`), `check-local-ai-model.mjs` (real-browser check that a page load downloads no model shards and the opt-in click does), `taste-retailer-check.cjs` (real-browser + real-provider check that a thumbs-down never becomes a retailer preference and only `sources=` removes a retailer; run against a live dev server: `node scripts/taste-retailer-check.cjs [baseUrl]`), `product-attributes-check.mjs` (real-browser check that the modal prints the mined brand, the spec grid and the feature tags: `node scripts/product-attributes-check.mjs [baseUrl] [query]`), `discovered-filters-check.mjs` (real-browser check that discovered features and Shopify merchant stores reach the filter panel, the retailers row and the grid: `node scripts/discovered-filters-check.mjs [baseUrl] [query]`), `saved-search-edit-check.mjs` (real-browser + real-provider check that editing a saved search renames in place, refuses contradictory price bounds, and re-asks `/api/search` for the new query while keeping one row: `node scripts/saved-search-edit-check.mjs [baseUrl]`), `taste-duplicate-card-check.mjs` (real-browser + real-provider check that upvoting a card never paints that product twice and React logs no duplicate-key warning: `node scripts/taste-duplicate-card-check.mjs [baseUrl] [query] [cardIndexes]`), `store-pills-check.mjs` (real-browser + real-provider check that the Shopify storefront pills read as on by default, paint exactly like a federated retailer pill, isolate / shift-remove without issuing a provider search, and survive a reload: `node scripts/store-pills-check.mjs [baseUrl] [query]`), `spec-slider-check.mjs` (real-browser + real-provider check that a measurable specification renders as a two-handle slider, that a typed "at least" bound is taken literally, narrows the grid, survives a reload, is written into a tracked search, and that dragging the handle commits: `node scripts/spec-slider-check.mjs [baseUrl] [query]`), `spec-filters-check.mjs` (real-browser + real-provider check that the specifications the results state reach the filter panel as value options and dimension bounds, that a selection narrows the grid, survives a reload and stays in the URL, and that a listing whose only size is one composite text block is still filtered by the mined axis: `node scripts/spec-filters-check.mjs [baseUrl] [query]`), `mcp-check.mjs` (real MCP client check of `POST /api/mcp`: handshake, both tools, a searchable retailer, the payload contract and the product shape, against a live server: `node scripts/mcp-check.mjs [baseUrl] [query]`) |
 | `public/` | Static assets, PWA icons, generated `sw.js` (git-ignored) |
 
 The `@/` import alias resolves to the repository root (see `tsconfig.json` `paths`).
@@ -216,6 +216,91 @@ A row is editable in place (`components/EditTrackedSearchDialog.tsx`, opened fro
 
 Pull-to-refresh is a bus, not a page reload: pages register their own refetch with `hooks/useRegisterRefresh.ts` (home rows, deals, explore, gift ideas, the current search) and `components/PullToRefresh.tsx`, mounted in `components/AppShell.tsx`, owns the gesture and calls them together — a reload would lose scroll position, cart state and any in-flight search. `html { overscroll-behavior-y: contain }` in `app/globals.css` keeps the browser's native pull-to-refresh from racing it.
 
+## Remote MCP server (`POST /api/mcp`)
+
+Emporika is callable by a local LLM as an MCP tool, so an assistant asked "what
+is the best price on X" can query real retailers instead of web-searching.
+`app/api/mcp/route.ts` is a thin Web-standard handler: authenticate → rate limit
+→ a **fresh `McpServer` + stateless transport per request** (`sessionIdGenerator:
+undefined`, `enableJsonResponse: true`) → `server.close()`. Stateless because a
+serverless instance shares nothing with the next request, and a search needs no
+progress stream; `GET`/`DELETE` answer 405 rather than pretending to hold a
+session.
+
+The surface is two tools and one resource. `search_products` maps tool args onto
+the **existing** `SearchRequest` (`buildSearchRequest` in `lib/mcp/search-tool.ts`)
+and runs `executeSearch` — the MCP path must never grow its own search logic, so
+every guarantee the web UI has (deterministic ranking, filters, entity
+resolution, provider timeouts) is the same one the model gets. `list_retailers`
+and `emporika://retailers` report `getAvailableProviders()` plus the reasons the
+others are missing, because a model must be able to say which stores its answer
+covers.
+
+Projection (`lib/mcp/format.ts`) is where the model-facing contract lives:
+
+- **A gap is stated, never hidden.** `retailers.searched` bounds the claim, and
+  `failed` / `unavailable` name each store that did not answer and why
+  (`errorType` translated to a sentence — `missing_credentials` is not a
+  reason a shopper understands). Both are deduped: the planner's availability
+  probe and the fetch stage can each record the same rejected credential, and a
+  model reading "Etsy — key rejected" twice cannot tell one skipped store from
+  two.
+- **No invented numbers.** A listing with no published price has no `price` key
+  (never `0`), `listPrice` appears only when strictly greater than `price`, and
+  `condition: 'unknown'` is omitted rather than asserted.
+- **`alsoAt` means other stores.** Offers from the headline's own retailer are
+  excluded (the ranker already chose between them) and each other retailer
+  contributes only its cheapest offer. Measured on live eBay data, including
+  them produced three identical "eBay / 6.78" rows for one product, which reads
+  as three competing stores.
+- **An ordering is a promise.** `preferences.providerCoverage` is 0 whenever the
+  caller asked for a sort and 1 only for relevance: coverage reorders the window
+  to reserve a slot per retailer, which under `price_low_to_high` returned
+  `9.99, 26.99, 9.99`.
+- **Money keeps its own currency.** A Shopify storefront can quote GBP or CAD
+  next to USD listings, so a paid shipping rate is rendered with the amount's
+  currency (`£9.99`, never a hardcoded `$9.99`) and `priceRange` is computed in
+  the currency most products used, naming the rest in `otherCurrencies` — pooling
+  the numbers produced a span that was arithmetically impossible in whichever
+  currency it was labelled with.
+- **A cached price is labelled.** `search/orchestrator.ts` serves the same query
+  from `defaultSearchCache` for up to `SEARCH_CACHE_TTL_MS` (5 min), so the
+  payload carries `cached: true` on `metadata.cacheHit` and the server
+  instructions tell the model to date such a price. Verified against the live dev
+  server: two identical calls, the second returned `cached: true`.
+
+The tool description is the only place a model learns the rules, so it states
+them: a price is current *as of the search*, `reasons` is the ranker's own
+justification to quote as Emporika's reasoning (not a verified fact), and a
+price is never "the cheapest" without naming the stores that answered.
+
+Auth is optional (`MCP_API_KEY` unset = open, with a one-time production
+warning) and constant-time when set; the rate limit is per caller, in memory,
+per instance — a real MCP search costs a client ~5 requests, so the default is
+30/min, not 5. The caller is the address the **edge** observed
+(`X-Nf-Client-Connection-Ip`, `X-Vercel-Forwarded-For`, `CF-Connecting-IP`),
+falling back to the last `X-Forwarded-For` hop — never the first, which the
+caller writes. Measured on a dev server with a 3/min limit: a fixed platform
+header plus a rotating `X-Forwarded-For` gives `200, 200, 200, 429, 429`, while
+the rotation with no platform header gives five `200`s, so a self-hosted reverse
+proxy must publish one of those headers or the limit is advisory. An
+authenticated caller is bucketed by its own address, not by the shared key:
+one `MCP_API_KEY` across the deployment would otherwise mean one global quota.
+CORS is answered by the route *and* by a Netlify header rule for
+`/api/mcp` (the generic `/api/*` rule does not admit `Mcp-Session-Id` /
+`MCP-Protocol-Version` / `X-Api-Key`, which would fail every browser preflight).
+`node scripts/mcp-check.mjs [baseUrl] [query]` is the real-client check to re-run
+for any change here; `tests/mcp/` covers the projection, the mapping, auth and
+the route/server envelopes in Node.
+
+**Verifying the auth path needs a second checkout, not a second port.** Next 16
+refuses two dev servers in one directory (`.next/dev/lock`), so copy the repo to
+(e.g.) `/tmp/emporika-mcp` excluding `node_modules`/`.next`/`data`, then
+`cp -al node_modules` (a *symlink* makes Turbopack panic: "Symlink node_modules
+is invalid, it points out of the filesystem root") and copy
+`data/target-precomputed.json`, whose absence breaks every route via
+`lib/target-precomputed.ts`. Start it with `MCP_API_KEY=… npx next dev --port 3001`.
+
 ## Conventions
 
 - **TypeScript strict mode** is on; avoid `any` in new code.
@@ -255,6 +340,8 @@ Pull-to-refresh is a bus, not a page reload: pages register their own refetch wi
 | `LOWES_ACCESS_TOKEN` | Lowe's Product Catalog API | required for Lowe's search; sent as `Authorization: Bearer`. Lowe's issues this JWT itself — a self-made JWT is rejected with `No mandatory 'iss' in claims` |
 | `LOWES_API_BASE` / `LOWES_STORE_NUMBER` / `LOWES_ZIP` | Lowe's gateway/store context | optional; base defaults to `https://apis-b2b.lowes.com/lowesx-marketplace-gateway/api/v1`; without store/zip Lowe's answers national pricing and `unknown` availability |
 | `CRON_SECRET` | Cron route auth | `/api/cron/rebuild-covisitation` requires `Authorization: Bearer <CRON_SECRET>` when set |
+| `MCP_API_KEY` | `/api/mcp` auth | optional; unset = open endpoint (production logs a one-time warning). Set = every request needs `Authorization: Bearer <key>`, `X-Api-Key`, or `?key=`, compared with `timingSafeEqual` |
+| `MCP_RATE_LIMIT_PER_MINUTE` | `/api/mcp` rate limit | optional; default 30 per caller per minute, in-memory per server instance. One MCP search costs a client ~5 requests, so keep it above that |
 | `SHOPIFY_CLIENT_ID` / `SHOPIFY_CLIENT_SECRET` | Shopify MCP auth | server-side only |
 | `SHOPIFY_BUYER_TOKEN` | Buyer-linked JWT for personalized Shopify catalog + checkout auto-discounts | optional; server-side only; preferred over client credentials when set |
 | `SHOPIFY_AGENT_PROFILE` | Shopify agent profile | fetched during MCP negotiation |
