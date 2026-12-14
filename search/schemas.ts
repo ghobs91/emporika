@@ -7,7 +7,12 @@ import { sanitizeVector } from '@/lib/taste/ledger';
 
 // ── Helpers ────────────────────────────────────────────────────────────
 
-const PROVIDER_IDS = [
+/**
+ * Every retailer the pipeline knows about, in display order. Exported because
+ * the MCP tool surface offers them as an enum and must not keep a second copy
+ * that drifts from the schema the API validates against.
+ */
+export const PROVIDER_IDS = [
   'walmart', 'bestbuy', 'target', 'ebay', 'shopify',
   'etsy', 'amazon', 'lowes', 'backmarket',
 ] as const;

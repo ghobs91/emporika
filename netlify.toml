@@ -11,6 +11,19 @@
     Access-Control-Allow-Methods = "GET, POST, OPTIONS"
     Access-Control-Allow-Headers = "Content-Type"
 
+[[headers]]
+  for = "/api/mcp"
+  [headers.values]
+    Access-Control-Allow-Origin = "*"
+    Access-Control-Allow-Methods = "POST, GET, DELETE, OPTIONS"
+    # MCP clients send the protocol header and, on a streamed reconnect, the
+    # last event id; a browser-side client also sends the key as X-Api-Key.
+    # The generic /api/* rule below does not include these, and a preflight that
+    # drops them makes the endpoint unreachable from any browser-hosted model.
+    Access-Control-Allow-Headers = "Authorization, Content-Type, Accept, Mcp-Session-Id, MCP-Protocol-Version, Last-Event-ID, X-Api-Key"
+    Access-Control-Expose-Headers = "Mcp-Session-Id, MCP-Protocol-Version, Retry-After, RateLimit-Limit, RateLimit-Remaining"
+    Access-Control-Max-Age = "86400"
+
 # UCP agent profile — fetched by Shopify during negotiation; cache-friendly
 # Served at two URLs with identical content (source: lib/ucp/profile.ts):
 # /ucp-agent-profile.json (static) and /.well-known/ucp (discovery route)
