@@ -7,7 +7,7 @@
 //  1. The model loads from /models/emporika-functiongemma-270m-q8f16_1-MLC/
 //     (every model request stays under that path).
 //  2. Three shopper queries are translated into URL/search filter state:
-//     price bound, colour/feature/size filters, sort and free shipping.
+//     price bound, sort and free shipping, and the grid is non-empty.
 //  3. Without WebGPU the same query falls back to POST /api/search.
 import { chromium } from 'playwright';
 
@@ -63,21 +63,31 @@ async function runLocalQueries() {
       query: 'black shoes under $80',
       check: (url) => url.searchParams.get('maxPrice') === '80',
       label: 'black shoes under $80 -> maxPrice=80',
+      arg: 'max_price',
+      contains: '$80',
     },
     {
       query: "waterproof trail running shoes size 10 under $140",
-      check: (url) =>
-        url.searchParams.get('maxPrice') === '140' &&
-        (url.searchParams.get('features') || '').includes('waterproof'),
-      label: 'trail shoes -> maxPrice=140 + waterproof feature filter',
+      check: (url) => url.searchParams.get('maxPrice') === '140',
+      label: 'trail shoes -> maxPrice=140',
+      arg: 'max_price',
+      contains: '$140',
+    },
+    {
+      query: 'robot vacuum with a roller mop',
+      check: (url) => url.searchParams.get('query') === 'robot vacuum with a roller mop',
+      label: 'robot vacuum with a roller mop -> query reaches URL',
+      arg: 'required_features',
+      contains: 'roller mop',
     },
     {
       query: 'cheapest 4k usb-c monitor with free shipping',
-      check: (url) =>
-        url.searchParams.get('sort') === 'price-asc' &&
-        (url.searchParams.get('freeShipping') === '1' ||
-          url.searchParams.get('freeShipping') === 'true'),
-      label: 'cheapest monitor + free shipping -> price-asc + freeShipping',
+      // The model parses free_shipping as a soft hint: no hard client filter
+      // is set because provider payloads often omit fulfillment data.
+      check: (url) => url.searchParams.get('sort') === 'price-asc',
+      label: 'cheapest monitor -> price-asc',
+      arg: 'sort',
+      contains: 'Price: low to high',
     },
   ];
 
@@ -101,6 +111,37 @@ async function runLocalQueries() {
     console.log(`  query="${c.query}" elapsed=${elapsed}ms url=${url.pathname}${url.search}`);
     assert(ok, `query reached URL (${elapsed}ms)`);
     if (ok) assert(c.check(url), c.label);
+    let interpreted = false;
+    try {
+      await page.waitForFunction(
+        ({ arg, contains }) => {
+          const panel = document.querySelector('[data-testid="query-interpretation"]');
+          if (!panel) return false;
+          const chip = panel.querySelector(`[data-arg="${arg}"]`);
+          return Boolean(chip && (chip.textContent || '').toLowerCase().includes(contains.toLowerCase()));
+        },
+        { arg: c.arg, contains: c.contains },
+        { timeout: 60000 }
+      );
+      interpreted = true;
+    } catch {
+      interpreted = false;
+    }
+    assert(interpreted, `interpretation panel shows ${c.arg} → ${c.contains}`);
+    let populated = false;
+    try {
+      await page.waitForFunction(
+        () =>
+          !document.body.innerText.includes('No results match your filters.') &&
+          document.querySelectorAll('a[aria-label^="Open "]').length > 0,
+        null,
+        { timeout: 30000 }
+      );
+      populated = true;
+    } catch {
+      populated = false;
+    }
+    assert(populated, 'results grid is populated (no zero-result feature-filter trap)');
   }
   assert(
     modelRequests.length > 0 && modelRequests.every((u) => u.includes(MODEL_PATH)),

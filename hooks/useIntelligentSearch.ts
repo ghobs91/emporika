@@ -336,6 +336,9 @@ export function useIntelligentSearch() {
       streaming: false,
       query,
       response: null,
+      // A new query starts with no interpretation visible; the local parser
+      // below fills this in once Gemma returns a validated tool call.
+      parsedQuery: null,
     }));
 
     // ── Local FunctionGemma query parser (best-effort, fallback-safe) ──
@@ -382,6 +385,10 @@ export function useIntelligentSearch() {
           source: 'functiongemma',
         },
       }));
+    } else {
+      // Fallback path: no FunctionGemma call was produced, so don't leave the
+      // previous query's interpretation on screen.
+      setState(s => ({ ...s, parsedQuery: null }));
     }
 
     // Fold deterministic learned signals (e.g. repeatedly chosen brands) under

@@ -488,8 +488,6 @@ export function toolCallToPreferences(
     ...(args.currency ? { currency: args.currency } : {}),
   };
   const hasBudget = Object.keys(budget).length > 0;
-  const hasStrictFeature =
-    Boolean(args.required_features?.length) || Boolean(args.color) || Boolean(args.size);
 
   return {
     ...(hasBudget ? { budget } : {}),
@@ -506,26 +504,32 @@ export function toolCallToPreferences(
       : options?.maxResults !== undefined
         ? { maxResults: options.maxResults }
         : {}),
-    ...(hasStrictFeature ? { strictness: 'strict' as const } : {}),
     providerCoverage:
       options?.providerCoverage ??
       (args.sort && args.sort !== 'relevance' ? 0 : 1),
   };
 }
 
-/** Sidebar filters derived from parsed arguments (for URL state / grid). */
+/**
+ * Sidebar filters derived from parsed arguments (for URL state / grid).
+ *
+ * Only structured fields the normalized payload reliably carries reach
+ * ProductFilters. `required_features`, `color` and `size` stay in the
+ * SearchPlan's hardFilters/ranking: they are free-text model hints, while
+ * ProductFilters.features are exact payload-mined tags. `min_rating` and
+ * `free_shipping` are likewise left out: most provider payloads omit rating
+ * and fulfillment data, and an exact client filter over unknown data empties
+ * the grid (e.g. a 4k monitor search with 93 results but no freeShipping
+ * flags). The model stays deliberately conservative when data is missing.
+ */
 export function toolCallToProductFilters(args: SearchProductsArgs): ProductFilters {
   const filters: ProductFilters = {};
   if (args.min_price !== undefined) filters.minPrice = args.min_price;
   if (args.max_price !== undefined) filters.maxPrice = args.max_price;
-  if (args.min_rating !== undefined) filters.minRating = args.min_rating;
-  if (args.free_shipping) filters.freeShipping = true;
   if (args.brands?.length) filters.brands = args.brands;
   if (args.condition && args.condition !== 'any') {
     filters.conditions = [args.condition];
   }
-  const features = planFeatures(args);
-  if (features.length) filters.features = features;
   return filters;
 }
 

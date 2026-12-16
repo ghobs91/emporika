@@ -124,18 +124,23 @@ describe('FunctionGemma tool parser', () => {
     const prefs = toolCallToPreferences(args);
     expect(prefs.budget).toEqual({ max: 140 });
     expect(prefs.maxResults).toBe(5);
-    expect(prefs.strictness).toBe('strict');
+    // Model hints like required_features/free_shipping must not turn missing
+    // payload data into a strict zero-result gate.
+    expect(prefs.strictness).toBeUndefined();
     expect(prefs.providerCoverage).toBe(0);
     expect(prefs.includedProviders).toEqual(['walmart', 'ebay']);
     expect(prefs.taste).toBeUndefined();
 
     const filters = toolCallToProductFilters(args);
-    expect(filters).toMatchObject({
-      maxPrice: 140,
-      minRating: 4,
-      freeShipping: true,
-      features: ['waterproof', 'black', '10'],
-    });
+    expect(filters).toMatchObject({ maxPrice: 140 });
+    // Model feature hints are free text for the server plan/ranker, not exact
+    // payload-mined feature tags. Copying them into URL features ("robot
+    // vacuum", "roller mop") empties the client grid.
+    expect(filters.features).toBeUndefined();
+    // Rating/shipping are frequently absent from normalized offers; mapping
+    // them into exact client filters would empty an otherwise populated grid.
+    expect(filters.minRating).toBeUndefined();
+    expect(filters.freeShipping).toBeUndefined();
 
     const request = toolCallToSearchRequest(args, {
       destination: { country: 'US' },

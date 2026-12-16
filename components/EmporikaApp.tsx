@@ -20,6 +20,7 @@ import CartSummarySection from '@/components/CartSummarySection';
 import TrackedSearches from '@/components/TrackedSearches';
 import TrackSearchButton from '@/components/TrackSearchButton';
 import LocalAIButton from '@/components/LocalAIButton';
+import QueryInterpretation from '@/components/QueryInterpretation';
 import { UnifiedProduct, RetailerSource, ProviderStatus } from '@/types/unified';
 import { ShoppingBag, SlidersHorizontal } from 'lucide-react';
 import { useTargetStore } from '@/hooks/useTargetStore';
@@ -796,6 +797,16 @@ export default function EmporikaApp() {
 
             {/* Results area */}
             <div className="flex-1 min-w-0">
+              {aiState.parsedQuery &&
+                aiState.parsedQuery.query === searchQuery &&
+                aiState.parsedQuery.tool === 'search_products' && (
+                  <QueryInterpretation
+                    original={aiState.parsedQuery.query}
+                    args={aiState.parsedQuery.arguments}
+                    elapsedMs={aiState.parsedQuery.elapsedMs}
+                    tool={aiState.parsedQuery.tool}
+                  />
+                )}
               {!isLoading && (
                 <div className="mb-6">
                   {!aiState.aiEnabled && (
