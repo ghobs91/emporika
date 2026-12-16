@@ -1,9 +1,9 @@
 // ── Real WebLLM adapter ─────────────────────────────────────────────────
 //
-// Spawns the dedicated Web Worker that runs the fine-tuned FunctionGemma
-// 270M query parser with @mlc-ai/web-llm on WebGPU. The worker only loads the
-// local model from `/models/emporika-functiongemma-270m-q8f16_1-MLC/` and
-// performs raw completions; validation and dispatch stay on the main thread.
+// Spawns the dedicated Web Worker that runs the Qwen3 0.6B ONNX query
+// parser through Transformers.js on WebGPU. The worker downloads/caches the
+// Hugging Face model and performs tool-call generation; validation and
+// dispatch stay on the main thread.
 
 import type {
   WebLLMAdapter,
@@ -17,11 +17,11 @@ import type {
   ResultExplanationInput,
   SearchExplanation,
 } from '@/search/types';
-import { FUNCTIONGEMMA_MODEL_ID } from './functiongemma';
+import { QWEN_MODEL_ID } from './types';
 
 type WorkerMessage =
-  | { type: 'init'; modelId: string; modelBaseUrl?: string }
-  | { type: 'parse'; id: number; prompt: string; maxTokens?: number }
+  | { type: 'init'; modelId: string }
+  | { type: 'parse'; id: number; query: string; maxTokens?: number }
   | { type: 'abort'; id: number };
 
 type WorkerResponse =
@@ -75,7 +75,7 @@ export class RealWebLLMAdapter implements WebLLMAdapter {
   }): Promise<void> {
     if (this.worker && this.state === 'ready') return;
 
-    const modelId = options?.preferredModel || FUNCTIONGEMMA_MODEL_ID;
+    const modelId = options?.preferredModel || QWEN_MODEL_ID;
 
     if (!RealWebLLMAdapter.isSupported()) {
       this.state = 'error';
@@ -177,7 +177,7 @@ export class RealWebLLMAdapter implements WebLLMAdapter {
     }
   }
 
-  async parseQuery(prompt: string, signal?: AbortSignal): Promise<WebLLMParseResult> {
+  async parseQuery(query: string, signal?: AbortSignal): Promise<WebLLMParseResult> {
     if (!this.worker || this.state !== 'ready') {
       throw new Error('Local model is not ready');
     }
@@ -185,7 +185,7 @@ export class RealWebLLMAdapter implements WebLLMAdapter {
     return new Promise<WebLLMParseResult>((resolve, reject) => {
       const id = ++this.nextId;
       this.pendingRequests.set(id, { resolve, reject });
-      this.worker!.postMessage({ type: 'parse', id, prompt } satisfies WorkerMessage);
+      this.worker!.postMessage({ type: 'parse', id, query } satisfies WorkerMessage);
 
       if (!signal) return;
       if (signal.aborted) {

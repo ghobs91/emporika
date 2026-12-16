@@ -4,10 +4,10 @@
 // real adapter when the browser has WebGPU and the mock adapter otherwise, so
 // everything degrades to the deterministic planner.
 //
-// The model is the fine-tuned FunctionGemma 270M parser (~280 MB q8f16_1), so
-// loading it is gated by `localAIPolicy` (see ./capability.ts): page load only
-// warms weights that are already cached, and the download needs an explicit
-// user action. Its only runtime job is natural language -> validated tool call.
+// The local model is Qwen3 0.6B (q4f16 ONNX, ~570 MB), so loading it is
+// gated by `localAIPolicy` (see ./capability.ts): page load only warms weights
+// that are already cached, and the download needs an explicit user action.
+// Its only runtime job is natural language -> validated tool call.
 
 import type { WebLLMAdapter, WebLLMStatus, WebLLMModelConfig } from './types';
 import type { SearchPlan, LocalPlannerInput, ResultExplanationInput, SearchExplanation } from '@/search/types';
@@ -17,7 +17,6 @@ import { getDefaultModelConfig } from './types';
 import { createFallbackPlan } from '@/search/planner';
 import { localAIPolicy, readDeviceSignals } from './capability';
 import type { LocalAIPolicy } from './capability';
-import { buildFunctionGemmaPrompt } from './functiongemma-prompt';
 import {
   parseFunctionGemmaOutput,
   type FunctionGemmaToolCall,
@@ -152,7 +151,7 @@ class WebLLMClient {
   }
 
   /**
-   * Parse a shopper query into a validated FunctionGemma tool call on the
+   * Parse a shopper query into a validated tool call on the
    * local model. Returns null whenever the model is not ready/WebGPU is
    * unavailable or output fails schema validation — callers then use the
    * existing server-side search path unchanged.
@@ -174,13 +173,18 @@ class WebLLMClient {
     const timer = setTimeout(() => controller.abort(), PARSE_TIMEOUT_MS);
 
     try {
-      const response = await this.adapter.parseQuery(
-        buildFunctionGemmaPrompt(trimmed),
-        controller.signal
-      );
-      const call = parseFunctionGemmaOutput(response.text);
-      console.debug('[functiongemma] inference', { query: trimmed, elapsedMs: response.elapsedMs, call, raw: response.text });
-      if (!call) return null;
+      const response = await this.adapter.parseQuery(trimmed, controller.signal);
+      const parsedCall = parseFunctionGemmaOutput(response.text);
+      if (!parsedCall) return null;
+      const call: FunctionGemmaToolCall =
+        parsedCall.tool === 'search_products' &&
+        !parsedCall.arguments.sort &&
+        /\b(?:cheapest|lowest\s+price|lowest|best\s+price)\b/i.test(trimmed)
+          ? {
+              ...parsedCall,
+              arguments: { ...parsedCall.arguments, sort: 'price_low_to_high' },
+            }
+          : parsedCall;
       const result: LocalQueryParse = {
         query: trimmed,
         call,

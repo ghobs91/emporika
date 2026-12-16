@@ -1,8 +1,8 @@
 // ── Local AI capability policy ──────────────────────────────────────────
 //
-// Loading the on-device model is not free: `Qwen3-1.7B-q4f16_1-MLC` writes
-// ~0.9 GB into Cache Storage (measured: 934.2 MB across 32 shards) and then
-// holds the weights in GPU memory. Doing that on page load is what Safari
+// Loading the on-device model is not free: the Qwen3 0.6B ONNX weights are
+// ~570 MB in Cache Storage and then held in GPU memory. Doing that on page
+// load is what Safari
 // answered with "A problem repeatedly occurred" on an iPhone, so the policy
 // lives here as a pure function:
 //
@@ -12,6 +12,8 @@
 //
 // Keeping it pure means the matrix is unit-testable without WebGPU, a cache,
 // or a browser.
+
+import { QWEN_MODEL_ID } from './types';
 
 /** Everything the policy needs, read from the device in `readDeviceSignals`. */
 export interface DeviceSignals {
@@ -31,7 +33,7 @@ export type LocalAIReason =
   | 'webgpu'
   /** Known not to fit in this browser's memory budget. */
   | 'memory'
-  /** Data saver is on: a ~0.9 GB download is not offered. */
+  /** Data saver is on: an ~570 MB download is not offered. */
   | 'data-saver'
   /** Downloadable, but only after the shopper asks for it. */
   | 'download-needed';
@@ -76,23 +78,33 @@ export function localAIPolicy(signals: DeviceSignals): LocalAIPolicy {
   return { ...signals, supported: true, autoWarm: false, offerDownload: true, reason: 'download-needed' };
 }
 
-/** Cache Storage name WebLLM uses for model shards. */
+/** Cache Storage name Transformers.js uses for downloaded model files. */
+export const TRANSFORMERS_MODEL_CACHE = 'transformers-cache';
+/** Legacy WebLLM cache name retained for older tests/callers. */
 export const WEBLLM_MODEL_CACHE = 'webllm/model';
 
-/** True when the model weights are already on disk (no network needed). */
-export async function isModelCached(): Promise<boolean> {
+/** True when the local model weights are already on disk (no network needed). */
+export async function isModelCached(modelId: string = QWEN_MODEL_ID): Promise<boolean> {
   if (typeof caches === 'undefined') return false;
   try {
-    if (!(await caches.has(WEBLLM_MODEL_CACHE))) return false;
-    const cache = await caches.open(WEBLLM_MODEL_CACHE);
-    return (await cache.keys()).length > 0;
+    if (!(await caches.has(TRANSFORMERS_MODEL_CACHE))) return false;
+    const cache = await caches.open(TRANSFORMERS_MODEL_CACHE);
+    const keys = await cache.keys();
+    const modelSlug = modelId.split('/').pop() ?? modelId;
+    return keys.some((request) => {
+      const url = request.url;
+      return (
+        /(?:^|[/?&])[^/]*\.onnx(?:[?#]|$)/i.test(url) &&
+        (url.includes(modelId) || url.includes(modelSlug))
+      );
+    });
   } catch {
     return false;
   }
 }
 
 /** Read the device signals this policy needs. Browser-only. */
-export async function readDeviceSignals(): Promise<DeviceSignals> {
+export async function readDeviceSignals(modelId: string = QWEN_MODEL_ID): Promise<DeviceSignals> {
   const nav = typeof navigator === 'undefined' ? null : (navigator as Navigator & {
     gpu?: { requestAdapter?: unknown };
     connection?: { saveData?: boolean };
@@ -106,5 +118,5 @@ export async function readDeviceSignals(): Promise<DeviceSignals> {
   );
   const saveData = nav?.connection?.saveData === true;
 
-  return { hasWebGPU, isIosLike, saveData, modelCached: await isModelCached() };
+  return { hasWebGPU, isIosLike, saveData, modelCached: await isModelCached(modelId) };
 }

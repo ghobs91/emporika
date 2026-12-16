@@ -63,7 +63,7 @@ export interface IntelligentSearchState {
   };
   aiEnabled: boolean;
   /**
-   * Structured tool call produced by the local FunctionGemma parser for the
+   * Structured tool call produced by the local Qwen parser for the
    * current request, when one was used. Null means the existing deterministic
    * server planner handled the search (no WebGPU / model not ready / fallback).
    */
@@ -72,10 +72,10 @@ export interface IntelligentSearchState {
     tool: FunctionGemmaToolCall['tool'];
     arguments: Record<string, unknown>;
     elapsedMs: number;
-    source: 'functiongemma';
+    source: 'qwen';
   } | null;
   /**
-   * What this device may do with the ~280 MB on-device model. `null` until
+   * What this device may do with the ~570 MB on-device model. `null` until
    * the first capability probe resolves.
    */
   localAI: LocalAIPolicy | null;
@@ -337,11 +337,11 @@ export function useIntelligentSearch() {
       query,
       response: null,
       // A new query starts with no interpretation visible; the local parser
-      // below fills this in once Gemma returns a validated tool call.
+      // below fills this in once Qwen returns a validated tool call.
       parsedQuery: null,
     }));
 
-    // ── Local FunctionGemma query parser (best-effort, fallback-safe) ──
+    // ── Local Qwen query parser (best-effort, fallback-safe) ──
     // Runs only when the model is already loaded/ready; when WebGPU is absent
     // or the model is still downloading this returns null immediately and the
     // existing server-side planner handles the query unchanged.
@@ -382,11 +382,11 @@ export function useIntelligentSearch() {
               ? (parsedCall.arguments as unknown as Record<string, unknown>)
               : {},
           elapsedMs: localParse.elapsedMs,
-          source: 'functiongemma',
+          source: 'qwen',
         },
       }));
     } else {
-      // Fallback path: no FunctionGemma call was produced, so don't leave the
+      // Fallback path: no local tool call was produced, so don't leave the
       // previous query's interpretation on screen.
       setState(s => ({ ...s, parsedQuery: null }));
     }

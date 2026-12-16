@@ -26,7 +26,7 @@ export interface WebLLMStatus {
   error?: string;
 }
 
-/** Result of one raw FunctionGemma completion in the browser worker. */
+/** Result of one raw local-model completion in the browser worker. */
 export interface WebLLMParseResult {
   text: string;
   elapsedMs: number;
@@ -46,10 +46,10 @@ export interface WebLLMAdapter {
   }): Promise<void>;
 
   /**
-   * Run the FunctionGemma query parser on a rendered prompt and return the
-   * raw tool-call text plus how long inference took.
+   * Run the local query parser on a shopper query and return the raw
+   * tool-call text plus how long inference took.
    */
-  parseQuery(prompt: string, signal?: AbortSignal): Promise<WebLLMParseResult>;
+  parseQuery(query: string, signal?: AbortSignal): Promise<WebLLMParseResult>;
 
   /** Generate a SearchPlan from a natural-language query. */
   createSearchPlan(
@@ -64,18 +64,17 @@ export interface WebLLMAdapter {
   ): Promise<{ source: 'webllm'; explanation: SearchExplanation }>;
 }
 
+export const QWEN_MODEL_ID = 'onnx-community/Qwen3-0.6B-ONNX';
+
 /** Default model configuration (overridable via env vars). */
 export function getDefaultModelConfig(): WebLLMModelConfig {
   return {
     defaultModel:
-      process.env.NEXT_PUBLIC_WEBLLM_DEFAULT_MODEL ||
-      'emporika-functiongemma-270m-q8f16_1-MLC',
+      process.env.NEXT_PUBLIC_WEBLLM_DEFAULT_MODEL || QWEN_MODEL_ID,
     lowMemoryModel:
-      process.env.NEXT_PUBLIC_WEBLLM_LOW_MEMORY_MODEL ||
-      'emporika-functiongemma-270m-q8f16_1-MLC',
+      process.env.NEXT_PUBLIC_WEBLLM_LOW_MEMORY_MODEL || QWEN_MODEL_ID,
     enhancedModel:
-      process.env.NEXT_PUBLIC_WEBLLM_ENHANCED_MODEL ||
-      'emporika-functiongemma-270m-q8f16_1-MLC',
+      process.env.NEXT_PUBLIC_WEBLLM_ENHANCED_MODEL || QWEN_MODEL_ID,
     enabled: process.env.NEXT_PUBLIC_WEBLLM_ENABLED !== 'false',
   };
 }

@@ -2,16 +2,16 @@
 
 // ── On-device AI opt-in ─────────────────────────────────────────────────
 //
-// The local model is the fine-tuned FunctionGemma 270M query parser (~280 MB
-// in q8f16_1 WebLLM format). It used to ship a ~0.9 GB general model that
-// downloaded itself a second after paint (the Safari iOS crash); now the
-// download only starts from this control, and is not offered where it cannot fit.
+// The local model is Qwen3 0.6B (~570 MB q4f16 ONNX) used as the query
+// parser. It used to ship a ~0.9 GB general model that downloaded itself a
+// second after paint (the Safari iOS crash); now the download only starts
+// from this control, and is not offered where it cannot fit.
 
 import { Brain, Loader2 } from 'lucide-react';
 import type { LocalAIPolicy } from '@/lib/webllm/capability';
 
-/** Approximate browser download for the quantized 270M model. */
-const DOWNLOAD_LABEL = '≈280 MB';
+/** Approximate browser download for the quantized Qwen3 0.6B model. */
+const DOWNLOAD_LABEL = '≈570 MB';
 
 interface LocalAIButtonProps {
   policy: LocalAIPolicy | null;

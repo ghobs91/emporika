@@ -1,6 +1,20 @@
-// ── FunctionGemma tool-call parsing & Emporika dispatch ────────────────
+// ── Local model tool-call parsing & Emporika dispatch ──────────────────
 //
-// The fine-tuned FunctionGemma model emits raw FunctionGemma function calls:
+// Supports the Qwen3 JSON tool-call syntax, Qwen3.5 XML tool-call syntax,
+// and the legacy FunctionGemma syntax:
+//
+//   <tool_call>
+//   {"name":"search_products","arguments":{"query":"running shoes","max_price":100}}
+//   </tool_call>
+//
+//   <tool_call>
+//   <function=search_products>
+//   <parameter=query>running shoes</parameter>
+//   <parameter=max_price>100</parameter>
+//   </function>
+//   </tool_call>
+//
+// Legacy FunctionGemma syntax remains supported for tests/training artifacts:
 //
 //   <start_function_call>call:search_products{max_price:100,query:<escape>running shoes<escape>}<end_function_call>
 //
@@ -23,6 +37,16 @@ import type {
 import type { ProductFilters } from '@/lib/filters';
 
 export const FUNCTIONGEMMA_MODEL_ID = 'emporika-functiongemma-270m-q8f16_1-MLC';
+
+const QWEN_ARRAY_ARGS = new Set([
+  'retailers',
+  'brands',
+  'exclude_brands',
+  'required_features',
+  'exclusions',
+]);
+const QWEN_NUMBER_ARGS = new Set(['min_price', 'max_price', 'min_rating', 'limit']);
+const QWEN_BOOLEAN_ARGS = new Set(['details', 'free_shipping']);
 
 const CURRENCIES = ['USD', 'EUR', 'GBP', 'CAD', 'AUD', 'JPY'] as const;
 const CONDITIONS = ['new', 'used', 'refurbished', 'open_box', 'any'] as const;
@@ -301,17 +325,145 @@ export function extractFunctionCalls(raw: string): ParsedFunctionCall[] {
   return calls;
 }
 
-/** Parse a JSON/OpenAI-style tool_calls payload as a fallback. */
-export function extractJsonToolCalls(raw: string): ParsedFunctionCall[] {
+/**
+ * Coerce a Qwen XML parameter value to the type declared by the tool schema.
+ * The Qwen template emits scalar values verbatim and sequences as JSON.
+ */
+function coerceQwenValue(key: string, raw: string): unknown {
   const trimmed = raw.trim();
-  if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) return [];
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(trimmed);
-  } catch {
-    return [];
+  if (QWEN_ARRAY_ARGS.has(key)) {
+    if (trimmed.startsWith('[')) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (Array.isArray(parsed)) {
+          return parsed
+            .filter((item) => item !== undefined && item !== null)
+            .map((item) => (typeof item === 'string' ? item.trim() : item));
+        }
+      } catch {
+        // Fall through to a plain list split.
+      }
+    }
+    return trimmed
+      .split(/[\n,]+/)
+      .map((item) => item.trim().replace(/^["']|["']$/g, ''))
+      .filter(Boolean);
+  }
+  if (QWEN_NUMBER_ARGS.has(key)) {
+    const value = Number(trimmed);
+    return Number.isFinite(value) ? value : trimmed;
+  }
+  if (QWEN_BOOLEAN_ARGS.has(key)) {
+    if (/^true$/i.test(trimmed)) return true;
+    if (/^false$/i.test(trimmed)) return false;
+    return trimmed;
+  }
+  if (
+    (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+    (trimmed.startsWith("'") && trimmed.endsWith("'"))
+  ) {
+    try {
+      const parsed = trimmed.startsWith('"') ? JSON.parse(trimmed) : trimmed.slice(1, -1);
+      if (typeof parsed === 'string') return parsed;
+    } catch {
+      return trimmed.slice(1, -1);
+    }
+  }
+  return trimmed;
+}
+
+/**
+ * Extract Qwen3.5 function calls:
+ *   <tool_call><function=name><parameter=key>value</parameter></function></tool_call>
+ * Tolerates a missing closing </tool_call> / </function> marker.
+ */
+export function extractQwenToolCalls(raw: string): ParsedFunctionCall[] {
+  const calls: ParsedFunctionCall[] = [];
+  const startMarker = '<tool_call>';
+  const endMarker = '</tool_call>';
+  let searchFrom = 0;
+
+  while (true) {
+    const start = raw.indexOf(startMarker, searchFrom);
+    if (start === -1) break;
+    const afterStart = start + startMarker.length;
+    const end = raw.indexOf(endMarker, afterStart);
+    const segment = end === -1 ? raw.slice(afterStart) : raw.slice(afterStart, end);
+
+    const fnStart = segment.indexOf('<function=');
+    if (fnStart !== -1) {
+      const fnStartEnd = segment.indexOf('>', fnStart);
+      if (fnStartEnd !== -1) {
+        const name = segment.slice(fnStart + '<function='.length, fnStartEnd).trim();
+        const afterFn = segment.slice(fnStartEnd + 1);
+        const fnEnd = afterFn.indexOf('</function>');
+        const body = fnEnd === -1 ? afterFn : afterFn.slice(0, fnEnd);
+        const args: Record<string, unknown> = {};
+        const paramRe = /<parameter=([A-Za-z_][A-Za-z0-9_]*)>([\s\S]*?)<\/parameter>/g;
+        let match: RegExpExecArray | null;
+        while ((match = paramRe.exec(body)) !== null) {
+          const key = match[1];
+          const value = match[2];
+          if (value.trim() === '' || value.trim() === 'null') continue;
+          args[key] = coerceQwenValue(key, value);
+        }
+        if (name) calls.push({ name, arguments: args });
+      }
+    }
+
+    searchFrom = end === -1 ? raw.length : end + endMarker.length;
   }
 
+  return calls;
+}
+
+/** Remove null/empty arguments and schema-invalid no-op defaults Qwen emits. */
+function normalizeToolArguments(raw: unknown): unknown {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw;
+  const normalized: Record<string, unknown> = {};
+
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (value === undefined || value === null) continue;
+
+    if (Array.isArray(value)) {
+      const items = value
+        .filter((item) => item !== undefined && item !== null)
+        .map((item) => (typeof item === 'string' ? item.trim() : item))
+        .filter((item) => item !== '');
+      if (items.length === 0) continue;
+      normalized[key] = items.every((item): item is string => typeof item === 'string')
+        ? Array.from(new Set(items))
+        : items;
+      continue;
+    }
+
+    if (typeof value === 'string') {
+      const trimmed = value.trim();
+      if (!trimmed) continue;
+      if (QWEN_NUMBER_ARGS.has(key) && Number.isFinite(Number(trimmed))) {
+        normalized[key] = Number(trimmed);
+      } else if (QWEN_BOOLEAN_ARGS.has(key) && /^(?:true|false)$/i.test(trimmed)) {
+        normalized[key] = /^true$/i.test(trimmed);
+      } else {
+        normalized[key] = trimmed;
+      }
+      continue;
+    }
+
+    normalized[key] = value;
+  }
+
+  if (normalized.condition === 'any') delete normalized.condition;
+  for (const key of QWEN_NUMBER_ARGS) {
+    if (normalized[key] === 0) delete normalized[key];
+  }
+  if (normalized.free_shipping === false) delete normalized.free_shipping;
+  if (normalized.details === false) delete normalized.details;
+  if (normalized.sort === 'relevance') delete normalized.sort;
+  return normalized;
+}
+
+function jsonPayloadToToolCalls(parsed: unknown): ParsedFunctionCall[] {
   const candidates: unknown[] = [];
   if (Array.isArray(parsed)) candidates.push(...parsed);
   else if (parsed && typeof parsed === 'object') {
@@ -343,10 +495,71 @@ export function extractJsonToolCalls(raw: string): ParsedFunctionCall[] {
   return calls;
 }
 
+/** Balanced JSON object snippets, so `<tool_call>{...}</tool_call>` parses too. */
+function extractJsonObjectSnippets(raw: string): string[] {
+  const snippets: string[] = [];
+  let index = 0;
+  while (index < raw.length) {
+    const start = raw.indexOf('{', index);
+    if (start === -1) break;
+    let depth = 0;
+    let inString = false;
+    let escaped = false;
+    let end = -1;
+    for (let cursor = start; cursor < raw.length; cursor += 1) {
+      const ch = raw[cursor];
+      if (inString) {
+        if (escaped) escaped = false;
+        else if (ch === '\\') escaped = true;
+        else if (ch === '"') inString = false;
+        continue;
+      }
+      if (ch === '"') inString = true;
+      else if (ch === '{') depth += 1;
+      else if (ch === '}') {
+        depth -= 1;
+        if (depth === 0) {
+          end = cursor;
+          break;
+        }
+      }
+    }
+    if (end === -1) {
+      index = start + 1;
+    } else {
+      snippets.push(raw.slice(start, end + 1));
+      index = end + 1;
+    }
+  }
+  return snippets;
+}
+
+/** Parse a JSON/OpenAI/Qwen-style tool call payload (raw or inside tags). */
+export function extractJsonToolCalls(raw: string): ParsedFunctionCall[] {
+  const trimmed = raw.trim();
+  if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+    try {
+      return jsonPayloadToToolCalls(JSON.parse(trimmed));
+    } catch {
+      // Fall through to scanning wrapped JSON below.
+    }
+  }
+
+  const calls: ParsedFunctionCall[] = [];
+  for (const snippet of extractJsonObjectSnippets(raw)) {
+    try {
+      calls.push(...jsonPayloadToToolCalls(JSON.parse(snippet)));
+    } catch {
+      // Not JSON — ignore this snippet.
+    }
+  }
+  return calls;
+}
+
 /** Validate a raw call against the exact merchant schema. */
 export function validateFunctionCall(call: ParsedFunctionCall): FunctionGemmaToolCall | null {
   if (call.name === 'search_products') {
-    const result = searchProductsArgsSchema.safeParse(call.arguments);
+    const result = searchProductsArgsSchema.safeParse(normalizeToolArguments(call.arguments));
     if (!result.success) return null;
     return { tool: 'search_products', arguments: result.data };
   }
@@ -361,8 +574,9 @@ export function validateFunctionCall(call: ParsedFunctionCall): FunctionGemmaToo
 /** Parse the first valid tool call from raw model output. */
 export function parseFunctionGemmaOutput(raw: string): FunctionGemmaToolCall | null {
   const rawCalls = extractFunctionCalls(raw);
+  const qwenCalls = extractQwenToolCalls(raw);
   const jsonCalls = extractJsonToolCalls(raw);
-  for (const call of [...rawCalls, ...jsonCalls]) {
+  for (const call of [...rawCalls, ...qwenCalls, ...jsonCalls]) {
     const valid = validateFunctionCall(call);
     if (valid) return valid;
   }
@@ -372,9 +586,10 @@ export function parseFunctionGemmaOutput(raw: string): FunctionGemmaToolCall | n
 /** Parse all valid calls (used by evaluation / multi-call tests). */
 export function parseAllFunctionGemmaOutput(raw: string): FunctionGemmaToolCall[] {
   const rawCalls = extractFunctionCalls(raw);
+  const qwenCalls = extractQwenToolCalls(raw);
   const jsonCalls = extractJsonToolCalls(raw);
   const valid: FunctionGemmaToolCall[] = [];
-  for (const call of [...rawCalls, ...jsonCalls]) {
+  for (const call of [...rawCalls, ...qwenCalls, ...jsonCalls]) {
     const parsed = validateFunctionCall(call);
     if (parsed) valid.push(parsed);
   }

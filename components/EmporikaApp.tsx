@@ -266,6 +266,7 @@ export default function EmporikaApp() {
   // effect further down).
   const searchKey = [searchQuery, selectedSources.join(',')].join('|');
   const lastSearchKey = useRef<string | null>(null);
+  const lastModelSources = useRef<RetailerSource[] | null>(null);
 
   useEffect(() => {
     if (!searchQuery) return;
@@ -297,7 +298,7 @@ export default function EmporikaApp() {
       sort: DEFAULT_SORT,
     };
 
-    // Local FunctionGemma parser: translate the question into merchant API
+    // Local Qwen parser: translate the question into merchant API
     // parameters before writing the results URL, so the URL (and therefore
     // the grid, filters, stores and sort) reflects the parsed call directly.
     // Returns null immediately without WebGPU / while the model isn't ready,
@@ -307,9 +308,16 @@ export default function EmporikaApp() {
     if (call?.tool === 'search_products') {
       const args = call.arguments;
       const nextFilters = toolCallToProductFilters(args);
+      const defaultSources = parseSearchParams(new URLSearchParams()).sources;
+      const modelSources = lastModelSources.current;
       const nextSources = args.retailers?.length
         ? (args.retailers as RetailerSource[])
-        : selectedSources;
+        : modelSources &&
+            selectedSources.length === modelSources.length &&
+            selectedSources.every((source) => modelSources.includes(source))
+          ? defaultSources
+          : selectedSources;
+      lastModelSources.current = args.retailers?.length ? nextSources : null;
       const sortMap: Record<string, SortOption> = {
         relevance: 'relevance',
         price_low_to_high: 'price-asc',

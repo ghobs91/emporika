@@ -92,13 +92,31 @@ function formatValue(key: string, value: unknown, currency: string): string | nu
   return String(value);
 }
 
+function isNoOpArgument(key: string, value: unknown): boolean {
+  if (key === 'min_price' && value === 0) return true;
+  if (key === 'condition' && value === 'any') return true;
+  if (key === 'free_shipping' && value === false) return true;
+  if (key === 'details' && value === false) return true;
+  if (key === 'sort' && value === 'relevance') return true;
+  if (Array.isArray(value) && value.length === 0) {
+    return [
+      'retailers',
+      'required_features',
+      'exclusions',
+      'exclude_brands',
+      'brands',
+    ].includes(key);
+  }
+  return false;
+}
+
 function formatDuration(ms: number): string {
   if (ms >= 1000) return `${(ms / 1000).toFixed(1)} s`;
   return `${Math.round(ms)} ms`;
 }
 
 /**
- * Makes the on-device FunctionGemma parse legible: the query it rewrote, every
+ * Makes the on-device Qwen parse legible: the query it rewrote, every
  * validated search parameter it extracted, and the exact tool call behind it.
  */
 export default function QueryInterpretation({
@@ -115,7 +133,7 @@ export default function QueryInterpretation({
       : 'USD';
 
   const chips = Object.entries(args)
-    .filter(([key]) => key !== 'query')
+    .filter(([key, value]) => key !== 'query' && !isNoOpArgument(key, value))
     .map(([key, value]) => ({
       key,
       label: LABELS[key] ?? titleCase(key),
@@ -137,10 +155,10 @@ export default function QueryInterpretation({
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
             <span className="text-[13px] font-semibold text-purple-800 dark:text-purple-200">
-              Gemma interpreted your query
+              Qwen interpreted your query
             </span>
             <span className="rounded-full border border-purple-200/80 dark:border-purple-800/70 bg-white/60 dark:bg-black/20 px-2 py-0.5 text-[10.5px] font-medium text-purple-700 dark:text-purple-300">
-              on-device · FunctionGemma 270M
+              on-device · Qwen3 0.6B
             </span>
             <span className="rounded-full border border-gray-200/80 dark:border-[#3d3d3d] bg-white/60 dark:bg-black/20 px-2 py-0.5 text-[10.5px] tabular-nums text-gray-600 dark:text-gray-300">
               {formatDuration(elapsedMs)}
@@ -188,7 +206,7 @@ export default function QueryInterpretation({
                 className="transition-transform group-open:rotate-180"
                 aria-hidden="true"
               />
-              Raw function call
+              Raw tool call
             </summary>
             <pre className="mt-1.5 max-h-56 overflow-auto rounded-lg border border-purple-200/60 dark:border-purple-900/50 bg-white/80 dark:bg-black/30 p-2.5 font-mono text-[11px] leading-relaxed text-gray-700 dark:text-gray-300">
               {JSON.stringify({ tool, arguments: args }, null, 2)}
