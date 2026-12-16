@@ -1,0 +1,45 @@
+--- /tmp/package/lib/index.js	1985-10-26 04:15:00
++++ node_modules/@mlc-ai/web-llm/lib/index.js	2026-12-15 08:06:46
+@@ -9936,12 +9936,14 @@
+         this.slidingWindowSize = config.sliding_window_size;
+         this.contextWindowSize = config.context_window_size;
+         this.attentionSinkSize = config.attention_sink_size;
+-        if (this.contextWindowSize !== -1 && this.slidingWindowSize !== -1) {
+-            throw new WindowSizeConfigurationError(this.contextWindowSize, this.slidingWindowSize);
+-        }
+-        else if (this.slidingWindowSize != -1) {
+-            // Use sliding window and attention sink
++        if (this.slidingWindowSize != -1) {
++            // Use sliding window and attention sink. A larger context window may
++            // be given as the total KV-cache capacity (needed for long prompts
++            // such as tool schemas); the sliding window limits attention span.
+             log.info("Using slidingWindowSize: ", this.slidingWindowSize);
++            if (this.contextWindowSize !== -1) {
++                log.info("Using contextWindowSize as KV-cache capacity: ", this.contextWindowSize);
++            }
+             if (this.attentionSinkSize >= 0) {
+                 log.info("Using attentionSinkSize: ", this.attentionSinkSize);
+             }
+@@ -9949,6 +9951,9 @@
+                 throw new AttentionSinkSizeError();
+             }
+         }
++        else if (this.contextWindowSize === -1) {
++            throw new WindowSizeSpecificationError();
++        }
+         else if (this.contextWindowSize != -1) {
+             // Use default kv cache without sliding window
+             log.info("Using contextWindowSize: ", this.contextWindowSize);
+@@ -9978,9 +9983,9 @@
+         this.fKVCacheEnableSlidingWindowForSeq = this.tvm.detachFromCurrentScope(this.tvm.getGlobalFunc("vm.builtin.attention_kv_cache_enable_sliding_window_for_seq"));
+         const defaultPageSize = 16;
+         const defaultMaxNumSequence = 1;
+-        const maxTotalSeqLen = this.slidingWindowSize != -1
+-            ? this.slidingWindowSize
+-            : this.contextWindowSize;
++        const maxTotalSeqLen = this.contextWindowSize != -1
++            ? this.contextWindowSize
++            : this.slidingWindowSize;
+         if (this.resolvedModelABI.needsKVCache) {
+             const createKVCache = LLMChatPipeline.getRequiredVMFunctionByName("create_tir_paged_kv_cache", vmFunctionRegistry);
+             this.kvCache = this.tvm.detachFromCurrentScope(createKVCache(this.tvm.makeShapeTuple([defaultMaxNumSequence]), // max_num_sequence
