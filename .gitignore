@@ -69,3 +69,8 @@ next-env.d.ts
 # behavioural event log + derived recommendation state (runtime data)
 /data/events/
 /data/state/
+
+# Generated FunctionGemma training/compilation artifacts
+/artifacts/
+/public/models/
+scripts/__pycache__/
