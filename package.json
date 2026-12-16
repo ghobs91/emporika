@@ -3,6 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
+    "postinstall": "node scripts/patch-webllm.mjs",
     "prebuild": "node scripts/fetch-target-corpus.mjs",
     "dev": "next dev",
     "build": "next build",

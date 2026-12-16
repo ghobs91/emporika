@@ -46,6 +46,7 @@ import {
 } from '@/lib/ranked-products';
 import type { RankedProduct } from '@/search/types';
 import { useIntelligentSearch } from '@/hooks/useIntelligentSearch';
+import { toolCallToProductFilters } from '@/lib/webllm/functiongemma';
 import SortSelect, { SortOption } from '@/components/SortSelect';
 import Pagination from '@/components/Pagination';
 import ClarificationPrompt from '@/components/ClarificationPrompt';
@@ -113,7 +114,13 @@ export default function EmporikaApp() {
 
   const [selectedProduct, setSelectedProduct] = useState<UnifiedProduct | null>(null);
   const { storeInfo } = useTargetStore();
-  const { state: aiState, search: aiSearch, fetchStoreResults, enableLocalAI } = useIntelligentSearch();
+  const {
+    state: aiState,
+    search: aiSearch,
+    parseLocalQuery,
+    fetchStoreResults,
+    enableLocalAI,
+  } = useIntelligentSearch();
 
   // Detect if search query is shoe-related
   const isShoeSearch = searchQuery.toLowerCase().match(/\b(shoe|shoes|sneaker|sneakers|boot|boots|sandal|sandals|slipper|slippers|heel|heels|loafer|loafers|oxford|oxfords|moccasin|moccasins|clog|clogs)\b/);
@@ -274,7 +281,7 @@ export default function EmporikaApp() {
    * Submit a new query. Filters reset (a new search starts clean) and the
    * results route records it in the URL, which is what triggers the fetch.
    */
-  const handleSearch = (query: string) => {
+  const handleSearch = async (query: string) => {
     const trimmed = query.trim();
     if (!trimmed) return;
     setSelectedShoeSize(null);
@@ -282,17 +289,45 @@ export default function EmporikaApp() {
     setCurrentPage(1);
     setProviderStatus([]);
 
-    const nextState: SearchUrlState = {
+    let nextState: SearchUrlState = {
       query: trimmed,
       filters: {},
       sources: selectedSources,
       sort: DEFAULT_SORT,
     };
 
+    // Local FunctionGemma parser: translate the question into merchant API
+    // parameters before writing the results URL, so the URL (and therefore
+    // the grid, filters, stores and sort) reflects the parsed call directly.
+    // Returns null immediately without WebGPU / while the model isn't ready,
+    // leaving the existing server-side fallback untouched.
+    const parsed = await parseLocalQuery(trimmed);
+    const call = parsed?.call;
+    if (call?.tool === 'search_products') {
+      const args = call.arguments;
+      const nextFilters = toolCallToProductFilters(args);
+      const nextSources = args.retailers?.length
+        ? (args.retailers as RetailerSource[])
+        : selectedSources;
+      const sortMap: Record<string, SortOption> = {
+        relevance: 'relevance',
+        price_low_to_high: 'price-asc',
+        price_high_to_low: 'price-desc',
+        rating: 'rating-desc',
+      };
+      const nextSort = args.sort ? sortMap[args.sort] ?? DEFAULT_SORT : DEFAULT_SORT;
+      nextState = {
+        query: trimmed,
+        filters: nextFilters,
+        sources: nextSources,
+        sort: nextSort,
+      };
+    }
+
     // Re-submitting the same query with the same state leaves the URL
     // untouched, so the trigger effect can't fire — fetch directly instead.
     if (isResultsRoute && buildSearchUrl(nextState) === buildSearchUrl(urlState)) {
-      runSearch(trimmed, { sources: selectedSources, sort: DEFAULT_SORT });
+      runSearch(trimmed, { sources: nextState.sources, sort: nextState.sort });
     }
 
     syncUrl(nextState, 'push');

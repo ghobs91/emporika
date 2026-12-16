@@ -1,0 +1,567 @@
+// ── FunctionGemma tool-call parsing & Emporika dispatch ────────────────
+//
+// The fine-tuned FunctionGemma model emits raw FunctionGemma function calls:
+//
+//   <start_function_call>call:search_products{max_price:100,query:<escape>running shoes<escape>}<end_function_call>
+//
+// This module is pure (no browser APIs) so the exact same parser/validator is
+// used by the Web Worker adapter, the UI dispatch layer and Node tests.
+//
+// Every argument is validated against the same JSON Schema / Zod contract the
+// training data was generated against (data/tools.json + scripts/generate_training_data.py).
+// A call that fails validation is rejected — callers fall back to the existing
+// server-side planner instead of sending guessed parameters to retailers.
+
+import { z } from 'zod';
+import type {
+  ProviderId,
+  SearchPlan,
+  SearchRequest,
+  SearchSort,
+  ShopperPreferences,
+} from '@/search/types';
+import type { ProductFilters } from '@/lib/filters';
+
+export const FUNCTIONGEMMA_MODEL_ID = 'emporika-functiongemma-270m-q8f16_1-MLC';
+
+const CURRENCIES = ['USD', 'EUR', 'GBP', 'CAD', 'AUD', 'JPY'] as const;
+const CONDITIONS = ['new', 'used', 'refurbished', 'open_box', 'any'] as const;
+const PROVIDER_VALUES = [
+  'walmart',
+  'bestbuy',
+  'target',
+  'ebay',
+  'shopify',
+  'etsy',
+  'amazon',
+  'lowes',
+  'backmarket',
+] as const satisfies readonly ProviderId[];
+const SORTS = ['relevance', 'price_low_to_high', 'price_high_to_low', 'rating'] as const;
+const COUNTRIES = ['US', 'CA', 'GB', 'AU', 'DE', 'JP', 'FR'] as const;
+const COLORS = [
+  'black', 'white', 'red', 'blue', 'green', 'gray', 'silver',
+  'gold', 'pink', 'purple', 'brown', 'beige', 'navy',
+] as const;
+
+const stringList = (max: number) =>
+  z
+    .array(z.string().trim().min(1).max(60))
+    .min(1)
+    .max(max)
+    .refine((items) => new Set(items).size === items.length, 'items must be unique');
+
+export const searchProductsArgsSchema = z
+  .object({
+    query: z.string().trim().min(1).max(300),
+    min_price: z.number().finite().nonnegative().optional(),
+    max_price: z.number().finite().positive().optional(),
+    currency: z.enum(CURRENCIES).optional(),
+    condition: z.enum(CONDITIONS).optional(),
+    retailers: z
+      .array(z.enum(PROVIDER_VALUES))
+      .min(1)
+      .max(5)
+      .refine((items) => new Set(items).size === items.length, 'retailers must be unique')
+      .optional(),
+    sort: z.enum(SORTS).optional(),
+    limit: z.number().int().min(1).max(30).optional(),
+    country: z.enum(COUNTRIES).optional(),
+    postal_code: z.string().min(2).max(16).optional(),
+    details: z.boolean().optional(),
+    brands: stringList(5).optional(),
+    exclude_brands: stringList(5).optional(),
+    required_features: stringList(10).optional(),
+    exclusions: stringList(10).optional(),
+    color: z.enum(COLORS).optional(),
+    size: z.string().trim().min(1).max(20).optional(),
+    free_shipping: z.boolean().optional(),
+    min_rating: z.number().finite().min(0).max(5).optional(),
+  })
+  .strict()
+  .superRefine((args, ctx) => {
+    if (
+      args.min_price !== undefined &&
+      args.max_price !== undefined &&
+      args.min_price > args.max_price
+    ) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['min_price'],
+        message: 'min_price must be less than or equal to max_price',
+      });
+    }
+    if (args.postal_code && !args.country) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['postal_code'],
+        message: 'postal_code requires country',
+      });
+    }
+    if (args.brands && args.exclude_brands) {
+      const excluded = new Set(args.exclude_brands.map((b) => b.toLowerCase()));
+      const overlap = args.brands.filter((b) => excluded.has(b.toLowerCase()));
+      if (overlap.length) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['brands'],
+          message: `brands and exclude_brands conflict: ${overlap.join(', ')}`,
+        });
+      }
+    }
+  });
+
+export const listRetailersArgsSchema = z.object({}).strict();
+
+export type SearchProductsArgs = z.infer<typeof searchProductsArgsSchema>;
+export type FunctionGemmaToolCall =
+  | { tool: 'search_products'; arguments: SearchProductsArgs }
+  | { tool: 'list_retailers'; arguments: Record<string, never> };
+
+export interface ParsedFunctionCall {
+  name: string;
+  arguments: unknown;
+}
+
+/** Decode the two ambiguous literals the FunctionGemma template uses. */
+function parseScalar(raw: string): unknown {
+  const trimmed = raw.trim();
+  if (trimmed === 'true') return true;
+  if (trimmed === 'false') return false;
+  if (trimmed === 'null') return null;
+  if (/^-?(?:0|[1-9]\d*)(?:\.\d+)?$/.test(trimmed)) return Number(trimmed);
+  return trimmed;
+}
+
+class FunctionCallValueParser {
+  constructor(
+    private readonly input: string,
+    public index: number
+  ) {}
+
+  private skipWhitespace() {
+    while (this.index < this.input.length && /\s/.test(this.input[this.index])) {
+      this.index += 1;
+    }
+  }
+
+  private peek(): string | undefined {
+    this.skipWhitespace();
+    return this.input[this.index];
+  }
+
+  private readEscapedString(): string {
+    const start = this.input.indexOf('<escape>', this.index);
+    if (start !== this.index) {
+      throw new Error('Expected <escape> string');
+    }
+    this.index += '<escape>'.length;
+    const end = this.input.indexOf('<escape>', this.index);
+    if (end === -1) throw new Error('Unterminated <escape> string');
+    const value = this.input.slice(this.index, end);
+    this.index = end + '<escape>'.length;
+    return value;
+  }
+
+  private readKey(): string {
+    const ch = this.input[this.index];
+    if (ch === '<') return this.readEscapedString();
+    const start = this.index;
+    while (this.index < this.input.length && !/[:\s,}\]]/.test(this.input[this.index])) {
+      this.index += 1;
+    }
+    if (start === this.index) throw new Error('Empty key');
+    return this.input.slice(start, this.index);
+  }
+
+  private readBareValue(): unknown {
+    const start = this.index;
+    while (
+      this.index < this.input.length &&
+      !/[,}\]]/.test(this.input[this.index]) &&
+      this.input[this.index] !== '<'
+    ) {
+      this.index += 1;
+    }
+    return parseScalar(this.input.slice(start, this.index));
+  }
+
+  parseValue(): unknown {
+    const ch = this.peek();
+    if (ch === undefined) throw new Error('Unexpected end of output');
+    if (ch === '<') return this.readEscapedString();
+    if (ch === '{') return this.parseObject();
+    if (ch === '[') return this.parseArray();
+    return this.readBareValue();
+  }
+
+  parseObject(): Record<string, unknown> {
+    this.skipWhitespace();
+    if (this.input[this.index] !== '{') throw new Error('Expected {');
+    this.index += 1;
+    const result: Record<string, unknown> = {};
+    this.skipWhitespace();
+    if (this.input[this.index] === '}') {
+      this.index += 1;
+      return result;
+    }
+    while (this.index < this.input.length) {
+      this.skipWhitespace();
+      const key = this.readKey();
+      this.skipWhitespace();
+      if (this.input[this.index] !== ':') throw new Error('Expected : after key');
+      this.index += 1;
+      result[key] = this.parseValue();
+      const next = this.peek();
+      if (next === ',') {
+        this.index += 1;
+        continue;
+      }
+      if (next === '}') {
+        this.index += 1;
+        return result;
+      }
+      throw new Error(`Unexpected token in object: ${next ?? 'EOF'}`);
+    }
+    throw new Error('Unterminated object');
+  }
+
+  parseArray(): unknown[] {
+    this.skipWhitespace();
+    if (this.input[this.index] !== '[') throw new Error('Expected [');
+    this.index += 1;
+    const result: unknown[] = [];
+    this.skipWhitespace();
+    if (this.input[this.index] === ']') {
+      this.index += 1;
+      return result;
+    }
+    while (this.index < this.input.length) {
+      result.push(this.parseValue());
+      const next = this.peek();
+      if (next === ',') {
+        this.index += 1;
+        continue;
+      }
+      if (next === ']') {
+        this.index += 1;
+        return result;
+      }
+      throw new Error(`Unexpected token in array: ${next ?? 'EOF'}`);
+    }
+    throw new Error('Unterminated array');
+  }
+}
+
+const CALL_START = '<start_function_call>';
+const CALL_END = '<end_function_call>';
+
+/**
+ * Extract every raw FunctionGemma call from model output, tolerating missing
+ * closing markers (WebLLM stop strings can swallow `<end_function_call>`).
+ */
+export function extractFunctionCalls(raw: string): ParsedFunctionCall[] {
+  const calls: ParsedFunctionCall[] = [];
+  let searchFrom = 0;
+
+  while (true) {
+    const start = raw.indexOf(CALL_START, searchFrom);
+    if (start === -1) break;
+    const afterStart = start + CALL_START.length;
+    const end = raw.indexOf(CALL_END, afterStart);
+    let body = end === -1 ? raw.slice(afterStart) : raw.slice(afterStart, end);
+    body = body.trim();
+    if (body.startsWith('call:')) body = body.slice('call:'.length).trim();
+
+    const nameMatch = body.match(/^([A-Za-z_][A-Za-z0-9_]*)\s*/);
+    if (!nameMatch) {
+      searchFrom = afterStart;
+      continue;
+    }
+    const name = nameMatch[1];
+    const argsStart = nameMatch[0].length;
+    const first = body[argsStart];
+    try {
+      if (first === '{') {
+        const parser = new FunctionCallValueParser(body, argsStart);
+        const args = parser.parseObject();
+        calls.push({ name, arguments: args });
+      } else if (first === '[') {
+        const parser = new FunctionCallValueParser(body, argsStart);
+        calls.push({ name, arguments: parser.parseArray() });
+      } else {
+        calls.push({ name, arguments: {} });
+      }
+    } catch {
+      // Malformed call — try the next marker rather than accepting garbage.
+    }
+    searchFrom = end === -1 ? raw.length : end + CALL_END.length;
+  }
+
+  return calls;
+}
+
+/** Parse a JSON/OpenAI-style tool_calls payload as a fallback. */
+export function extractJsonToolCalls(raw: string): ParsedFunctionCall[] {
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) return [];
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    return [];
+  }
+
+  const candidates: unknown[] = [];
+  if (Array.isArray(parsed)) candidates.push(...parsed);
+  else if (parsed && typeof parsed === 'object') {
+    const obj = parsed as Record<string, unknown>;
+    if (Array.isArray(obj.tool_calls)) candidates.push(...obj.tool_calls);
+    else if (obj.function && typeof obj.function === 'object') candidates.push(obj);
+    else if (typeof obj.name === 'string') candidates.push(obj);
+  }
+
+  const calls: ParsedFunctionCall[] = [];
+  for (const candidate of candidates) {
+    if (!candidate || typeof candidate !== 'object') continue;
+    const entry = candidate as Record<string, unknown>;
+    const fn =
+      entry.function && typeof entry.function === 'object'
+        ? (entry.function as Record<string, unknown>)
+        : entry;
+    if (typeof fn.name !== 'string') continue;
+    let args: unknown = fn.arguments ?? {};
+    if (typeof args === 'string') {
+      try {
+        args = JSON.parse(args);
+      } catch {
+        continue;
+      }
+    }
+    calls.push({ name: fn.name, arguments: args });
+  }
+  return calls;
+}
+
+/** Validate a raw call against the exact merchant schema. */
+export function validateFunctionCall(call: ParsedFunctionCall): FunctionGemmaToolCall | null {
+  if (call.name === 'search_products') {
+    const result = searchProductsArgsSchema.safeParse(call.arguments);
+    if (!result.success) return null;
+    return { tool: 'search_products', arguments: result.data };
+  }
+  if (call.name === 'list_retailers') {
+    const result = listRetailersArgsSchema.safeParse(call.arguments ?? {});
+    if (!result.success) return null;
+    return { tool: 'list_retailers', arguments: {} };
+  }
+  return null;
+}
+
+/** Parse the first valid tool call from raw model output. */
+export function parseFunctionGemmaOutput(raw: string): FunctionGemmaToolCall | null {
+  const rawCalls = extractFunctionCalls(raw);
+  const jsonCalls = extractJsonToolCalls(raw);
+  for (const call of [...rawCalls, ...jsonCalls]) {
+    const valid = validateFunctionCall(call);
+    if (valid) return valid;
+  }
+  return null;
+}
+
+/** Parse all valid calls (used by evaluation / multi-call tests). */
+export function parseAllFunctionGemmaOutput(raw: string): FunctionGemmaToolCall[] {
+  const rawCalls = extractFunctionCalls(raw);
+  const jsonCalls = extractJsonToolCalls(raw);
+  const valid: FunctionGemmaToolCall[] = [];
+  for (const call of [...rawCalls, ...jsonCalls]) {
+    const parsed = validateFunctionCall(call);
+    if (parsed) valid.push(parsed);
+  }
+  return valid;
+}
+
+// ── Mapping to Emporika's existing search contract ────────────────────
+
+function mapSort(sort: SearchProductsArgs['sort']): SearchSort | undefined {
+  switch (sort) {
+    case 'price_low_to_high':
+      return 'price-asc';
+    case 'price_high_to_low':
+      return 'price-desc';
+    case 'rating':
+      return 'rating-desc';
+    case 'relevance':
+      return 'relevance';
+    default:
+      return undefined;
+  }
+}
+
+/** The features the plan should rank/filter for (colour and size included). */
+function planFeatures(args: SearchProductsArgs): string[] {
+  const features = [...(args.required_features ?? [])];
+  if (args.color && !features.some((f) => f.toLowerCase() === args.color)) {
+    features.push(args.color);
+  }
+  if (args.size && !features.some((f) => f.toLowerCase() === args.size!.toLowerCase())) {
+    features.push(args.size);
+  }
+  return features;
+}
+
+/** Build a strict, schema-valid SearchPlan from the model's arguments. */
+export function toolCallToSearchPlan(args: SearchProductsArgs): SearchPlan {
+  const features = planFeatures(args);
+  const hardFilters: SearchPlan['hardFilters'] = {
+    ...(args.max_price !== undefined ? { maxPrice: args.max_price } : {}),
+    ...(args.min_price !== undefined ? { minPrice: args.min_price } : {}),
+    ...(args.currency ? { currency: args.currency } : {}),
+    ...(args.country
+      ? {
+          shipsTo: {
+            country: args.country,
+            ...(args.postal_code ? { postalCode: args.postal_code } : {}),
+          },
+        }
+      : {}),
+    ...(features.length ? { requiredFeatures: features } : {}),
+    ...(args.exclusions?.length ? { exclusions: args.exclusions } : {}),
+    ...(args.exclude_brands?.length ? { excludedBrands: args.exclude_brands } : {}),
+    ...(args.brands?.length ? { preferredBrands: args.brands } : {}),
+    ...(args.condition && args.condition !== 'any'
+      ? { allowedConditions: [args.condition] }
+      : {}),
+  };
+
+  const preferredProviders = args.retailers?.length
+    ? (args.retailers as ProviderId[])
+    : undefined;
+  const searchMode = preferredProviders?.length ? 'preferred_only' : 'all_eligible';
+
+  const ranking: SearchPlan['ranking'] = (() => {
+    if (args.sort === 'price_low_to_high' || args.sort === 'price_high_to_low') {
+      return [
+        { criterion: 'price', weight: 0.6 },
+        { criterion: 'featureMatch', weight: 0.25 },
+        { criterion: 'availability', weight: 0.15 },
+      ];
+    }
+    if (args.sort === 'rating') {
+      return [
+        { criterion: 'featureMatch', weight: 0.4 },
+        { criterion: 'seller', weight: 0.25 },
+        { criterion: 'availability', weight: 0.2 },
+        { criterion: 'price', weight: 0.15 },
+      ];
+    }
+    return [
+      { criterion: 'featureMatch', weight: 0.45 },
+      { criterion: 'price', weight: 0.25 },
+      { criterion: 'availability', weight: 0.15 },
+      { criterion: 'shipping', weight: 0.15 },
+    ];
+  })();
+
+  return {
+    version: '1',
+    canonicalIntent: args.query,
+    searches: [{ query: args.query, purpose: 'broad' }],
+    sourceStrategy: {
+      ...(preferredProviders ? { preferredProviders } : {}),
+      searchMode,
+    },
+    hardFilters,
+    ranking,
+    confidence: 0.95,
+  };
+}
+
+/** Preferences derived from the parsed arguments. */
+export function toolCallToPreferences(
+  args: SearchProductsArgs,
+  options?: { maxResults?: number; providerCoverage?: number }
+): ShopperPreferences {
+  const budget = {
+    ...(args.min_price !== undefined ? { min: args.min_price } : {}),
+    ...(args.max_price !== undefined ? { max: args.max_price } : {}),
+    ...(args.currency ? { currency: args.currency } : {}),
+  };
+  const hasBudget = Object.keys(budget).length > 0;
+  const hasStrictFeature =
+    Boolean(args.required_features?.length) || Boolean(args.color) || Boolean(args.size);
+
+  return {
+    ...(hasBudget ? { budget } : {}),
+    ...(args.retailers?.length
+      ? { includedProviders: args.retailers as ProviderId[] }
+      : {}),
+    ...(args.brands?.length ? { preferredBrands: args.brands } : {}),
+    ...(args.exclude_brands?.length ? { excludedBrands: args.exclude_brands } : {}),
+    ...(args.condition && args.condition !== 'any'
+      ? { allowedConditions: [args.condition] }
+      : {}),
+    ...(args.limit !== undefined
+      ? { maxResults: args.limit }
+      : options?.maxResults !== undefined
+        ? { maxResults: options.maxResults }
+        : {}),
+    ...(hasStrictFeature ? { strictness: 'strict' as const } : {}),
+    providerCoverage:
+      options?.providerCoverage ??
+      (args.sort && args.sort !== 'relevance' ? 0 : 1),
+  };
+}
+
+/** Sidebar filters derived from parsed arguments (for URL state / grid). */
+export function toolCallToProductFilters(args: SearchProductsArgs): ProductFilters {
+  const filters: ProductFilters = {};
+  if (args.min_price !== undefined) filters.minPrice = args.min_price;
+  if (args.max_price !== undefined) filters.maxPrice = args.max_price;
+  if (args.min_rating !== undefined) filters.minRating = args.min_rating;
+  if (args.free_shipping) filters.freeShipping = true;
+  if (args.brands?.length) filters.brands = args.brands;
+  if (args.condition && args.condition !== 'any') {
+    filters.conditions = [args.condition];
+  }
+  const features = planFeatures(args);
+  if (features.length) filters.features = features;
+  return filters;
+}
+
+/**
+ * Full SearchRequest for `/api/search`, preserving Emporika's existing
+ * server-side pipeline: the model only plans; providers, filtering and
+ * ranking stay deterministic and server-side.
+ */
+export function toolCallToSearchRequest(
+  args: SearchProductsArgs,
+  options?: {
+    destination?: { country: string; postalCode?: string };
+    sort?: SearchSort;
+    includedProviders?: ProviderId[];
+    maxResults?: number;
+  }
+): SearchRequest {
+  const prefs = toolCallToPreferences(args, { maxResults: options?.maxResults });
+  const destination = args.country
+    ? {
+        country: args.country,
+        ...(args.postal_code ? { postalCode: args.postal_code } : {}),
+      }
+    : options?.destination;
+  const sort = mapSort(args.sort) ?? options?.sort;
+  const preferences: ShopperPreferences = {
+    ...prefs,
+    ...(!args.retailers?.length && options?.includedProviders
+      ? { includedProviders: options.includedProviders }
+      : {}),
+  };
+  return {
+    query: args.query,
+    ...(destination ? { destination } : {}),
+    preferences,
+    candidatePlan: toolCallToSearchPlan(args),
+    ...(sort ? { sort } : {}),
+  };
+}

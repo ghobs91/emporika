@@ -15,6 +15,16 @@ const withPWA = withPWAInit({
 const nextConfig: NextConfig = {
   // Empty turbopack config to silence the warning
   turbopack: {},
+  async rewrites() {
+    return [
+      // WebLLM's URL normalizer requires `/resolve/<rev>/` in a model URL.
+      // Local model weights are served straight from public/models/<id>/.
+      {
+        source: '/models/:model/resolve/main/:path*',
+        destination: '/models/:model/:path*',
+      },
+    ];
+  },
   images: {
     remotePatterns: [
       {

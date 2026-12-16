@@ -35,6 +35,10 @@ export class MockWebLLMAdapter implements WebLLMAdapter {
     _options?.onProgress?.(1, 'WebGPU not available — using fast search mode');
   }
 
+  async parseQuery(): Promise<never> {
+    throw new Error('WebLLM not available');
+  }
+
   async createSearchPlan(
     input: LocalPlannerInput,
     _signal?: AbortSignal

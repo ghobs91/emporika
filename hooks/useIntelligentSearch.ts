@@ -17,8 +17,12 @@ import type {
   ProviderId,
   SearchMetadata,
 } from '@/search/types';
-import { getWebLLMClient } from '@/lib/webllm/client';
+import { getWebLLMClient, type LocalQueryParse } from '@/lib/webllm/client';
 import type { LocalAIPolicy } from '@/lib/webllm/capability';
+import {
+  toolCallToSearchRequest,
+  type FunctionGemmaToolCall,
+} from '@/lib/webllm/functiongemma';
 import { derivePreferences, loadLearnedProfile, mergePreferences } from '@/lib/learning';
 import { compactVector } from '@/lib/taste/ledger';
 import { tasteVectorSnapshot } from '@/lib/taste/client';
@@ -59,7 +63,19 @@ export interface IntelligentSearchState {
   };
   aiEnabled: boolean;
   /**
-   * What this device may do with the ~0.9 GB on-device model. `null` until
+   * Structured tool call produced by the local FunctionGemma parser for the
+   * current request, when one was used. Null means the existing deterministic
+   * server planner handled the search (no WebGPU / model not ready / fallback).
+   */
+  parsedQuery: {
+    query: string;
+    tool: FunctionGemmaToolCall['tool'];
+    arguments: Record<string, unknown>;
+    elapsedMs: number;
+    source: 'functiongemma';
+  } | null;
+  /**
+   * What this device may do with the ~280 MB on-device model. `null` until
    * the first capability probe resolves.
    */
   localAI: LocalAIPolicy | null;
@@ -111,6 +127,7 @@ export function useIntelligentSearch() {
     query: '',
     webllmStatus: { status: 'idle', progress: 0 },
     aiEnabled: true,
+    parsedQuery: null,
     localAI: null,
   });
 
@@ -130,7 +147,7 @@ export function useIntelligentSearch() {
       await client.initialize((progress) => {
         setState(s => ({
           ...s,
-          webllmStatus: { status: progress >= 1 ? 'ready' : 'loading', progress },
+          webllmStatus: { status: 'loading', progress },
         }));
       }, options);
 
@@ -168,6 +185,30 @@ export function useIntelligentSearch() {
 
   /** Explicit opt-in from the "enable on-device AI" control. */
   const enableLocalAI = useCallback(() => warmWebLLM({ allowDownload: true }), [warmWebLLM]);
+
+  /**
+   * Parse a query locally *before* the URL is written, so the results URL can
+   * carry the model's merchant/sort/filter state in one navigation. Returns
+   * null immediately when the model is not ready, preserving the existing
+   * server-side fallback path.
+   */
+  const parseLocalQuery = useCallback(
+    async (
+      query: string
+    ): Promise<{ call: FunctionGemmaToolCall; elapsedMs: number; raw: string } | null> => {
+      if (!client.isEnabled()) return null;
+      try {
+        const status = await client.getStatus();
+        if (!status.available || status.state !== 'ready') return null;
+        const parsed = await client.parseQuery(query);
+        if (!parsed) return null;
+        return { call: parsed.call, elapsedMs: parsed.elapsedMs, raw: parsed.raw };
+      } catch {
+        return null;
+      }
+    },
+    [client]
+  );
 
   /** Batched POST search (fallback when streaming is unavailable). */
   const runBatched = useCallback(async (
@@ -297,28 +338,85 @@ export function useIntelligentSearch() {
       response: null,
     }));
 
+    // ── Local FunctionGemma query parser (best-effort, fallback-safe) ──
+    // Runs only when the model is already loaded/ready; when WebGPU is absent
+    // or the model is still downloading this returns null immediately and the
+    // existing server-side planner handles the query unchanged.
+    let localParse: LocalQueryParse | null = null;
+    if (client.isEnabled() && !controller.signal.aborted) {
+      try {
+        localParse = await client.parseQuery(query);
+      } catch {
+        localParse = null;
+      }
+    }
+    const parsedCall = localParse?.call ?? null;
+    const toolArgs =
+      parsedCall?.tool === 'search_products' ? parsedCall.arguments : null;
+
+    // Map the model's validated function arguments onto Emporika's existing
+    // SearchRequest/SearchPlan contract. The model only plans — provider
+    // federation, deterministic filtering and ranking stay server-side.
+    const toolRequest = toolArgs
+      ? toolCallToSearchRequest(toolArgs, {
+          destination,
+          sort,
+          includedProviders: selectedSources,
+          maxResults: MAX_RESULTS,
+        })
+      : null;
+
+    const effectiveQuery = toolRequest?.query ?? query;
+
+    if (parsedCall && localParse) {
+      setState(s => ({
+        ...s,
+        parsedQuery: {
+          query,
+          tool: parsedCall.tool,
+          arguments:
+            parsedCall.tool === 'search_products'
+              ? (parsedCall.arguments as unknown as Record<string, unknown>)
+              : {},
+          elapsedMs: localParse.elapsedMs,
+          source: 'functiongemma',
+        },
+      }));
+    }
+
     // Fold deterministic learned signals (e.g. repeatedly chosen brands) under
-    // explicit preferences. Explicit choices always win.
+    // explicit preferences. Explicit choices (including the model's parsed
+    // args) always win.
     const learned = derivePreferences(loadLearnedProfile());
     // Explicit thumbs up / down travel with the request so the server ranks
     // with the same taste the cards are scored against locally.
     const taste = compactVector(tasteVectorSnapshot());
-    const requestPreferences = {
-      ...mergePreferences(preferences, learned),
-      ...(taste.votes > 0 || Object.keys(taste.types ?? {}).length > 0 ? { taste } : {}),
-      ...(selectedSources ? { includedProviders: selectedSources } : {}),
-      maxResults: MAX_RESULTS,
+    const explicitPreferences = toolRequest?.preferences ?? preferences;
+    const preferencesWithSources = {
+      ...explicitPreferences,
+      ...(selectedSources && !explicitPreferences?.includedProviders
+        ? { includedProviders: selectedSources }
+        : {}),
     };
+    const requestPreferences = {
+      ...mergePreferences(preferencesWithSources, learned),
+      ...(taste.votes > 0 || Object.keys(taste.types ?? {}).length > 0 ? { taste } : {}),
+      maxResults: explicitPreferences?.maxResults ?? preferences?.maxResults ?? MAX_RESULTS,
+    };
+
+    const effectiveSources: RetailerSource[] | undefined = toolArgs?.retailers?.length
+      ? (toolArgs.retailers as RetailerSource[])
+      : selectedSources;
 
     // Back Market and Target listings are collected in the user's own
     // browser by the extension. Best-effort: no extension → the provider is
     // simply absent from the request and from the eligible set.
     const browserProviders = BROWSER_PROVIDER_IDS.filter(
       (id) =>
-        !isProviderDisabled(id) && (!selectedSources || selectedSources.includes(id))
+        !isProviderDisabled(id) && (!effectiveSources || effectiveSources.includes(id))
     );
     const extensionResults = browserProviders.length
-      ? await requestBrowserResults({ query, providers: browserProviders })
+      ? await requestBrowserResults({ query: effectiveQuery, providers: browserProviders })
       : null;
 
     // When the shopper has opted into the local Target catalog, its results are
@@ -328,17 +426,16 @@ export function useIntelligentSearch() {
     // come back empty even though the catalog holds them.
     const browserResults = await withTargetCorpus(
       extensionResults,
-      query,
-      selectedSources
+      effectiveQuery,
+      effectiveSources
     );
 
     const payload = {
-      query,
-      destination,
-      sort,
+      query: effectiveQuery,
+      destination: toolRequest?.destination ?? destination,
+      sort: toolRequest?.sort ?? sort,
       preferences: requestPreferences,
-      // No candidatePlan on first search — WebLLM may not be ready yet
-      // Server falls back to deterministic planner
+      ...(toolRequest?.candidatePlan ? { candidatePlan: toolRequest.candidatePlan } : {}),
       ...(browserResults ? { browserResults } : {}),
     };
 
@@ -352,48 +449,6 @@ export function useIntelligentSearch() {
     }
     if (!streamed && !controller.signal.aborted) {
       await runBatched(payload, controller.signal, query);
-    }
-
-    // ── WebLLM enhancement: re-search with a model-generated plan ──
-    // Best-effort and non-blocking for the primary results above.
-    try {
-      const status = await client.getStatus();
-      if (status.available && status.state === 'ready' && !controller.signal.aborted) {
-        const planResult = await client.createSearchPlan({
-          query,
-          preferences,
-          availableProviders: (selectedSources as import('@/search/types').ProviderId[]) || [],
-        });
-
-        if (planResult.source === 'webllm' && planResult.plan) {
-          // Re-search with the WebLLM-generated plan
-          const enhancedResponse = await fetch('/api/search', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              query,
-              destination,
-              sort,
-              preferences: requestPreferences,
-              candidatePlan: planResult.plan,
-              ...(browserResults ? { browserResults } : {}),
-            }),
-            signal: AbortSignal.timeout ? AbortSignal.timeout(15000) : undefined,
-          });
-
-          if (enhancedResponse.ok) {
-            const enhancedData: SearchApiResponse = await enhancedResponse.json();
-            setState(s => ({
-              ...s,
-              isLoading: false,
-              streaming: false,
-              response: enhancedData,
-            }));
-          }
-        }
-      }
-    } catch {
-      // WebLLM enhancement failed — the primary results stand
     }
   }, [client, runBatched, runStreamed]);
 
@@ -443,6 +498,7 @@ export function useIntelligentSearch() {
   return {
     state,
     search,
+    parseLocalQuery,
     fetchStoreResults,
     enableLocalAI,
   };

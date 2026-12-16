@@ -2,16 +2,16 @@
 
 // ── On-device AI opt-in ─────────────────────────────────────────────────
 //
-// The local model is ~0.9 GB (measured: 934.2 MB of weight shards). It used to
-// download itself a second after the home page painted, which is what Safari on
-// iOS answered with "A problem repeatedly occurred". Now the download only ever
-// starts from this control, and it is not offered where the model cannot fit.
+// The local model is the fine-tuned FunctionGemma 270M query parser (~280 MB
+// in q8f16_1 WebLLM format). It used to ship a ~0.9 GB general model that
+// downloaded itself a second after paint (the Safari iOS crash); now the
+// download only starts from this control, and is not offered where it cannot fit.
 
 import { Brain, Loader2 } from 'lucide-react';
 import type { LocalAIPolicy } from '@/lib/webllm/capability';
 
-/** Measured weight size for the default model, rounded for the label. */
-const DOWNLOAD_LABEL = '≈0.9 GB';
+/** Approximate browser download for the quantized 270M model. */
+const DOWNLOAD_LABEL = '≈280 MB';
 
 interface LocalAIButtonProps {
   policy: LocalAIPolicy | null;
