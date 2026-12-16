@@ -1,0 +1,212 @@
+[
+  {
+    "type": "function",
+    "function": {
+      "name": "search_products",
+      "description": "Search Emporika's merchant catalog (Walmart, Best Buy, Target, eBay, Shopify, Etsy, Amazon, Lowe's, Back Market) for products matching a shopper's natural-language request. Extract every constraint the shopper states into its own argument; never invent constraints they did not state.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 300,
+            "description": "Product search phrase, with price/sort/merchant words removed."
+          },
+          "min_price": {
+            "type": "number",
+            "minimum": 0,
+            "description": "Minimum price in the stated currency."
+          },
+          "max_price": {
+            "type": "number",
+            "exclusiveMinimum": 0,
+            "description": "Maximum price the shopper will pay."
+          },
+          "currency": {
+            "type": "string",
+            "enum": [
+              "USD",
+              "EUR",
+              "GBP",
+              "CAD",
+              "AUD",
+              "JPY"
+            ],
+            "description": "Three-letter currency code when the shopper names one."
+          },
+          "condition": {
+            "type": "string",
+            "enum": [
+              "new",
+              "used",
+              "refurbished",
+              "open_box",
+              "any"
+            ],
+            "description": "Product condition; omit unless the shopper asks for one."
+          },
+          "retailers": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "walmart",
+                "bestbuy",
+                "target",
+                "ebay",
+                "shopify",
+                "etsy",
+                "amazon",
+                "lowes",
+                "backmarket"
+              ]
+            },
+            "minItems": 1,
+            "maxItems": 5,
+            "uniqueItems": true,
+            "description": "Stores the shopper named; omit to search all Emporika stores."
+          },
+          "sort": {
+            "type": "string",
+            "enum": [
+              "relevance",
+              "price_low_to_high",
+              "price_high_to_low",
+              "rating"
+            ],
+            "description": "Ordering requested by the shopper; omit for relevance."
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 30,
+            "description": "How many results the shopper asked for."
+          },
+          "country": {
+            "type": "string",
+            "enum": [
+              "US",
+              "CA",
+              "GB",
+              "AU",
+              "DE",
+              "JP",
+              "FR"
+            ],
+            "description": "Destination country if the shopper names where it ships."
+          },
+          "postal_code": {
+            "type": "string",
+            "minLength": 2,
+            "maxLength": 16,
+            "description": "Postal code, only together with country."
+          },
+          "details": {
+            "type": "boolean",
+            "description": "True only if full product details were requested."
+          },
+          "brands": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 60
+            },
+            "minItems": 1,
+            "maxItems": 5,
+            "uniqueItems": true,
+            "description": "Brands the shopper wants."
+          },
+          "exclude_brands": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 60
+            },
+            "minItems": 1,
+            "maxItems": 5,
+            "uniqueItems": true,
+            "description": "Brands the shopper refuses."
+          },
+          "required_features": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 60
+            },
+            "minItems": 1,
+            "maxItems": 10,
+            "uniqueItems": true,
+            "description": "Features the product must have."
+          },
+          "exclusions": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 60
+            },
+            "minItems": 1,
+            "maxItems": 10,
+            "uniqueItems": true,
+            "description": "Materials or attributes the product must not have."
+          },
+          "color": {
+            "type": "string",
+            "enum": [
+              "black",
+              "white",
+              "red",
+              "blue",
+              "green",
+              "gray",
+              "silver",
+              "gold",
+              "pink",
+              "purple",
+              "brown",
+              "beige",
+              "navy"
+            ],
+            "description": "Primary color requested."
+          },
+          "size": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 20,
+            "description": "Size requested (shoe/clothing/load size)."
+          },
+          "free_shipping": {
+            "type": "boolean",
+            "description": "True only when free shipping is required."
+          },
+          "min_rating": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 5,
+            "description": "Minimum star rating."
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "list_retailers",
+      "description": "List the stores Emporika can currently search. Use only when the shopper asks which stores/retailers are available.",
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      }
+    }
+  }
+]
