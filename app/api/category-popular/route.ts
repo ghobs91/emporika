@@ -14,10 +14,11 @@ import type { PopularItem, PopularSourceStatus } from '@/types/popular';
 /**
  * Per-category popular feed for the home carousels (limit=15 by default) and
  * the full category pages (limit=60). Each request asks the retailers that
- * sell that category for their own ranked items (Best Buy, Walmart and eBay
- * for the four common shelves; Walmart and eBay only for Health & Beauty,
- * Baby and Books/Music/Movies) and merges them with the same deterministic
- * rules as /api/popular — retailer ordering is never re-scored.
+ * sell that category for ranked items — Best Buy, Walmart and eBay on the
+ * four common shelves (all but Best Buy on the three extra shelves), plus
+ * Shopify's taxonomy-filtered review-ranked picks — and merges them with the
+ * same deterministic rules as /api/popular. Retailer order is preserved; the
+ * Shopify pool is ranked locally before merging.
  */
 
 export const runtime = 'nodejs';

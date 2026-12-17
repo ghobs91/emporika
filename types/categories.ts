@@ -92,8 +92,8 @@ export function isCommonCategory(value: string): value is CommonCategory {
 
 /**
  * Additional popular shelves that Walmart and eBay both carry but Best Buy
- * does not. They reuse the category-popular pipeline but only query the
- * Walmart bestseller and eBay category feeds.
+ * does not. They reuse the category-popular pipeline, querying the Walmart
+ * bestseller, eBay category, and Shopify review-ranked feeds.
  */
 export type ExtraPopularCategory =
   | 'health-beauty'
@@ -102,7 +102,7 @@ export type ExtraPopularCategory =
 
 export type PopularCategory = CommonCategory | ExtraPopularCategory;
 
-export type PopularRetailer = 'bestbuy' | 'walmart' | 'ebay';
+export type PopularRetailer = 'bestbuy' | 'walmart' | 'ebay' | 'shopify';
 
 export interface PopularCategoryConfig {
   id: PopularCategory;
@@ -110,13 +110,52 @@ export interface PopularCategoryConfig {
   description: string;
   /** eBay department/top-level category ids queried for this shelf. */
   ebayIds: readonly string[];
+  /**
+   * Shopify standard taxonomy category GIDs (e.g.
+   * `gid://shopify/TaxonomyCategory/el`). The Global Catalog treats the list
+   * as OR and includes a category's descendants, so top-level verticals are
+   * intentional. Verified live 2026-12-17 against catalog.shopify.com.
+   */
+  shopifyCategoryIds: readonly string[];
   bestBuyCategory?: string;
   /** Retailers that answer this shelf; drives which source fetchers run. */
   retailers: readonly PopularRetailer[];
 }
 
-const ALL_POPULAR_RETAILERS: readonly PopularRetailer[] = ['bestbuy', 'walmart', 'ebay'];
-const WALMART_EBAY_RETAILERS: readonly PopularRetailer[] = ['walmart', 'ebay'];
+const ALL_POPULAR_RETAILERS: readonly PopularRetailer[] = [
+  'bestbuy',
+  'walmart',
+  'ebay',
+  'shopify',
+];
+const WALMART_EBAY_SHOPIFY_RETAILERS: readonly PopularRetailer[] = [
+  'walmart',
+  'ebay',
+  'shopify',
+];
+
+/**
+ * Shopify taxonomy verticals for each shelf, using the v2026-08 taxonomy.
+ * Home & Kitchen spans Home & Garden plus Furniture and Hardware; Electronics
+ * includes Cameras & Optics. Books/Music/Movies uses Media (which contains
+ * Books, Movies & TV and Music in Shopify's taxonomy).
+ */
+const SHOPIFY_POPULAR_TAXONOMY_IDS: Record<PopularCategory, readonly string[]> = {
+  electronics: [
+    'gid://shopify/TaxonomyCategory/el',
+    'gid://shopify/TaxonomyCategory/co',
+  ],
+  home: [
+    'gid://shopify/TaxonomyCategory/hg',
+    'gid://shopify/TaxonomyCategory/fr',
+    'gid://shopify/TaxonomyCategory/ha',
+  ],
+  sports: ['gid://shopify/TaxonomyCategory/sg'],
+  toys: ['gid://shopify/TaxonomyCategory/tg'],
+  'health-beauty': ['gid://shopify/TaxonomyCategory/hb'],
+  baby: ['gid://shopify/TaxonomyCategory/bt'],
+  'books-music-movies': ['gid://shopify/TaxonomyCategory/me'],
+};
 
 function commonPopularConfig(category: CommonCategory): PopularCategoryConfig {
   const base = PRODUCT_CATEGORIES[category];
@@ -125,6 +164,7 @@ function commonPopularConfig(category: CommonCategory): PopularCategoryConfig {
     name: base.name,
     description: base.description,
     ebayIds: base.ebayId ? [base.ebayId] : [],
+    shopifyCategoryIds: SHOPIFY_POPULAR_TAXONOMY_IDS[category],
     ...(base.bestBuyCategory ? { bestBuyCategory: base.bestBuyCategory } : {}),
     retailers: ALL_POPULAR_RETAILERS,
   };
@@ -132,8 +172,8 @@ function commonPopularConfig(category: CommonCategory): PopularCategoryConfig {
 
 /**
  * Front-page category roster, in display order. The first four are the Best
- * Buy/eBay/Walmart intersection; the last three are Walmart+eBay-only because
- * Best Buy has no matching department.
+ * Buy/eBay/Walmart intersection; the last three have no Best Buy department
+ * (Walmart + eBay + Shopify answer those shelves).
  */
 export const POPULAR_CATEGORY_CONFIGS: Record<PopularCategory, PopularCategoryConfig> = {
   electronics: commonPopularConfig('electronics'),
@@ -145,21 +185,24 @@ export const POPULAR_CATEGORY_CONFIGS: Record<PopularCategory, PopularCategoryCo
     name: '💄 Health & Beauty',
     description: 'Popular wellness, skincare, and personal care',
     ebayIds: ['26395'], // Health & Beauty
-    retailers: WALMART_EBAY_RETAILERS,
+    shopifyCategoryIds: SHOPIFY_POPULAR_TAXONOMY_IDS['health-beauty'],
+    retailers: WALMART_EBAY_SHOPIFY_RETAILERS,
   },
   baby: {
     id: 'baby',
     name: '🍼 Baby',
     description: 'Popular baby essentials, gear, and care',
     ebayIds: ['2984'], // Baby
-    retailers: WALMART_EBAY_RETAILERS,
+    shopifyCategoryIds: SHOPIFY_POPULAR_TAXONOMY_IDS['baby'],
+    retailers: WALMART_EBAY_SHOPIFY_RETAILERS,
   },
   'books-music-movies': {
     id: 'books-music-movies',
     name: '📚 Books, Music & Movies',
     description: 'Popular books, music, and film',
     ebayIds: ['267', '11232', '11233'], // Books & Magazines, Movies & TV, Music
-    retailers: WALMART_EBAY_RETAILERS,
+    shopifyCategoryIds: SHOPIFY_POPULAR_TAXONOMY_IDS['books-music-movies'],
+    retailers: WALMART_EBAY_SHOPIFY_RETAILERS,
   },
 };
 
@@ -185,6 +228,7 @@ const POPULAR_RETAILER_NAMES: Record<PopularRetailer, string> = {
   bestbuy: 'Best Buy',
   walmart: 'Walmart',
   ebay: 'eBay',
+  shopify: 'Shopify',
 };
 
 export function getPopularCategoryRetailerNames(category: PopularCategory): string[] {

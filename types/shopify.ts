@@ -341,7 +341,9 @@ export interface ShopifySearchFilters {
   price_tier?: string[];
   /**
    * Category filters, combined with OR logic. The live schema takes plain
-   * strings (taxonomy values/names), not `{ id, taxonomy }` objects.
+   * strings, including Shopify taxonomy GIDs
+   * (`gid://shopify/TaxonomyCategory/...`) rather than `{ id, taxonomy }`
+   * objects.
    */
   categories?: string[];
 }

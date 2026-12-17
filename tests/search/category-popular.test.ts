@@ -3,21 +3,25 @@
 // Covers the category-popular contract: the common category set (Best Buy,
 // eBay and Walmart intersection), deterministic limit handling, Walmart
 // bestseller-query fan-out/interleaving, eBay Buy Marketing BEST_SELLING with
-// Browse Best Match fallback, and three-retailer merge order. No network:
-// retailer clients are spied.
+// Browse Best Match fallback, Shopify taxonomy-filtered review-ranked picks,
+// and four-retailer merge order. No network: retailer clients are spied and
+// the Shopify search entry point is mocked.
 
-import { describe, it, expect, afterEach, vi } from 'vitest';
+import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
 import { walmartAPI } from '@/lib/walmart';
 import { ebayAPI, EbayApiError, EbayScopeUnavailableError } from '@/lib/ebay';
+import { searchShopifyProducts } from '@/lib/shopify';
 import { fetchBestBuyCategoryRecommendations } from '@/search/bestbuy-recommendations';
 import {
   CATEGORY_POPULAR_DEFAULT_LIMIT,
   CATEGORY_POPULAR_FULL_LIMIT,
   CATEGORY_POPULAR_MAX_LIMIT,
+  SHOPIFY_CATEGORY_POPULAR_QUERIES,
   WALMART_CATEGORY_POPULAR_QUERIES,
   categoryPopularSources,
   fetchCategoryPopular,
   fetchEbayCategoryPopular,
+  fetchShopifyCategoryPopular,
   fetchWalmartCategoryPopular,
   interleaveProductRounds,
   normalizeCategoryPopularLimit,
@@ -33,6 +37,19 @@ import {
 import type { UnifiedProduct } from '@/types/unified';
 import type { WalmartSearchResponse } from '@/types/walmart';
 import type { EbaySearchResponse } from '@/types/ebay';
+import type {
+  ShopifyProduct,
+  ShopifyRating,
+  ShopifySearchResponse,
+} from '@/types/shopify';
+
+vi.mock('@/lib/shopify', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/shopify')>();
+  return {
+    ...actual,
+    searchShopifyProducts: vi.fn(async () => null),
+  };
+});
 
 vi.mock('@/search/bestbuy-recommendations', () => ({
   fetchBestBuyCategoryRecommendations: vi.fn(async () => ({
@@ -124,6 +141,54 @@ function mockEbayMarketingUnavailable() {
     .mockRejectedValue(new EbayScopeUnavailableError('{"error":"invalid_scope"}'));
 }
 
+function shopifyProduct(
+  id: string,
+  title: string,
+  rating?: { value: number; count: number }
+): ShopifyProduct {
+  const ratingValue: ShopifyRating | undefined = rating
+    ? { value: rating.value, scale_max: 5, count: rating.count }
+    : undefined;
+  return {
+    id: `gid://shopify/p/${id}`,
+    title,
+    description: { plain: `${title} description` },
+    price_range: {
+      min: { amount: 19.99, currency: 'USD' },
+      max: { amount: 19.99, currency: 'USD' },
+    },
+    media: [{ type: 'image', url: `https://example.com/${id}.jpg` }],
+    variants: [
+      {
+        id: `gid://shopify/ProductVariant/${id}`,
+        title: 'Default',
+        url: `https://example.com/products/${id}`,
+        price: { amount: 19.99, currency: 'USD' },
+        seller: { name: 'Example Store', domain: 'example.myshopify.com' },
+      },
+    ],
+    ...(ratingValue ? { rating: ratingValue } : {}),
+  } as ShopifyProduct;
+}
+
+function shopifyResponse(products: ShopifyProduct[]): ShopifySearchResponse {
+  return {
+    ucp: { version: '2026-08-25', capabilities: {} },
+    products,
+    pagination: {
+      cursor: 'cursor',
+      has_next_page: false,
+      total_count: products.length,
+    },
+  };
+}
+
+beforeEach(() => {
+  const shopifySearch = vi.mocked(searchShopifyProducts);
+  shopifySearch.mockReset();
+  shopifySearch.mockResolvedValue(null);
+});
+
 afterEach(() => {
   vi.restoreAllMocks();
 });
@@ -164,20 +229,40 @@ describe('extra popular categories', () => {
     expect(isPopularCategory('unknown')).toBe(false);
   });
 
-  it('uses only Walmart and eBay sources and has three Walmart queries per extra shelf', () => {
+  it('uses Walmart, eBay and Shopify sources and has three queries per extra shelf', () => {
     for (const category of ['health-beauty', 'baby', 'books-music-movies'] as const) {
       const config = getPopularCategoryConfig(category);
-      expect(config.retailers).toEqual(['walmart', 'ebay']);
+      expect(config.retailers).toEqual(['walmart', 'ebay', 'shopify']);
       expect(config.ebayIds.length).toBeGreaterThan(0);
+      expect(config.shopifyCategoryIds.length).toBeGreaterThan(0);
       expect(WALMART_CATEGORY_POPULAR_QUERIES[category]).toHaveLength(3);
+      expect(SHOPIFY_CATEGORY_POPULAR_QUERIES[category]).toHaveLength(3);
 
       const sources = categoryPopularSources(category, 15);
       expect(sources.map((s) => s.id)).toEqual([
         'walmart-category-bestsellers',
         'ebay-category-popularity',
+        'shopify-category-popularity',
       ]);
       expect(sources.every((s) => !s.id.startsWith('bestbuy'))).toBe(true);
     }
+  });
+
+  it('maps every shelf to Shopify taxonomy category GIDs', () => {
+    for (const category of POPULAR_CATEGORIES) {
+      const config = getPopularCategoryConfig(category);
+      expect(config.shopifyCategoryIds.length).toBeGreaterThan(0);
+      for (const gid of config.shopifyCategoryIds) {
+        expect(gid).toMatch(/^gid:\/\/shopify\/TaxonomyCategory\/[a-z]+$/);
+      }
+    }
+    expect(getPopularCategoryConfig('electronics').shopifyCategoryIds).toEqual([
+      'gid://shopify/TaxonomyCategory/el',
+      'gid://shopify/TaxonomyCategory/co',
+    ]);
+    expect(getPopularCategoryConfig('books-music-movies').shopifyCategoryIds).toEqual([
+      'gid://shopify/TaxonomyCategory/me',
+    ]);
   });
 });
 
@@ -368,19 +453,117 @@ describe('eBay category popular', () => {
   });
 });
 
+describe('Shopify category popular', () => {
+  it('filters by taxonomy GIDs with a rating floor and ranks by review-weighted rating', async () => {
+    const search = vi.mocked(searchShopifyProducts);
+    search.mockImplementation(async (params) => {
+      if (params.query === SHOPIFY_CATEGORY_POPULAR_QUERIES.electronics[0]) {
+        return shopifyResponse([
+          shopifyProduct('low', 'Low Reviewed Headphones', { value: 4.2, count: 10 }),
+          shopifyProduct('high', 'High Reviewed Headphones', { value: 4.8, count: 500 }),
+        ]);
+      }
+      if (params.query === SHOPIFY_CATEGORY_POPULAR_QUERIES.electronics[1]) {
+        return shopifyResponse([
+          shopifyProduct('mid', 'Mid Reviewed Headphones', { value: 4.5, count: 100 }),
+          shopifyProduct('high', 'Duplicate High Reviewed Headphones', { value: 4.8, count: 500 }),
+        ]);
+      }
+      return shopifyResponse([
+        shopifyProduct('unrated', 'Unrated Headphones'),
+      ]);
+    });
+
+    const items = await fetchShopifyCategoryPopular('electronics', 15);
+
+    expect(search).toHaveBeenCalledTimes(3);
+    for (const query of SHOPIFY_CATEGORY_POPULAR_QUERIES.electronics) {
+      expect(search).toHaveBeenCalledWith(
+        expect.objectContaining({
+          query,
+          filters: expect.objectContaining({
+            available: true,
+            ships_to: { country: 'US' },
+            categories: [
+              'gid://shopify/TaxonomyCategory/el',
+              'gid://shopify/TaxonomyCategory/co',
+            ],
+            rating: { variant: { min: 4, min_count: 5 } },
+          }),
+          context: { address_country: 'US', currency: 'USD', language: 'en' },
+        })
+      );
+    }
+    expect(items.map((product) => product.name)).toEqual([
+      'High Reviewed Headphones — Example Store',
+      'Mid Reviewed Headphones — Example Store',
+      'Low Reviewed Headphones — Example Store',
+      'Unrated Headphones — Example Store',
+    ]);
+    expect(items.map((product) => product.id)).toEqual([
+      'shopify-high',
+      'shopify-mid',
+      'shopify-low',
+      'shopify-unrated',
+    ]);
+  });
+
+  it('keeps surviving queries when one Shopify query rejects', async () => {
+    const search = vi.mocked(searchShopifyProducts);
+    const queries = SHOPIFY_CATEGORY_POPULAR_QUERIES.baby;
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    search.mockImplementation(async (params) => {
+      if (params.query === queries[0]) throw new Error('shopify query failed');
+      return shopifyResponse([
+        shopifyProduct('baby-ok', `Shopify Baby ${params.query}`, { value: 4.5, count: 30 }),
+      ]);
+    });
+
+    const items = await fetchShopifyCategoryPopular('baby', 15);
+
+    expect(search).toHaveBeenCalledTimes(3);
+    expect(items).toHaveLength(1);
+    expect(items[0].name).toContain('Shopify Baby');
+    expect(consoleError).toHaveBeenCalled();
+  });
+
+  it('reports a failure when every Shopify query rejects', async () => {
+    const search = vi.mocked(searchShopifyProducts);
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    search.mockRejectedValue(new Error('shopify down'));
+
+    await expect(fetchShopifyCategoryPopular('home', 15)).rejects.toThrow('shopify down');
+    expect(consoleError).toHaveBeenCalledTimes(3);
+  });
+
+  it('returns an empty list without searching when a shelf has no taxonomy ids', async () => {
+    const search = vi.mocked(searchShopifyProducts);
+    const original = getPopularCategoryConfig('sports').shopifyCategoryIds;
+    const config = getPopularCategoryConfig('sports') as { shopifyCategoryIds: readonly string[] };
+    config.shopifyCategoryIds = [];
+    try {
+      await expect(fetchShopifyCategoryPopular('sports', 15)).resolves.toEqual([]);
+      expect(search).not.toHaveBeenCalled();
+    } finally {
+      config.shopifyCategoryIds = original;
+    }
+  });
+});
+
 describe('category popular sources and merge', () => {
-  it('declares all three retailers with unique ids and labels', () => {
+  it('declares all four retailers with unique ids and labels', () => {
     const sources = categoryPopularSources('toys', 15);
     expect(sources.map((s) => s.id)).toEqual([
       'bestbuy-category-popularity',
       'walmart-category-bestsellers',
       'ebay-category-popularity',
+      'shopify-category-popularity',
     ]);
-    expect(new Set(sources.map((s) => s.id)).size).toBe(3);
+    expect(new Set(sources.map((s) => s.id)).size).toBe(4);
     expect(sources.every((s) => s.label.includes('Toys & Games'))).toBe(true);
   });
 
-  it('never calls Best Buy when merging an extra Walmart/eBay-only category', async () => {
+  it('never calls Best Buy when merging an extra category without a Best Buy department', async () => {
     const bestBuy = vi.mocked(fetchBestBuyCategoryRecommendations);
     bestBuy.mockClear();
     const queries = WALMART_CATEGORY_POPULAR_QUERIES.baby;
@@ -393,6 +576,11 @@ describe('category popular sources and merge', () => {
     vi.spyOn(ebayAPI, 'getCategoryPopularProducts').mockResolvedValue(
       ebayResponse([{ itemId: 'eb-baby', title: 'eBay Baby Item' }])
     );
+    vi.mocked(searchShopifyProducts).mockResolvedValue(
+      shopifyResponse([
+        shopifyProduct('shop-baby', 'Shopify Baby Item', { value: 4.7, count: 80 }),
+      ])
+    );
 
     const result = await fetchCategoryPopular('baby', 6);
 
@@ -400,13 +588,14 @@ describe('category popular sources and merge', () => {
     expect(result.sources.map((source) => source.id)).toEqual([
       'walmart-category-bestsellers',
       'ebay-category-popularity',
+      'shopify-category-popularity',
     ]);
     expect(result.sources.every((source) => source.fetched > 0)).toBe(true);
     expect(result.items.length).toBeGreaterThan(0);
     expect(result.items.every((item) => item.sourceId !== 'bestbuy-category-popularity')).toBe(true);
   });
 
-  it('merges the three retailer feeds a rank at a time, keeping each source order', async () => {
+  it('merges the four retailer feeds a rank at a time, keeping each source order', async () => {
     const queries = WALMART_CATEGORY_POPULAR_QUERIES.electronics;
     vi.spyOn(walmartAPI, 'searchProducts').mockImplementation(async (params) => {
       const query = params.query ?? '';
@@ -420,6 +609,12 @@ describe('category popular sources and merge', () => {
       ebayResponse([
         { itemId: 'eb-0', title: 'eBay Product Zero' },
         { itemId: 'eb-1', title: 'eBay Product One' },
+      ])
+    );
+    vi.mocked(searchShopifyProducts).mockResolvedValue(
+      shopifyResponse([
+        shopifyProduct('sh-0', 'Shopify Product Zero', { value: 4.8, count: 300 }),
+        shopifyProduct('sh-1', 'Shopify Product One', { value: 4.6, count: 120 }),
       ])
     );
 

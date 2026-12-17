@@ -3,12 +3,12 @@
 // The home page shows seven category carousels (see POPULAR_CATEGORIES in
 // types/categories.ts): the four categories Best Buy, eBay and Walmart all
 // sell (Electronics, Home & Kitchen, Sports & Outdoors, Toys & Games), plus
-// Health & Beauty, Baby and Books/Music/Movies, which only Walmart and eBay
-// carry. Each row asks the retailers that sell it: "what is most popular in
-// this department right now?"
+// Health & Beauty, Baby and Books/Music/Movies, which have no Best Buy
+// department. Every shelf also asks Shopify's Global Catalog. Each row asks
+// the retailers that sell it: "what is most popular in this department right
+// now?"
 //
-// Each retailer answers in its own vocabulary, and none of these feeds is
-// re-scored here:
+// Each retailer answers in its own vocabulary:
 //
 // 1. `bestbuy-category` — `GET /v1/products/trendingViewed(categoryId=…)`
 //    and `mostViewed(categoryId=…)` per department feed (already cached and
@@ -29,6 +29,14 @@
 //    categories (Books & Magazines, Movies & TV, Music), interleaved a rank
 //    at a time. Measured 2026-12-16: the current keyset lacks `buy.marketing`,
 //    so the live path exercises that fallback.
+// 4. `shopify-category-popularity` — Shopify's Global Catalog has no
+//    bestseller ranking or category-only browse for cross-merchant queries.
+//    We constrain `search_catalog` with the Shopify taxonomy category GIDs
+//    (OR, including descendants) and a departmental query fan-out, add a
+//    rating-count floor, then rank the returned pool locally by
+//    `shopifyPopularityScore` (rating-weighted review count) via
+//    `rankShopifyPoolByPopularity`. This is a review-backed popularity proxy,
+//    not Shopify sales rank, so the source label says so.
 //
 // Selection is the existing deterministic `selectPopular`: dedupe by product
 // id and normalized title in source-priority order, then interleave the
@@ -39,6 +47,12 @@ import { walmartAPI } from '@/lib/walmart';
 import { ebayAPI, EbayApiError, EbayScopeUnavailableError } from '@/lib/ebay';
 import { fetchBestBuyCategoryRecommendations } from '@/search/bestbuy-recommendations';
 import { selectPopular, type PopularBatch, type PopularSource } from '@/search/popular';
+import { convertShopifyToUnified, searchShopifyProducts } from '@/lib/shopify';
+import {
+  fetchShopifyProductPool,
+  rankShopifyPoolByPopularity,
+} from '@/search/shopify-pool';
+import type { ShopifyProduct } from '@/types/shopify';
 import {
   getPopularCategoryConfig,
   isCommonCategory,
@@ -81,6 +95,24 @@ export const WALMART_CATEGORY_POPULAR_QUERIES: Record<
   'health-beauty': ['health and beauty', 'skin care', 'vitamins supplements'],
   baby: ['baby', 'baby essentials', 'diapers'],
   'books-music-movies': ['books', 'vinyl records', 'dvd movies'],
+};
+
+/**
+ * Shopify Global Catalog search queries for each shelf. They sit inside the
+ * taxonomy category filter (so the query only narrows within the department)
+ * and widen the candidate pool before the local review-weighted ranking.
+ */
+export const SHOPIFY_CATEGORY_POPULAR_QUERIES: Record<
+  PopularCategory,
+  readonly [string, string, string]
+> = {
+  electronics: ['electronics', 'computer accessories', 'headphones'],
+  home: ['home kitchen', 'kitchen appliances', 'bedding'],
+  sports: ['sports outdoors', 'fitness equipment', 'camping gear'],
+  toys: ['toys', 'board games', 'action figures'],
+  'health-beauty': ['health and beauty', 'skin care', 'vitamins supplements'],
+  baby: ['baby', 'baby essentials', 'diapers'],
+  'books-music-movies': ['books', 'vinyl records', 'movies'],
 };
 
 export function normalizeCategoryPopularLimit(limit?: number | null): number {
@@ -227,10 +259,71 @@ export async function fetchBestBuyCategoryPopular(
 }
 
 /**
+ * Shopify review-backed category pool. Global Catalog returns no sales-rank
+ * ordering and cross-merchant category browsing requires a shop scope, so we
+ * filter by taxonomy category GIDs and a few department queries, enforce a
+ * rating-count floor, and rank the pooled products with the shared
+ * review-count-weighted score. One query failing keeps the others; if every
+ * query fails the source is reported as failed rather than silently empty.
+ */
+export async function fetchShopifyCategoryPopular(
+  category: PopularCategory,
+  limit: number
+): Promise<UnifiedProduct[]> {
+  const categories = [...getPopularCategoryConfig(category).shopifyCategoryIds];
+  if (categories.length === 0) return [];
+
+  const queries = SHOPIFY_CATEGORY_POPULAR_QUERIES[category];
+  const products: ShopifyProduct[] = [];
+  let firstError: unknown;
+
+  // Sequential within a shelf: the live Global Catalog rate-limits bursts
+  // (~5 rapid requests -> 429 with retry_after 1s). Seven home carousels call
+  // their sources concurrently, so a shelf should not fire three queries at
+  // once on top of that.
+  for (const query of queries) {
+    try {
+      const pool = await fetchShopifyProductPool(
+        searchShopifyProducts,
+        {
+          query,
+          filters: {
+            available: true,
+            ships_to: { country: 'US' },
+            categories,
+            rating: { variant: { min: 4, min_count: 5 } },
+          },
+          context: { address_country: 'US', currency: 'USD', language: 'en' },
+        },
+        1
+      );
+      products.push(...pool.products);
+    } catch (error) {
+      if (!firstError) firstError = error;
+      console.error(`Shopify ${category} query "${query}" failed:`, error);
+    }
+  }
+
+  if (products.length === 0 && firstError) throw firstError;
+
+  const unique = new Map<string, ShopifyProduct>();
+  for (const product of products) {
+    if (!unique.has(product.id)) unique.set(product.id, product);
+  }
+
+  const ranked = rankShopifyPoolByPopularity(
+    [...unique.values()],
+    Math.max(limit, CATEGORY_POPULAR_DEFAULT_LIMIT)
+  );
+  return convertShopifyToUnified(ranked);
+}
+
+/**
  * Sources for one category, highest priority first. Priority decides who wins
  * a deduplicated item; selectPopular then interleaves the retailers. Only the
  * four common categories include Best Buy; the three extra shelves are
- * Walmart + eBay.
+ * Walmart + eBay + Shopify. Shopify is last priority because its ordering is
+ * a review-backed proxy rather than a retailer popularity ranking.
  */
 export function categoryPopularSources(
   category: PopularCategory,
@@ -259,6 +352,13 @@ export function categoryPopularSources(
       fetch: () => fetchEbayCategoryPopular(category, limit),
     }
   );
+  if (config.retailers.includes('shopify')) {
+    sources.push({
+      id: 'shopify-category-popularity',
+      label: `Shopify popular picks (review-ranked) — ${categoryName}`,
+      fetch: () => fetchShopifyCategoryPopular(category, limit),
+    });
+  }
   return sources;
 }
 
