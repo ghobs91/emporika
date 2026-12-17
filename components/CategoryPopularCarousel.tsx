@@ -2,7 +2,8 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
-import { ArrowRight, ChevronLeft, ChevronRight, Flame } from 'lucide-react';
+import { ArrowRight, ChevronLeft, ChevronRight } from 'lucide-react';
+import { CATEGORY_STYLES } from './CategoryPillRail';
 import PopularCard from './PopularCard';
 import { useTaste } from '@/hooks/useTaste';
 import { useRegisterRefresh } from '@/hooks/useRegisterRefresh';
@@ -25,19 +26,21 @@ function cleanCategoryName(name: string): string {
 }
 
 /**
- * One horizontal "Popular in <category>" row on the home page.
+ * One horizontal "<category>" row on the home page.
  * Pulls 15 ranked items for this category from /api/category-popular, which
- * merges the retailers that sell it (Best Buy's recommendation feeds plus
- * Walmart bestseller search and eBay Buy Marketing bestsellers — falling back
- * to eBay category Best Match when the Marketing scope is unavailable — for
- * the four common shelves; Walmart and eBay only for Health & Beauty, Baby and
- * Books/Music/Movies). "See all" opens /category/<category> with 60 items.
+ * merges the retailers that sell it: Best Buy's recommendation feeds (the four
+ * common shelves only), Walmart bestseller search, eBay Buy Marketing
+ * bestsellers — falling back to eBay category Best Match when the Marketing
+ * scope is unavailable — and Shopify's taxonomy-filtered, review-ranked
+ * Global Catalog picks. "See all" opens /category/<category> with 60 items.
  */
 export default function CategoryPopularCarousel({
   category,
   limit = 15,
 }: CategoryPopularCarouselProps) {
   const categoryName = cleanCategoryName(getPopularCategoryConfig(category).name);
+  const categoryStyle = CATEGORY_STYLES[category];
+  const CategoryIcon = categoryStyle.icon;
   const [items, setItems] = useState<PopularItem[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -107,13 +110,18 @@ export default function CategoryPopularCarousel({
   };
 
   return (
-    <section aria-label={`Popular in ${categoryName}`} className="mb-12">
+    <section aria-label={categoryName} className="mb-12">
       <div className="flex items-center justify-between mb-4">
         <div className="flex items-center gap-2">
+          <span
+            className={`flex h-8 w-8 items-center justify-center rounded-full ${categoryStyle.className}`}
+            aria-hidden="true"
+          >
+            <CategoryIcon size={16} strokeWidth={2} />
+          </span>
           <h2 className="text-xl md:text-2xl font-semibold text-gray-900 dark:text-white">
-            Popular in {categoryName}
+            {categoryName}
           </h2>
-          <Flame size={20} className="text-orange-500" />
         </div>
 
         <div className="hidden md:flex items-center gap-2">

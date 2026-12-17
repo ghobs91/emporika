@@ -17,7 +17,7 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 
-const CATEGORY_STYLES: Record<PopularCategory, { icon: LucideIcon; className: string }> = {
+export const CATEGORY_STYLES: Record<PopularCategory, { icon: LucideIcon; className: string }> = {
   electronics: {
     icon: Smartphone,
     className: 'bg-blue-100 text-blue-600 dark:bg-blue-900/40 dark:text-blue-300',
