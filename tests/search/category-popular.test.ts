@@ -2,12 +2,13 @@
 //
 // Covers the category-popular contract: the common category set (Best Buy,
 // eBay and Walmart intersection), deterministic limit handling, Walmart
-// bestseller-query fan-out/interleaving, eBay category Best Match mapping,
-// and three-retailer merge order. No network: retailer clients are spied.
+// bestseller-query fan-out/interleaving, eBay Buy Marketing BEST_SELLING with
+// Browse Best Match fallback, and three-retailer merge order. No network:
+// retailer clients are spied.
 
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { walmartAPI } from '@/lib/walmart';
-import { ebayAPI } from '@/lib/ebay';
+import { ebayAPI, EbayApiError, EbayScopeUnavailableError } from '@/lib/ebay';
 import { fetchBestBuyCategoryRecommendations } from '@/search/bestbuy-recommendations';
 import {
   CATEGORY_POPULAR_DEFAULT_LIMIT,
@@ -115,6 +116,12 @@ function ebayResponse(items: Array<{ itemId: string; title: string }>): EbaySear
       categories: [{ categoryId: '293', categoryName: 'Consumer Electronics' }],
     })),
   };
+}
+
+function mockEbayMarketingUnavailable() {
+  return vi
+    .spyOn(ebayAPI, 'getMerchandisedProducts')
+    .mockRejectedValue(new EbayScopeUnavailableError('{"error":"invalid_scope"}'));
 }
 
 afterEach(() => {
@@ -251,15 +258,53 @@ describe('Walmart category bestsellers', () => {
   });
 });
 
-describe('eBay category Best Match', () => {
-  it('requests the department category id with no sort and maps items via normalizeEbayProduct', async () => {
-    const method = vi
+describe('eBay category popular', () => {
+  it('uses Buy Marketing BEST_SELLING catalog products before Browse', async () => {
+    const marketing = vi.spyOn(ebayAPI, 'getMerchandisedProducts').mockResolvedValue({
+      merchandisedProducts: [
+        {
+          epid: '12345',
+          title: 'eBay Catalog TV',
+          image: { imageUrl: 'https://example.com/catalog-tv.jpg' },
+          marketPriceDetails: [
+            { estimatedStartPrice: { value: '199.99', currency: 'USD' } },
+            { estimatedStartPrice: { value: '149.99', currency: 'USD' } },
+          ],
+          averageRating: '4.6',
+          reviewCount: 120,
+        },
+      ],
+    });
+    const browse = vi.spyOn(ebayAPI, 'getCategoryPopularProducts');
+
+    const items = await fetchEbayCategoryPopular('electronics', 15);
+
+    expect(marketing).toHaveBeenCalledWith('293', 45, 'BEST_SELLING');
+    expect(browse).not.toHaveBeenCalled();
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({
+      id: 'ebay-product-12345',
+      name: 'eBay Catalog TV',
+      price: 149.99,
+      image: 'https://example.com/catalog-tv.jpg',
+      productUrl: 'https://www.ebay.com/p/12345',
+      source: 'ebay',
+      category: 'Electronics',
+      customerRating: 4.6,
+      reviewCount: 120,
+    });
+  });
+
+  it('falls back to Browse Best Match when the Marketing scope is unavailable', async () => {
+    const marketing = mockEbayMarketingUnavailable();
+    const browse = vi
       .spyOn(ebayAPI, 'getCategoryPopularProducts')
       .mockResolvedValue(ebayResponse([{ itemId: 'eb1', title: 'eBay TV' }]));
 
     const items = await fetchEbayCategoryPopular('electronics', 15);
 
-    expect(method).toHaveBeenCalledWith('293', 45);
+    expect(marketing).toHaveBeenCalledWith('293', 45, 'BEST_SELLING');
+    expect(browse).toHaveBeenCalledWith('293', 45);
     expect(items).toHaveLength(1);
     expect(items[0]).toMatchObject({
       id: 'ebay-eb1',
@@ -269,7 +314,34 @@ describe('eBay category Best Match', () => {
     });
   });
 
+  it('falls back when the category mapping is rejected by Marketing', async () => {
+    vi.spyOn(ebayAPI, 'getMerchandisedProducts').mockRejectedValue(
+      new EbayApiError(400, 'Bad Request', 'invalid category id')
+    );
+    const browse = vi
+      .spyOn(ebayAPI, 'getCategoryPopularProducts')
+      .mockResolvedValue(ebayResponse([{ itemId: 'eb2', title: 'eBay Fallback TV' }]));
+
+    const items = await fetchEbayCategoryPopular('electronics', 15);
+
+    expect(browse).toHaveBeenCalledWith('293', 45);
+    expect(items.map((p) => p.id)).toEqual(['ebay-eb2']);
+  });
+
+  it('does not hide a Marketing server failure behind Browse Best Match', async () => {
+    vi.spyOn(ebayAPI, 'getMerchandisedProducts').mockRejectedValue(
+      new EbayApiError(500, 'Internal Server Error', 'upstream failed')
+    );
+    const browse = vi.spyOn(ebayAPI, 'getCategoryPopularProducts');
+
+    await expect(fetchEbayCategoryPopular('electronics', 15)).rejects.toThrow(
+      /500 Internal Server Error/
+    );
+    expect(browse).not.toHaveBeenCalled();
+  });
+
   it('fans books/music/movies across three eBay categories and interleaves them', async () => {
+    mockEbayMarketingUnavailable();
     const method = vi
       .spyOn(ebayAPI, 'getCategoryPopularProducts')
       .mockImplementation(async (categoryId) =>
@@ -317,6 +389,7 @@ describe('category popular sources and merge', () => {
       const index = Math.max(0, queries.indexOf(query as (typeof queries)[number]));
       return walmartResponse([{ itemId: index + 1, name: `Walmart ${query} Baby Item` }]);
     });
+    mockEbayMarketingUnavailable();
     vi.spyOn(ebayAPI, 'getCategoryPopularProducts').mockResolvedValue(
       ebayResponse([{ itemId: 'eb-baby', title: 'eBay Baby Item' }])
     );
@@ -342,6 +415,7 @@ describe('category popular sources and merge', () => {
         { itemId: index + 1, name: `Walmart ${query} Product` },
       ]);
     });
+    mockEbayMarketingUnavailable();
     vi.spyOn(ebayAPI, 'getCategoryPopularProducts').mockResolvedValue(
       ebayResponse([
         { itemId: 'eb-0', title: 'eBay Product Zero' },

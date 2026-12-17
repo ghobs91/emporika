@@ -117,6 +117,39 @@ export interface EbayOAuthResponse {
   token_type: string;
 }
 
+// ── Buy Marketing API ──────────────────────────────────────────────────
+// https://developer.ebay.com/api-docs/buy/marketing/resources/merchandised_product/methods/getMerchandisedProducts
+
+export type EbayMarketingMetricName = 'BEST_SELLING';
+
+export interface EbayMarketPriceDetail {
+  conditionGroup?: string;
+  conditionIds?: string[];
+  /** The lowest priced active item for this product on eBay. */
+  estimatedStartPrice?: EbayConvertedAmount;
+}
+
+export interface EbayMerchandisedProduct {
+  averageRating?: string;
+  /** Catalog product identifier; feed this back into Browse search via `epid`. */
+  epid?: string;
+  image?: EbayImage;
+  marketPriceDetails?: EbayMarketPriceDetail[];
+  ratingCount?: number;
+  reviewCount?: number;
+  title?: string;
+}
+
+export interface EbayMerchandisedProductResponse {
+  merchandisedProducts?: EbayMerchandisedProduct[];
+  warnings?: Array<{
+    category: string;
+    domain: string;
+    errorId: number;
+    message: string;
+  }>;
+}
+
 // ── Buy Deals API ──────────────────────────────────────────────────────
 // https://developer.ebay.com/api-docs/buy/deal/resources/deal_item/methods/getDealItems
 // Shapes mirror the published OAS (buy_deal_v1_oas3).

@@ -28,9 +28,10 @@ function cleanCategoryName(name: string): string {
  * One horizontal "Popular in <category>" row on the home page.
  * Pulls 15 ranked items for this category from /api/category-popular, which
  * merges the retailers that sell it (Best Buy's recommendation feeds plus
- * Walmart bestseller search and eBay category Best Match for the four common
- * shelves; Walmart and eBay only for Health & Beauty, Baby and Books/Music/
- * Movies). "See all" opens /category/<category> with 60 items.
+ * Walmart bestseller search and eBay Buy Marketing bestsellers — falling back
+ * to eBay category Best Match when the Marketing scope is unavailable — for
+ * the four common shelves; Walmart and eBay only for Health & Beauty, Baby and
+ * Books/Music/Movies). "See all" opens /category/<category> with 60 items.
  */
 export default function CategoryPopularCarousel({
   category,

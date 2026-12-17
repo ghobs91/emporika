@@ -1,7 +1,7 @@
 import { WalmartProduct } from './walmart';
 import { BestBuyProduct, BestBuyTrendingProduct } from './bestbuy';
 import { TargetProduct, TargetFeaturedDealsProduct } from './target';
-import { EbayItemSummary } from './ebay';
+import { EbayItemSummary, EbayMerchandisedProduct } from './ebay';
 import type { EtsyShopListingWithAssociations } from './etsy';
 import type { AmazonItem, AmazonOfferListing } from './amazon';
 import type { LowesItem } from './lowes';
@@ -577,6 +577,47 @@ export function normalizeEbayProduct(product: EbayItemSummary): UnifiedProduct {
     availableOnline: true, // eBay items are always available online
     shipping: Object.keys(shipping).length > 0 ? shipping : undefined,
     shippingCost,
+  });
+}
+
+/**
+ * Normalize a Buy Marketing `merchandised_product` catalog item into a card.
+ * Marketing returns catalog products (EPID, title, image, lowest active
+ * price, ratings) rather than a seller listing, so the card opens eBay's
+ * catalog product page when an EPID is present and falls back to a title
+ * search otherwise. A product with no published market price stays priceless
+ * rather than rendering as free.
+ */
+export function normalizeEbayMerchandisedProduct(
+  product: EbayMerchandisedProduct,
+  categoryName?: string
+): UnifiedProduct {
+  const prices = (product.marketPriceDetails ?? [])
+    .map((detail) => detail.estimatedStartPrice?.value)
+    .map((value) => (value !== undefined ? parseFloat(value) : NaN))
+    .filter((value) => Number.isFinite(value));
+  const price = prices.length > 0 ? Math.min(...prices) : undefined;
+  const rating = product.averageRating !== undefined ? parseFloat(product.averageRating) : NaN;
+  const epid = product.epid?.trim();
+  const title = product.title?.trim() ?? '';
+  const key =
+    epid ||
+    title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') ||
+    'unknown';
+
+  return withProductAttributes({
+    id: `ebay-product-${key}`,
+    name: title,
+    price,
+    image: product.image?.imageUrl ?? '',
+    productUrl: epid
+      ? `https://www.ebay.com/p/${encodeURIComponent(epid)}`
+      : `https://www.ebay.com/sch/i.html?_nkw=${encodeURIComponent(title)}`,
+    source: 'ebay',
+    category: categoryName,
+    customerRating: Number.isFinite(rating) ? rating : undefined,
+    reviewCount: product.reviewCount,
+    availableOnline: true,
   });
 }
 

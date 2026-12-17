@@ -19,14 +19,16 @@
 //    category. Each query keeps Walmart's own bestseller order; the three
 //    query lists are interleaved a rank at a time so no single query owns the
 //    head of the category pool.
-// 3. `ebay-category-popularity` — category-scoped Browse search with `sort`
-//    omitted (eBay Best Match). The stronger Buy Marketing API
-//    `most_watched_items` / `merchandised_product` endpoints require separate
-//    API approval and leaf category ids; measured 2026-12-16 this keyset gets
-//    `invalid_scope`/403, so the working category-ranked Browse list is used
-//    and the caveat is reported with the rest of the analysis. Books/Music/
-//    Movies spans three top-level eBay categories (Books & Magazines, Movies
-//    & TV, Music), interleaved a rank at a time.
+// 3. `ebay-category-popularity` — first asks the Buy Marketing API
+//    `getMerchandisedProducts(category_id, metric_name=BEST_SELLING)`, which
+//    ranks catalog products by eBay's own sales velocity. That call needs the
+//    `buy.marketing` OAuth scope and a category id Marketing accepts; when the
+//    keyset lacks the scope (`invalid_scope`/403) or the category mapping is
+//    rejected, this source falls back to category-scoped Browse search with
+//    `sort` omitted (eBay Best Match). Books/Music/Movies spans three eBay
+//    categories (Books & Magazines, Movies & TV, Music), interleaved a rank
+//    at a time. Measured 2026-12-16: the current keyset lacks `buy.marketing`,
+//    so the live path exercises that fallback.
 //
 // Selection is the existing deterministic `selectPopular`: dedupe by product
 // id and normalized title in source-priority order, then interleave the
@@ -34,7 +36,7 @@
 // rather than an empty one, and nothing is padded.
 
 import { walmartAPI } from '@/lib/walmart';
-import { ebayAPI } from '@/lib/ebay';
+import { ebayAPI, EbayApiError, EbayScopeUnavailableError } from '@/lib/ebay';
 import { fetchBestBuyCategoryRecommendations } from '@/search/bestbuy-recommendations';
 import { selectPopular, type PopularBatch, type PopularSource } from '@/search/popular';
 import {
@@ -43,7 +45,12 @@ import {
   type CommonCategory,
   type PopularCategory,
 } from '@/types/categories';
-import { normalizeEbayProduct, normalizeWalmartProduct, type UnifiedProduct } from '@/types/unified';
+import {
+  normalizeEbayMerchandisedProduct,
+  normalizeEbayProduct,
+  normalizeWalmartProduct,
+  type UnifiedProduct,
+} from '@/types/unified';
 import type { PopularItem, PopularSourceStatus } from '@/types/popular';
 
 /** Home carousel row size: 15 scrollable cards per popular category. */
@@ -129,7 +136,55 @@ export async function fetchWalmartCategoryPopular(
   return interleaveProductRounds(lists);
 }
 
-/** eBay Best Match listings inside one department category (or several interleaved). */
+function categoryDisplayName(category: PopularCategory): string {
+  return getPopularCategoryConfig(category)
+    .name.replace(/[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{2B00}-\u{2BFF}\u{FE0F}]/gu, '')
+    .trim();
+}
+
+/**
+ * Only a missing scope or a rejected category mapping falls back to Browse
+ * Best Match. Network/5xx errors stay errors so a service outage is not
+ * silently mislabeled as "Best Match" popularity.
+ */
+function isEbayMarketingFallbackError(error: unknown): boolean {
+  if (error instanceof EbayScopeUnavailableError) return true;
+  if (error instanceof EbayApiError) {
+    return error.status === 400 || error.status === 404 || error.status === 422;
+  }
+  return false;
+}
+
+/**
+ * One eBay category: Buy Marketing best sellers first, Browse Best Match only
+ * when Marketing cannot be called for this keyset/category.
+ */
+async function fetchEbayCategoryIdPopular(
+  category: PopularCategory,
+  ebayId: string,
+  requestLimit: number
+): Promise<UnifiedProduct[]> {
+  const displayName = categoryDisplayName(category);
+  const marketingLimit = Math.min(100, Math.max(15, requestLimit));
+
+  try {
+    const response = await ebayAPI.getMerchandisedProducts(ebayId, marketingLimit, 'BEST_SELLING');
+    return (response.merchandisedProducts ?? []).map((product) =>
+      normalizeEbayMerchandisedProduct(product, displayName)
+    );
+  } catch (error) {
+    if (!isEbayMarketingFallbackError(error)) throw error;
+    const message = error instanceof Error ? error.message : String(error);
+    console.warn(
+      `eBay Marketing category ${ebayId} unavailable (${message}); falling back to Browse Best Match`
+    );
+  }
+
+  const response = await ebayAPI.getCategoryPopularProducts(ebayId, requestLimit);
+  return (response.itemSummaries ?? []).map(normalizeEbayProduct);
+}
+
+/** eBay category popular items inside one category (or several interleaved). */
 export async function fetchEbayCategoryPopular(
   category: PopularCategory,
   limit: number
@@ -139,19 +194,18 @@ export async function fetchEbayCategoryPopular(
   const requestLimit = Math.min(200, Math.max(45, limit * 2));
 
   if (ebayIds.length === 1) {
-    const response = await ebayAPI.getCategoryPopularProducts(ebayIds[0], requestLimit);
-    return (response.itemSummaries ?? []).map(normalizeEbayProduct);
+    return fetchEbayCategoryIdPopular(category, ebayIds[0], requestLimit);
   }
 
   const perId = Math.min(200, Math.max(20, Math.ceil(requestLimit / ebayIds.length)));
   const settled = await Promise.allSettled(
-    ebayIds.map((ebayId) => ebayAPI.getCategoryPopularProducts(ebayId, perId))
+    ebayIds.map((ebayId) => fetchEbayCategoryIdPopular(category, ebayId, perId))
   );
   const lists: UnifiedProduct[][] = [];
   let firstError: unknown;
   settled.forEach((result, index) => {
     if (result.status === 'fulfilled') {
-      lists.push((result.value.itemSummaries ?? []).map(normalizeEbayProduct));
+      lists.push(result.value);
     } else {
       if (!firstError) firstError = result.reason;
       console.error(
@@ -183,10 +237,7 @@ export function categoryPopularSources(
   limit: number
 ): PopularSource[] {
   const config = getPopularCategoryConfig(category);
-  const categoryName = config.name.replace(
-    /[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{2B00}-\u{2BFF}\u{FE0F}]/gu,
-    ''
-  ).trim();
+  const categoryName = categoryDisplayName(category);
 
   const sources: PopularSource[] = [];
   if (config.retailers.includes('bestbuy') && isCommonCategory(category)) {
@@ -204,7 +255,7 @@ export function categoryPopularSources(
     },
     {
       id: 'ebay-category-popularity',
-      label: `eBay category best match — ${categoryName}`,
+      label: `eBay category bestsellers — ${categoryName}`,
       fetch: () => fetchEbayCategoryPopular(category, limit),
     }
   );

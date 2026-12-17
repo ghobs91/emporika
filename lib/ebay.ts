@@ -1,5 +1,7 @@
 import {
   EbayDealItemSearchResponse,
+  EbayMarketingMetricName,
+  EbayMerchandisedProductResponse,
   EbaySearchParams,
   EbaySearchResponse,
   EbayOAuthResponse,
@@ -18,17 +20,31 @@ export class EbayApiError extends Error {
   }
 }
 
+/** Raised when this keyset has not been granted an eBay OAuth scope. */
+export class EbayScopeUnavailableError extends EbayApiError {
+  constructor(body: string) {
+    super(403, 'Insufficient permissions', body);
+    this.name = 'EbayScopeUnavailableError';
+  }
+}
+
 export class EbayAPI {
   private clientId: string;
   private clientSecret: string;
   private accessToken: string | null = null;
   private tokenExpiry: number = 0;
+  private marketingAccessToken: string | null = null;
+  private marketingTokenExpiry: number = 0;
+  private marketingTokenRequest: Promise<string> | null = null;
   private isSandbox: boolean;
   private apiBase: string;
   private dealsBase: string;
+  private marketingBase: string;
   private oauthBase: string;
   /** Cleared when eBay rejects `buy.deal` for this keyset, so we stop asking. */
   private dealsScopeAvailable = true;
+  /** Cleared when eBay rejects `buy.marketing` for this keyset. */
+  private marketingScopeAvailable = true;
 
   constructor(clientId: string, clientSecret: string) {
     this.clientId = clientId;
@@ -45,10 +61,12 @@ export class EbayAPI {
     if (this.isSandbox) {
       this.apiBase = 'https://api.sandbox.ebay.com/buy/browse/v1';
       this.dealsBase = 'https://api.sandbox.ebay.com/buy/deal/v1';
+      this.marketingBase = 'https://api.sandbox.ebay.com/buy/marketing/v1';
       this.oauthBase = 'https://api.sandbox.ebay.com/identity/v1/oauth2/token';
     } else {
       this.apiBase = 'https://api.ebay.com/buy/browse/v1';
       this.dealsBase = 'https://api.ebay.com/buy/deal/v1';
+      this.marketingBase = 'https://api.ebay.com/buy/marketing/v1';
       this.oauthBase = 'https://api.ebay.com/identity/v1/oauth2/token';
     }
   }
@@ -169,6 +187,65 @@ export class EbayAPI {
   }
 
   /**
+   * Access token carrying the Buy Marketing scope. Kept separate from the
+   * Browse/Deals token because a keyset commonly has `api_scope` (Browse) but
+   * not `buy.marketing`; requesting the marketing scope on the shared token
+   * would otherwise break every Browse call for that keyset.
+   */
+  private async getMarketingAccessToken(): Promise<string> {
+    if (this.marketingAccessToken && Date.now() < this.marketingTokenExpiry) {
+      return this.marketingAccessToken;
+    }
+    if (this.marketingTokenRequest) return this.marketingTokenRequest;
+
+    this.marketingTokenRequest = this.fetchMarketingAccessToken().finally(() => {
+      this.marketingTokenRequest = null;
+    });
+    return this.marketingTokenRequest;
+  }
+
+  private async fetchMarketingAccessToken(): Promise<string> {
+    if (!this.marketingScopeAvailable) {
+      throw new EbayScopeUnavailableError(
+        'buy.marketing scope was not granted to this keyset (invalid_scope at the token endpoint)'
+      );
+    }
+
+    const credentials = Buffer.from(
+      `${encodeURIComponent(this.clientId)}:${encodeURIComponent(this.clientSecret)}`
+    ).toString('base64');
+    const base = this.isSandbox
+      ? 'https://api.sandbox.ebay.com/oauth/api_scope'
+      : 'https://api.ebay.com/oauth/api_scope';
+
+    const response = await fetch(this.oauthBase, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded',
+        'Authorization': `Basic ${credentials}`,
+      },
+      body: new URLSearchParams({
+        grant_type: 'client_credentials',
+        scope: `${base}/buy.marketing`,
+      }),
+    });
+
+    if (!response.ok) {
+      const body = await response.text();
+      if (response.status === 403 || body.includes('invalid_scope')) {
+        this.marketingScopeAvailable = false;
+        throw new EbayScopeUnavailableError(body);
+      }
+      throw new EbayApiError(response.status, response.statusText, body);
+    }
+
+    const data: EbayOAuthResponse = await response.json();
+    this.marketingAccessToken = data.access_token;
+    this.marketingTokenExpiry = Date.now() + (data.expires_in - 300) * 1000;
+    return this.marketingAccessToken;
+  }
+
+  /**
    * Search for products on eBay
    */
   async searchProducts(params: EbaySearchParams): Promise<EbaySearchResponse> {
@@ -253,17 +330,75 @@ export class EbayAPI {
   }
 
   /**
+   * Buy Marketing API `getMerchandisedProducts`: eBay's own catalog products
+   * ranked by the requested metric, with `BEST_SELLING` being the supported
+   * sales-velocity signal. Requires the `buy.marketing` OAuth scope; a keyset
+   * without it gets `invalid_scope` at the token endpoint or 403/errorId 1100
+   * from the endpoint. Callers fall back to Browse Best Match on that error.
+   *
+   * Each returned product is a catalog product (EPID, title, image, market
+   * price range and ratings), not a seller listing. The documented way to get
+   * active listings for one product is Browse search by `epid`; the category
+   * shelf maps the catalog product directly so one page does not require one
+   * extra Browse request per card.
+   */
+  async getMerchandisedProducts(
+    categoryId: string,
+    limit: number = 60,
+    metricName: EbayMarketingMetricName = 'BEST_SELLING'
+  ): Promise<EbayMerchandisedProductResponse> {
+    if (!this.marketingScopeAvailable) {
+      throw new EbayScopeUnavailableError(
+        'buy.marketing scope was not granted to this keyset (invalid_scope at the token endpoint)'
+      );
+    }
+    if (!categoryId) {
+      throw new Error('eBay merchandised products requires a category id');
+    }
+
+    const safeLimit = Math.min(Math.max(Math.trunc(limit), 1), 100);
+    const token = await this.getMarketingAccessToken();
+    const searchParams = new URLSearchParams({
+      category_id: categoryId,
+      metric_name: metricName,
+      limit: String(safeLimit),
+    });
+    const url = `${this.marketingBase}/merchandised_product?${searchParams.toString()}`;
+
+    const response = await fetch(url, {
+      method: 'GET',
+      headers: {
+        'Authorization': `Bearer ${token}`,
+        'Accept': 'application/json',
+        'X-EBAY-C-MARKETPLACE-ID': 'EBAY_US',
+      },
+      cache: 'no-store',
+    });
+
+    if (!response.ok) {
+      const body = await response.text();
+      if (response.status === 403 || body.includes('invalid_scope')) {
+        this.marketingScopeAvailable = false;
+        throw new EbayScopeUnavailableError(body);
+      }
+      throw new EbayApiError(response.status, response.statusText, body);
+    }
+
+    return response.json();
+  }
+
+  /**
    * Category-scoped ranked listings for the home category carousels.
    *
-   * eBay's Buy Marketing API publishes `most_watched_items` and
-   * `merchandised_product`, but both require approval for the Buy Marketing
-   * API and take a *leaf* category id. Measured 2026-12-16: this keyset gets
-   * `invalid_scope` at the token endpoint and HTTP 403/errorId 1100 from both
-   * paths, while our app categories are department ids (293, 11700, 888,
-   * 220), not leaves. Browse `item_summary/search` with `category_ids` and no
-   * `sort` returns eBay's default Best Match ordering for that department and
-   * works with the base scope. Keeping `sort` omitted is deliberate: any
-   * explicit sort replaces Best Match with price/recency.
+   * This is the fallback when `getMerchandisedProducts` is unavailable (no
+   * `buy.marketing` scope or the department id is not accepted by Marketing).
+   * Measured 2026-12-16: this keyset gets `invalid_scope` at the token
+   * endpoint and HTTP 403/errorId 1100 from Buy Marketing, while our app
+   * categories are department ids (293, 11700, 888, 220), not leaves.
+   * Browse `item_summary/search` with `category_ids` and no `sort` returns
+   * eBay's default Best Match ordering for that department and works with the
+   * base scope. Keeping `sort` omitted is deliberate: any explicit sort
+   * replaces Best Match with price/recency.
    */
   async getCategoryPopularProducts(
     categoryId: string,
@@ -278,10 +413,10 @@ export class EbayAPI {
   }
 
   /**
-   * Get best-selling/merchandised products from eBay by category
-   * Note: eBay Browse API doesn't have a direct "best selling" endpoint.
-   * This approximates popular items by using newlyListed sort with category filters.
-   * For production use, consider the eBay Marketing API's getMerchandisedProducts method.
+   * Legacy helper for callers that only have Browse access. Prefer
+   * `getMerchandisedProducts(categoryId, limit, 'BEST_SELLING')` when the
+   * keyset carries `buy.marketing`; this method approximates popularity with
+   * `newlyListed` rather than an actual best-selling signal.
    */
   async getBestSellingProducts(categoryId?: string, limit: number = 25): Promise<EbaySearchResponse> {
     const token = await this.getAccessToken();
