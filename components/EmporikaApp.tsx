@@ -8,7 +8,6 @@ import ProductGrid, { RESULTS_GRID_CLASS } from '@/components/ProductGrid';
 import ProductCard from '@/components/ProductCard';
 import ProductModal from '@/components/ProductModal';
 import ResultsHeader from '@/components/ResultsHeader';
-import TrendingFeed from '@/components/TrendingFeed';
 import ThemeToggle from '@/components/ThemeToggle';
 import PWAInstallPrompt from '@/components/PWAInstallPrompt';
 import ShoeSizeFilter from '@/components/ShoeSizeFilter';
@@ -753,17 +752,13 @@ export default function EmporikaApp() {
                 the retailer's trending shelf. Renders nothing when empty. */}
             <TrackedSearches />
 
+            <DealsCarousel />
+
             {POPULAR_CATEGORIES.map((category) => (
               <CategoryPopularCarousel key={category} category={category} limit={15} />
             ))}
 
-            <DealsCarousel />
-
             <CartSummarySection />
-
-            <div id="trending-feed">
-              <TrendingFeed />
-            </div>
           </>
         )}
 

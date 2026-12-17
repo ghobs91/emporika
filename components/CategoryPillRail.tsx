@@ -1,6 +1,7 @@
 'use client';
 
 import Link from 'next/link';
+import { usePathname } from 'next/navigation';
 import {
   POPULAR_CATEGORIES,
   getPopularCategoryConfig,
@@ -14,6 +15,7 @@ import {
   HeartPulse,
   Baby,
   BookOpen,
+  BadgePercent,
   type LucideIcon,
 } from 'lucide-react';
 
@@ -62,6 +64,7 @@ function cleanCategoryName(name: string): string {
  * show the whole set. The scrollbar is hidden on all breakpoints.
  */
 export default function CategoryPillRail() {
+  const pathname = usePathname();
   // Front-page popular categories: the four Best Buy/eBay/Walmart shelves,
   // plus Walmart+eBay-only Health & Beauty, Baby and Books/Music/Movies.
   // Fashion remains absent because Best Buy has no apparel taxonomy.
@@ -70,6 +73,21 @@ export default function CategoryPillRail() {
   return (
     <nav aria-label="Browse categories" className="-mx-4 sm:-mx-6">
       <div className="flex items-center gap-2 overflow-x-auto scrollbar-hide snap-x snap-mandatory scroll-px-4 sm:scroll-px-6 px-4 sm:px-6 py-0.5">
+        <Link
+          href="/deals"
+          className={`group flex shrink-0 snap-start items-center gap-2 rounded-full border py-1 pl-1 pr-3.5 text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-500 ${
+            pathname === '/deals'
+              ? 'border-red-300 bg-red-50 text-red-700 dark:border-red-700 dark:bg-red-900/30 dark:text-red-200'
+              : 'border-gray-200 bg-white text-gray-700 hover:border-gray-400 hover:bg-gray-50 dark:border-[#3a3a3a] dark:bg-[#1d1d1d] dark:text-gray-200 dark:hover:border-gray-500 dark:hover:bg-[#242424]'
+          }`}
+          aria-label="Deals"
+          aria-current={pathname === '/deals' ? 'page' : undefined}
+        >
+          <span className="flex h-8 w-8 items-center justify-center rounded-full bg-red-100 text-red-600 transition-transform duration-200 group-hover:scale-105 group-active:scale-95 dark:bg-red-900/40 dark:text-red-300">
+            <BadgePercent size={16} strokeWidth={2} />
+          </span>
+          <span className="whitespace-nowrap">Deals</span>
+        </Link>
         {categories.map((cat) => {
           const style = CATEGORY_STYLES[cat.id];
           const Icon = style.icon;

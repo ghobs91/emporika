@@ -24,7 +24,8 @@ export interface DealItem {
  * and keeps only genuine markdowns (see the route for the selection rules).
  */
 export default function DealsCarousel() {
-  const [deals, setDeals] = useState<UnifiedProduct[]>([]);  const [isLoading, setIsLoading] = useState(true);
+  const [deals, setDeals] = useState<UnifiedProduct[]>([]);
+  const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const mounted = useRef(true);
@@ -84,31 +85,33 @@ export default function DealsCarousel() {
           <BadgePercent size={20} className="text-red-500" />
         </div>
 
-        {/* Scroll affordances + link to the full deals page — desktop only; mobile swipes */}
-        <div className="hidden md:flex items-center gap-2">
+        <div className="flex items-center gap-2">
           <Link
             href="/deals"
-            className="inline-flex items-center gap-1 text-sm font-medium text-gray-600 dark:text-gray-300 hover:text-gray-900 dark:hover:text-white transition-colors mr-1"
+            className="inline-flex shrink-0 items-center gap-1 rounded-full border border-gray-200 bg-white px-3 py-1.5 text-sm font-medium text-gray-700 transition-colors hover:bg-gray-100 dark:border-gray-700 dark:bg-[#242424] dark:text-gray-200 dark:hover:bg-[#2a2a2a]"
           >
             All deals
             <ArrowRight size={14} />
           </Link>
-          <button
-            type="button"
-            onClick={() => scrollByAmount(-1)}
-            aria-label="Scroll deals left"
-            className="p-2 rounded-full border border-gray-200 dark:border-gray-700 bg-white dark:bg-[#242424] text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-[#2a2a2a] transition-colors"
-          >
-            <ChevronLeft size={18} />
-          </button>
-          <button
-            type="button"
-            onClick={() => scrollByAmount(1)}
-            aria-label="Scroll deals right"
-            className="p-2 rounded-full border border-gray-200 dark:border-gray-700 bg-white dark:bg-[#242424] text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-[#2a2a2a] transition-colors"
-          >
-            <ChevronRight size={18} />
-          </button>
+          {/* Scroll affordances are desktop-only; mobile swipes. */}
+          <div className="hidden md:flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => scrollByAmount(-1)}
+              aria-label="Scroll deals left"
+              className="p-2 rounded-full border border-gray-200 dark:border-gray-700 bg-white dark:bg-[#242424] text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-[#2a2a2a] transition-colors"
+            >
+              <ChevronLeft size={18} />
+            </button>
+            <button
+              type="button"
+              onClick={() => scrollByAmount(1)}
+              aria-label="Scroll deals right"
+              className="p-2 rounded-full border border-gray-200 dark:border-gray-700 bg-white dark:bg-[#242424] text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-[#2a2a2a] transition-colors"
+            >
+              <ChevronRight size={18} />
+            </button>
+          </div>
         </div>
       </div>
 
