@@ -1,13 +1,23 @@
 'use client';
 
 import Link from 'next/link';
-import { getAllCategories } from '@/types/categories';
-import type { ProductCategory } from '@/types/categories';
-import { Smartphone, Home, Shirt, Dumbbell, Gamepad2, type LucideIcon } from 'lucide-react';
+import {
+  POPULAR_CATEGORIES,
+  getPopularCategoryConfig,
+} from '@/types/categories';
+import type { PopularCategory } from '@/types/categories';
+import {
+  Smartphone,
+  Home,
+  Dumbbell,
+  Gamepad2,
+  HeartPulse,
+  Baby,
+  BookOpen,
+  type LucideIcon,
+} from 'lucide-react';
 
-type BrowseCategory = Exclude<ProductCategory, 'all'>;
-
-const CATEGORY_STYLES: Record<BrowseCategory, { icon: LucideIcon; className: string }> = {
+const CATEGORY_STYLES: Record<PopularCategory, { icon: LucideIcon; className: string }> = {
   electronics: {
     icon: Smartphone,
     className: 'bg-blue-100 text-blue-600 dark:bg-blue-900/40 dark:text-blue-300',
@@ -16,10 +26,6 @@ const CATEGORY_STYLES: Record<BrowseCategory, { icon: LucideIcon; className: str
     icon: Home,
     className: 'bg-amber-100 text-amber-600 dark:bg-amber-900/40 dark:text-amber-300',
   },
-  fashion: {
-    icon: Shirt,
-    className: 'bg-pink-100 text-pink-600 dark:bg-pink-900/40 dark:text-pink-300',
-  },
   sports: {
     icon: Dumbbell,
     className: 'bg-emerald-100 text-emerald-600 dark:bg-emerald-900/40 dark:text-emerald-300',
@@ -27,6 +33,18 @@ const CATEGORY_STYLES: Record<BrowseCategory, { icon: LucideIcon; className: str
   toys: {
     icon: Gamepad2,
     className: 'bg-purple-100 text-purple-600 dark:bg-purple-900/40 dark:text-purple-300',
+  },
+  'health-beauty': {
+    icon: HeartPulse,
+    className: 'bg-rose-100 text-rose-600 dark:bg-rose-900/40 dark:text-rose-300',
+  },
+  baby: {
+    icon: Baby,
+    className: 'bg-sky-100 text-sky-600 dark:bg-sky-900/40 dark:text-sky-300',
+  },
+  'books-music-movies': {
+    icon: BookOpen,
+    className: 'bg-orange-100 text-orange-600 dark:bg-orange-900/40 dark:text-orange-300',
   },
 };
 
@@ -44,9 +62,10 @@ function cleanCategoryName(name: string): string {
  * show the whole set. The scrollbar is hidden on all breakpoints.
  */
 export default function CategoryPillRail() {
-  const categories = getAllCategories().filter(
-    (cat): cat is (typeof cat) & { id: BrowseCategory } => cat.id !== 'all'
-  );
+  // Front-page popular categories: the four Best Buy/eBay/Walmart shelves,
+  // plus Walmart+eBay-only Health & Beauty, Baby and Books/Music/Movies.
+  // Fashion remains absent because Best Buy has no apparel taxonomy.
+  const categories = POPULAR_CATEGORIES.map((id) => getPopularCategoryConfig(id));
 
   return (
     <nav aria-label="Browse categories" className="-mx-4 sm:-mx-6">
@@ -58,9 +77,9 @@ export default function CategoryPillRail() {
           return (
             <Link
               key={cat.id}
-              href={`/explore?category=${cat.id}`}
+              href={`/category/${cat.id}`}
               className="group flex shrink-0 snap-start items-center gap-2 rounded-full border border-gray-200 bg-white py-1 pl-1 pr-3.5 text-sm font-medium text-gray-700 transition-colors hover:border-gray-400 hover:bg-gray-50 dark:border-[#3a3a3a] dark:bg-[#1d1d1d] dark:text-gray-200 dark:hover:border-gray-500 dark:hover:bg-[#242424] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-500"
-              aria-label={`Explore ${name}`}
+              aria-label={`Popular ${name}`}
             >
               <span
                 className={`flex h-8 w-8 items-center justify-center rounded-full transition-transform duration-200 group-hover:scale-105 group-active:scale-95 ${style.className}`}

@@ -14,7 +14,8 @@ import PWAInstallPrompt from '@/components/PWAInstallPrompt';
 import ShoeSizeFilter from '@/components/ShoeSizeFilter';
 import ClothingSizeFilter from '@/components/ClothingSizeFilter';
 import CategoryPillRail from '@/components/CategoryPillRail';
-import PopularCarousel from '@/components/PopularCarousel';
+import CategoryPopularCarousel from '@/components/CategoryPopularCarousel';
+import { POPULAR_CATEGORIES } from '@/types/categories';
 import DealsCarousel from '@/components/DealsCarousel';
 import CartSummarySection from '@/components/CartSummarySection';
 import TrackedSearches from '@/components/TrackedSearches';
@@ -752,7 +753,9 @@ export default function EmporikaApp() {
                 the retailer's trending shelf. Renders nothing when empty. */}
             <TrackedSearches />
 
-            <PopularCarousel />
+            {POPULAR_CATEGORIES.map((category) => (
+              <CategoryPopularCarousel key={category} category={category} limit={15} />
+            ))}
 
             <DealsCarousel />
 

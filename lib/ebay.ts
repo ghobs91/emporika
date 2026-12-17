@@ -253,6 +253,31 @@ export class EbayAPI {
   }
 
   /**
+   * Category-scoped ranked listings for the home category carousels.
+   *
+   * eBay's Buy Marketing API publishes `most_watched_items` and
+   * `merchandised_product`, but both require approval for the Buy Marketing
+   * API and take a *leaf* category id. Measured 2026-12-16: this keyset gets
+   * `invalid_scope` at the token endpoint and HTTP 403/errorId 1100 from both
+   * paths, while our app categories are department ids (293, 11700, 888,
+   * 220), not leaves. Browse `item_summary/search` with `category_ids` and no
+   * `sort` returns eBay's default Best Match ordering for that department and
+   * works with the base scope. Keeping `sort` omitted is deliberate: any
+   * explicit sort replaces Best Match with price/recency.
+   */
+  async getCategoryPopularProducts(
+    categoryId: string,
+    limit: number = 60
+  ): Promise<EbaySearchResponse> {
+    const safeLimit = Math.min(Math.max(Math.trunc(limit), 1), 200);
+    return this.searchProducts({
+      category_ids: categoryId,
+      limit: safeLimit,
+      fieldgroups: 'EXTENDED',
+    });
+  }
+
+  /**
    * Get best-selling/merchandised products from eBay by category
    * Note: eBay Browse API doesn't have a direct "best selling" endpoint.
    * This approximates popular items by using newlyListed sort with category filters.
