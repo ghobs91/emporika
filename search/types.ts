@@ -59,6 +59,14 @@ export interface ProviderSearchRequest {
     postalCode?: string;
   };
   availabilityRequired?: boolean;
+  /** Planner-requested item condition (unknown/any is represented by absence). */
+  condition?: 'new' | 'used' | 'refurbished' | 'open_box';
+  /** Required attributes/materials/specs from the planner's `include` list. */
+  includeTerms?: string[];
+  /** Terms the merged result must not match (`exclude` list). */
+  excludeTerms?: string[];
+  /** Exact UPC/GTIN/ISBN/SKU/model number requested by the shopper. */
+  identifier?: string;
   resultLimit: number;
   /**
    * Stores the shopper narrowed to (Stores filter). Only a provider whose
@@ -219,6 +227,8 @@ export interface SearchPlan {
     preferredBrands?: string[];
     availabilityRequired?: boolean;
     allowedConditions?: Array<'new' | 'used' | 'refurbished' | 'open_box'>;
+    /** Exact identifier (UPC/GTIN/ISBN/SKU/model) requested by the shopper. */
+    identifier?: string;
   };
   ranking: Array<{
     criterion:
