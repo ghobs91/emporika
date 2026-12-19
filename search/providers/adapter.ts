@@ -27,6 +27,7 @@ import {
 } from '@/lib/target-precomputed';
 import { ebayAPI } from '@/lib/ebay';
 import { searchShopifyWithExternalMerchants } from '@/lib/shopify';
+import { filterByExclusions } from '@/lib/queryPlanner/post-filter';
 import { etsyAPI, isEtsyConfigured, isEtsyAuthError } from '@/lib/etsy';
 import {
   amazonAPI,
@@ -161,11 +162,11 @@ const walmartAdapter: RetailerSearchProvider = {
 
     try {
       const response = await walmartAPI.searchProducts({
-        query: request.query,
+        query: effectiveKeywordQuery(request),
         numItems: Math.min(request.resultLimit, 25),
       });
 
-      const products: ProviderProductCandidate[] = (response.items || []).map(item => ({
+      const rawProducts: ProviderProductCandidate[] = (response.items || []).map(item => ({
         providerId: 'walmart' as ProviderId,
         providerProductId: String(item.itemId),
         canonicalProductHints: {
@@ -210,6 +211,7 @@ const walmartAdapter: RetailerSearchProvider = {
         },
         sourceSearches: [request.query],
       }));
+      const products = applyProviderPostFilters(rawProducts, request);
 
       return {
         providerId: 'walmart',
@@ -221,7 +223,7 @@ const walmartAdapter: RetailerSearchProvider = {
           receivedAt: nowISO(),
           latencyMs: Math.round(performance.now() - start),
           resultCount: products.length,
-          appliedFilters: ['keyword'],
+          appliedFilters: ['keyword', ...appliedPlannerFilters(request)],
           unsupportedFilters: unsupported,
         },
       };
@@ -267,11 +269,11 @@ const bestbuyAdapter: RetailerSearchProvider = {
       // category internally: its relevance order is phrase-blind, so an
       // unscoped "playstation 5 console" answers with PS4 games.
       const response = await bestBuyAPI.searchProducts({
-        query: request.query,
+        query: effectiveKeywordQuery(request),
         pageSize: Math.min(Math.max(request.resultLimit, 30), 100),
       });
 
-      const products: ProviderProductCandidate[] = (response.products || []).map(item => ({
+      const rawProducts: ProviderProductCandidate[] = (response.products || []).map(item => ({
         providerId: 'bestbuy' as ProviderId,
         providerProductId: String(item.sku),
         canonicalProductHints: {
@@ -322,6 +324,7 @@ const bestbuyAdapter: RetailerSearchProvider = {
         },
         sourceSearches: [request.query],
       }));
+      const products = applyProviderPostFilters(rawProducts, request);
 
       return {
         providerId: 'bestbuy',
@@ -333,7 +336,7 @@ const bestbuyAdapter: RetailerSearchProvider = {
           receivedAt: nowISO(),
           latencyMs: Math.round(performance.now() - start),
           resultCount: products.length,
-          appliedFilters: ['keyword'],
+          appliedFilters: ['keyword', ...appliedPlannerFilters(request)],
           unsupportedFilters: unsupported,
         },
       };
@@ -611,12 +614,23 @@ const ebayAdapter: RetailerSearchProvider = {
     if (request.destination) unsupported.push('destination');
 
     try {
+      const numericIdentifier = request.identifier && /^[0-9]{8,14}$/.test(request.identifier)
+        ? request.identifier
+        : undefined;
+      const keywordQuery = numericIdentifier
+        ? [request.query, ...(request.includeTerms ?? [])].filter(Boolean).join(' ')
+        : effectiveKeywordQuery(request);
+      const conditionFilter = request.condition
+        ? `conditions:{${EBAY_CONDITION_FILTER[request.condition]}}`
+        : '';
       const response = await ebayAPI.searchProducts({
-        q: request.query,
+        q: keywordQuery,
+        ...(numericIdentifier ? { gtin: numericIdentifier } : {}),
         limit: Math.min(request.resultLimit, 50),
         fieldgroups: 'EXTENDED',
         filter: [
           request.availabilityRequired ? 'availability:IN_STOCK' : '',
+          conditionFilter,
           request.minPrice ? `price:[${request.minPrice.amount}..` : '',
           request.maxPrice ? `price:..${request.maxPrice.amount}]` : '',
         ].filter(Boolean).join(','),
@@ -684,7 +698,7 @@ const ebayAdapter: RetailerSearchProvider = {
         return { candidate, item };
       });
 
-      const products = entries.map(entry => entry.candidate);
+      let products = entries.map(entry => entry.candidate);
       const warnings: string[] = [];
 
       // eBay search returns one representative item per variation group. Fetch
@@ -729,6 +743,7 @@ const ebayAdapter: RetailerSearchProvider = {
           );
         }
       }
+      products = applyProviderPostFilters(products, request);
 
       return {
         providerId: 'ebay',
@@ -740,7 +755,11 @@ const ebayAdapter: RetailerSearchProvider = {
           receivedAt: nowISO(),
           latencyMs: Math.round(performance.now() - start),
           resultCount: products.length,
-          appliedFilters: ['keyword', ...(request.availabilityRequired ? ['availability'] : [])],
+          appliedFilters: [
+            'keyword',
+            ...(request.availabilityRequired ? ['availability'] : []),
+            ...appliedPlannerFilters(request),
+          ],
           unsupportedFilters: unsupported,
         },
       };
@@ -779,12 +798,13 @@ const shopifyAdapter: RetailerSearchProvider = {
     // category filter we can populate from a free-text hint. Apply the
     // intended sub-category as a keyword so "king bed" favours bed frames
     // over the adjacent category (bedding).
+    const baseQuery = effectiveKeywordQuery(request);
     const categoryHint = request.categoryHints?.find(
       (hint) => !request.query.toLowerCase().includes(hint.toLowerCase())
     );
     const effectiveQuery = categoryHint
-      ? `${request.query} ${categoryHint}`
-      : request.query;
+      ? `${baseQuery} ${categoryHint}`
+      : baseQuery;
     if (categoryHint) applied.push('categoryHints');
 
     // A shopper who narrowed to a store is asking "what does THIS store have".
@@ -819,6 +839,7 @@ const shopifyAdapter: RetailerSearchProvider = {
               min: request.minPrice ? request.minPrice.amount * 100 : undefined,
               max: request.maxPrice ? request.maxPrice.amount * 100 : undefined,
             } : undefined,
+            condition: request.condition ? [request.condition] : undefined,
           },
         },
         { externalQuery }
@@ -863,7 +884,7 @@ const shopifyAdapter: RetailerSearchProvider = {
           listPrice: product.price_range?.max?.amount && product.price_range.max.amount > product.price_range.min.amount
             ? toMoney(product.price_range.max.amount / 100)
             : undefined,
-          condition: 'new',
+          condition: request.condition ?? 'new',
           availability: product.variants?.some((v: { availability?: { available: boolean } }) => v.availability?.available !== false)
             ? 'in_stock' : 'unknown',
           rating: product.rating?.value,
@@ -935,6 +956,8 @@ const shopifyAdapter: RetailerSearchProvider = {
           );
         }
       }
+      products = applyProviderPostFilters(products, request);
+      applied.push(...appliedPlannerFilters(request));
 
       return {
         providerId: 'shopify',
@@ -971,6 +994,46 @@ const shopifyAdapter: RetailerSearchProvider = {
 };
 
 // ── Helpers ────────────────────────────────────────────────────────────
+
+function effectiveKeywordQuery(request: ProviderSearchRequest): string {
+  const base = request.identifier ? request.identifier : request.query;
+  return [base, ...(request.includeTerms ?? [])].filter(Boolean).join(' ');
+}
+
+function matchesRequestedCondition(
+  actual: ProviderProductCandidate['condition'],
+  requested?: ProviderSearchRequest['condition']
+): boolean {
+  if (!requested) return true;
+  return actual === requested || actual === 'unknown';
+}
+
+function applyProviderPostFilters(
+  products: ProviderProductCandidate[],
+  request: ProviderSearchRequest
+): ProviderProductCandidate[] {
+  let result = filterByExclusions(products, request.excludeTerms);
+  if (request.condition) {
+    result = result.filter((product) => matchesRequestedCondition(product.condition, request.condition));
+  }
+  return result;
+}
+
+function appliedPlannerFilters(request: ProviderSearchRequest): string[] {
+  const applied: string[] = [];
+  if (request.condition) applied.push('condition');
+  if (request.includeTerms?.length) applied.push('include');
+  if (request.excludeTerms?.length) applied.push('exclusions');
+  if (request.identifier) applied.push('identifier');
+  return applied;
+}
+
+const EBAY_CONDITION_FILTER = {
+  new: 'NEW',
+  used: 'USED',
+  refurbished: 'REFURBISHED',
+  open_box: 'OPEN_BOX',
+} as const;
 
 function mapEbayCondition(condition?: string): 'new' | 'used' | 'refurbished' | 'open_box' | 'unknown' {
   if (!condition) return 'unknown';

@@ -23,6 +23,7 @@ import type {
   ProviderSearchResult,
 } from './types';
 import { validatePlan } from './schemas';
+import { providerConstraintsFromPlan } from '@/lib/queryPlanner/adapter';
 import { createFallbackPlan, resolveEligibleProviders, withCategoryIntent } from './planner';
 import { getProvider, getAvailableProviders, isServerProviderId } from './providers/adapter';
 import {
@@ -255,6 +256,7 @@ async function searchProviders(
           provider.capabilities.maxConcurrentRequests,
           async (search) => {
             try {
+              const constraints = providerConstraintsFromPlan(plan);
               return await withTimeout(
                 provider.search({
                   requestId: telemetry.requestId,
@@ -270,6 +272,7 @@ async function searchProviders(
                     : undefined,
                   destination: plan.hardFilters.shipsTo,
                   availabilityRequired: plan.hardFilters.availabilityRequired,
+                  ...constraints,
                   resultLimit: Math.min(50, provider.capabilities.maxResultsPerQuery),
                   ...(merchantScope?.length ? { merchantScope } : {}),
                 }),
