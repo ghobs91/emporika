@@ -19,6 +19,7 @@ import { Check, ChevronLeft, Sparkles, X } from 'lucide-react';
 import type { RecipientDraft } from '@/lib/gift-recipients';
 import { getRetailerInfo } from '@/lib/retailer';
 import { PROVIDER_IDS } from '@/search/gift/recipient-schema';
+import { isProviderDisabled } from '@/search/providers/availability';
 import {
   INTEREST_GROUP_LABELS,
   AGE_BRACKET_LABELS,
@@ -452,7 +453,9 @@ export default function GiftRecipientWizard({
                     Leave out these retailers (optional)
                   </legend>
                   <div className="flex flex-wrap justify-center gap-2">
-                    {PROVIDER_IDS.map((id) => {
+                    {PROVIDER_IDS.filter(
+                      (id) => !isProviderDisabled(id as RetailerSource)
+                    ).map((id) => {
                       const active = excludedProviders.includes(id);
                       return (
                         <button

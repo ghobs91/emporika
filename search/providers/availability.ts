@@ -55,6 +55,15 @@ export const DISABLED_PROVIDERS: Partial<Record<RetailerSource, ProviderDisablem
       'price it is not worth offering. Disabled 2026-11; see this file for what ' +
       'would have to change.',
   },
+  etsy: {
+    reason: 'Etsy is only available through Shopify storefronts.',
+    blockedBy:
+      'Emporika no longer searches Etsy directly. Etsy listings come from the ' +
+      'Shopify catalog as external merchants, so the direct adapter in ' +
+      'search/providers/adapter.ts stays parked even when ETSY_API_KEY is set. ' +
+      'Re-enabling direct Etsy search requires a product decision first, not just ' +
+      'removing this entry.',
+  },
 };
 
 /** True when the retailer must not be searched or offered. */

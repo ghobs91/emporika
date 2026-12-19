@@ -91,6 +91,11 @@ describe('getAvailableProviders', () => {
     expect(getAvailableProviders(['target'])).not.toContain('target');
   });
 
+  it('never advertises Etsy, even when a direct API key is configured', () => {
+    process.env.ETSY_API_KEY = 'ks:ss';
+    expect(getAvailableProviders()).not.toContain('etsy');
+  });
+
   it('never advertises Target even when a catalog artifact exists on disk', () => {
     // The catalog pipeline still works and is still tested; a built artifact
     // must not resurrect a retailer that has no price to offer.
@@ -109,6 +114,11 @@ describe('disabled provider registry', () => {
   it('reports Target as disabled', () => {
     expect(isProviderDisabled('target')).toBe(true);
     expect(getDisabledProviders()).toContain('target');
+  });
+
+  it('reports Etsy as disabled', () => {
+    expect(isProviderDisabled('etsy')).toBe(true);
+    expect(getDisabledProviders()).toContain('etsy');
   });
 
   it('leaves working retailers enabled', () => {

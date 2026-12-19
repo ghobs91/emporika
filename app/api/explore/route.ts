@@ -3,7 +3,6 @@ import { classifyProductType } from '@/search/product-type';
 import { walmartAPI } from '@/lib/walmart';
 import { bestBuyAPI } from '@/lib/bestbuy';
 import { ebayAPI } from '@/lib/ebay';
-import { etsyAPI } from '@/lib/etsy';
 import { amazonAPI } from '@/lib/amazon';
 import { isLowesConfigured, lowesAPI } from '@/lib/lowes';
 import {
@@ -16,7 +15,6 @@ import {
   normalizeWalmartProduct,
   normalizeBestBuyProduct,
   normalizeEbayProduct,
-  normalizeEtsyProduct,
   normalizeAmazonProduct,
   normalizeLowesProduct,
   UnifiedProduct,
@@ -26,6 +24,7 @@ import type { ProductCategory } from '@/types/categories';
 import { categorizeProduct } from '@/lib/categorize-product';
 import { loadCovisitationSnapshot } from '@/search/recommendations/store';
 import { recommendFromSnapshot } from '@/search/recommendations/covisitation';
+import { withoutDisabledProviders } from '@/search/providers/availability';
 
 /**
  * Curated browse feed behind the /explore page.
@@ -40,16 +39,18 @@ import { recommendFromSnapshot } from '@/search/recommendations/covisitation';
 export const runtime = 'nodejs';
 export const maxDuration = 60;
 
-// Target is disabled — see search/providers/availability.ts.
-const ALL_SOURCES: RetailerSource[] = ['walmart', 'bestbuy', 'ebay', 'shopify', 'etsy', 'amazon', 'lowes'];
+// Target and Etsy are disabled — see search/providers/availability.ts.
+const ALL_SOURCES: RetailerSource[] = ['walmart', 'bestbuy', 'ebay', 'shopify', 'amazon', 'lowes'];
 /**
  * Sources the feed will actually query:
  *
  * Lowe's is credential-gated, so listing it unconditionally would make every
- * explore page pay a guaranteed 401 until partner approval lands.
+ * explore page pay a guaranteed 401 until partner approval lands. Disabled
+ * retailers are excluded by the shared registry so their switches stay in one
+ * place.
  */
-const ENABLED_SOURCES = ALL_SOURCES.filter(
-  (source) => source !== 'lowes' || isLowesConfigured()
+const ENABLED_SOURCES = withoutDisabledProviders(
+  ALL_SOURCES.filter((source) => source !== 'lowes' || isLowesConfigured())
 );
 const VALID_CATEGORIES: ProductCategory[] = ['electronics', 'home', 'fashion', 'sports', 'toys', 'all'];
 const MAX_RESULTS = 60;
@@ -74,7 +75,7 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
 function parseSource(param: string | null): RetailerSource | undefined {
   if (!param) return undefined;
   const normalized = param.trim().toLowerCase();
-  return ALL_SOURCES.includes(normalized as RetailerSource)
+  return ENABLED_SOURCES.includes(normalized as RetailerSource)
     ? (normalized as RetailerSource)
     : undefined;
 }
@@ -126,16 +127,6 @@ async function fetchFromSource({ source, queries, merchantDomain }: SourceParams
       return results.flatMap((result) =>
         result.status === 'fulfilled'
           ? (result.value.itemSummaries || []).map(normalizeEbayProduct)
-          : []
-      );
-    }
-    case 'etsy': {
-      const results = await Promise.allSettled(
-        queries.map((query) => withTimeout(etsyAPI.search({ keywords: query, limit: 24 }), 15000))
-      );
-      return results.flatMap((result) =>
-        result.status === 'fulfilled'
-          ? result.value.listings.map(normalizeEtsyProduct)
           : []
       );
     }

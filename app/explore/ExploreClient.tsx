@@ -14,6 +14,7 @@ import { useTaste, useRecentVote, useVoteBaseline } from '@/hooks/useTaste';
 import { useRegisterRefresh } from '@/hooks/useRegisterRefresh';
 import { personaliseUnified } from '@/lib/taste/rerank';
 import { recentSeedIds } from '@/lib/events/recent';
+import { withoutDisabledProviders } from '@/search/providers/availability';
 
 const BROWSE_CATEGORIES: ProductCategory[] = [
   'all',
@@ -24,7 +25,9 @@ const BROWSE_CATEGORIES: ProductCategory[] = [
   'toys',
 ];
 
-const VALID_SOURCES: RetailerSource[] = ['walmart', 'bestbuy', 'target', 'ebay', 'shopify', 'etsy', 'amazon', 'lowes'];
+const VALID_SOURCES = withoutDisabledProviders([
+  'walmart', 'bestbuy', 'target', 'ebay', 'shopify', 'etsy', 'amazon', 'lowes',
+] as RetailerSource[]);
 
 /** Key for `useVoteBaseline`: this shelf is the only personalised list here. */
 const BASELINE_EXPLORE = 'explore:shelf';

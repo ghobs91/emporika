@@ -94,6 +94,13 @@ describe('parseSearchParams', () => {
     ]);
   });
 
+  it('drops disabled retailers from `sources` and never selects them', () => {
+    expect(parse('/search/results?query=desk&sources=etsy').sources).toEqual(ENABLED_SOURCES);
+    expect(parse('/search/results?query=desk&sources=etsy,target,ebay').sources).toEqual([
+      'ebay',
+    ]);
+  });
+
   it('normalizes duplicate and padded list values', () => {
     expect(
       parse('/search/results?query=desk&categories=Desks,%20Desks%20,Chairs').filters

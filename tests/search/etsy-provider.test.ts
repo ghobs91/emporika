@@ -268,10 +268,10 @@ describe('Etsy adapter', () => {
     expect(result.warnings[0]).toContain('not configured');
   });
 
-  it('is only advertised as eligible when a key is configured', () => {
+  it('is never advertised as eligible, even when a key is configured', () => {
     expect(getAvailableProviders()).not.toContain('etsy');
     process.env.ETSY_API_KEY = 'ks:ss';
-    expect(getAvailableProviders()).toContain('etsy');
+    expect(getAvailableProviders()).not.toContain('etsy');
   });
 
   it('maps listings into candidates and marks price filters as applied', async () => {
