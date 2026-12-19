@@ -613,6 +613,19 @@ function mapSort(sort: SearchProductsArgs['sort']): SearchSort | undefined {
   }
 }
 
+/**
+ * Arguments that are accepted from older model outputs for compatibility but
+ * deliberately ignored: the shopper's own store and condition controls are the
+ * only source of retailer/condition filters (a model must not infer "new" from
+ * "New Balance" or pick a store on its own).
+ */
+export function sanitizeSearchArgsForUi(
+  args: SearchProductsArgs
+): Record<string, unknown> {
+  const { retailers: _retailers, condition: _condition, ...rest } = args;
+  return rest;
+}
+
 /** The features the plan should rank/filter for (colour and size included). */
 function planFeatures(args: SearchProductsArgs): string[] {
   const features = [...(args.required_features ?? [])];
@@ -644,15 +657,10 @@ export function toolCallToSearchPlan(args: SearchProductsArgs): SearchPlan {
     ...(args.exclusions?.length ? { exclusions: args.exclusions } : {}),
     ...(args.exclude_brands?.length ? { excludedBrands: args.exclude_brands } : {}),
     ...(args.brands?.length ? { preferredBrands: args.brands } : {}),
-    ...(args.condition && args.condition !== 'any'
-      ? { allowedConditions: [args.condition] }
-      : {}),
   };
 
-  const preferredProviders = args.retailers?.length
-    ? (args.retailers as ProviderId[])
-    : undefined;
-  const searchMode = preferredProviders?.length ? 'preferred_only' : 'all_eligible';
+  // Retailers and condition are intentionally not taken from model output:
+  // the shopper owns the store and condition filters.
 
   const ranking: SearchPlan['ranking'] = (() => {
     if (args.sort === 'price_low_to_high' || args.sort === 'price_high_to_low') {
@@ -682,10 +690,7 @@ export function toolCallToSearchPlan(args: SearchProductsArgs): SearchPlan {
     version: '1',
     canonicalIntent: args.query,
     searches: [{ query: args.query, purpose: 'broad' }],
-    sourceStrategy: {
-      ...(preferredProviders ? { preferredProviders } : {}),
-      searchMode,
-    },
+    sourceStrategy: { searchMode: 'all_eligible' },
     hardFilters,
     ranking,
     confidence: 0.95,
@@ -706,14 +711,8 @@ export function toolCallToPreferences(
 
   return {
     ...(hasBudget ? { budget } : {}),
-    ...(args.retailers?.length
-      ? { includedProviders: args.retailers as ProviderId[] }
-      : {}),
     ...(args.brands?.length ? { preferredBrands: args.brands } : {}),
     ...(args.exclude_brands?.length ? { excludedBrands: args.exclude_brands } : {}),
-    ...(args.condition && args.condition !== 'any'
-      ? { allowedConditions: [args.condition] }
-      : {}),
     ...(args.limit !== undefined
       ? { maxResults: args.limit }
       : options?.maxResults !== undefined
@@ -729,22 +728,18 @@ export function toolCallToPreferences(
  * Sidebar filters derived from parsed arguments (for URL state / grid).
  *
  * Only structured fields the normalized payload reliably carries reach
- * ProductFilters. `required_features`, `color` and `size` stay in the
- * SearchPlan's hardFilters/ranking: they are free-text model hints, while
- * ProductFilters.features are exact payload-mined tags. `min_rating` and
- * `free_shipping` are likewise left out: most provider payloads omit rating
- * and fulfillment data, and an exact client filter over unknown data empties
- * the grid (e.g. a 4k monitor search with 93 results but no freeShipping
- * flags). The model stays deliberately conservative when data is missing.
+ * ProductFilters. `brands`, `required_features`, `color` and `size` are
+ * free-text model hints, while ProductFilters expects exact payload-mined
+ * values; they are resolved against the discovered facets once results arrive
+ * (see `lib/webllm/facet-hints.ts`). `min_rating`, `free_shipping`, `condition`
+ * and `retailers` are likewise left out: payloads often omit rating and
+ * fulfillment data, and store/condition filters belong to the shopper's own
+ * controls rather than the model's guess.
  */
 export function toolCallToProductFilters(args: SearchProductsArgs): ProductFilters {
   const filters: ProductFilters = {};
   if (args.min_price !== undefined) filters.minPrice = args.min_price;
   if (args.max_price !== undefined) filters.maxPrice = args.max_price;
-  if (args.brands?.length) filters.brands = args.brands;
-  if (args.condition && args.condition !== 'any') {
-    filters.conditions = [args.condition];
-  }
   return filters;
 }
 
@@ -772,7 +767,7 @@ export function toolCallToSearchRequest(
   const sort = mapSort(args.sort) ?? options?.sort;
   const preferences: ShopperPreferences = {
     ...prefs,
-    ...(!args.retailers?.length && options?.includedProviders
+    ...(options?.includedProviders
       ? { includedProviders: options.includedProviders }
       : {}),
   };

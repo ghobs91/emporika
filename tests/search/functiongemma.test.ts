@@ -3,12 +3,14 @@ import {
   FUNCTIONGEMMA_MODEL_ID,
   parseFunctionGemmaOutput,
   searchProductsArgsSchema,
+  sanitizeSearchArgsForUi,
   toolCallToPreferences,
   toolCallToProductFilters,
   toolCallToSearchPlan,
   toolCallToSearchRequest,
 } from '@/lib/webllm/functiongemma';
 import { buildFunctionGemmaPrompt } from '@/lib/webllm/functiongemma-prompt';
+import { QWEN_SYSTEM_PROMPT, QWEN_TOOLS } from '@/lib/webllm/qwen-prompt';
 import { searchRequestSchema, validatePlan } from '@/search/schemas';
 
 describe('FunctionGemma tool parser', () => {
@@ -103,6 +105,7 @@ describe('FunctionGemma tool parser', () => {
       exclusions: ['leather'],
       color: 'black',
       size: '10',
+      condition: 'used',
       retailers: ['walmart', 'ebay'],
       sort: 'price_low_to_high',
       limit: 5,
@@ -118,8 +121,11 @@ describe('FunctionGemma tool parser', () => {
       expect.arrayContaining(['waterproof', 'black', '10'])
     );
     expect(plan.hardFilters.exclusions).toContain('leather');
-    expect(plan.sourceStrategy.preferredProviders).toEqual(['walmart', 'ebay']);
-    expect(plan.sourceStrategy.searchMode).toBe('preferred_only');
+    // Retailer and condition filters belong to the shopper's own controls,
+    // never to an inferred model argument.
+    expect(plan.hardFilters.allowedConditions).toBeUndefined();
+    expect(plan.sourceStrategy.preferredProviders).toBeUndefined();
+    expect(plan.sourceStrategy.searchMode).toBe('all_eligible');
 
     const prefs = toolCallToPreferences(args);
     expect(prefs.budget).toEqual({ max: 140 });
@@ -128,11 +134,13 @@ describe('FunctionGemma tool parser', () => {
     // payload data into a strict zero-result gate.
     expect(prefs.strictness).toBeUndefined();
     expect(prefs.providerCoverage).toBe(0);
-    expect(prefs.includedProviders).toEqual(['walmart', 'ebay']);
+    expect(prefs.includedProviders).toBeUndefined();
+    expect(prefs.allowedConditions).toBeUndefined();
     expect(prefs.taste).toBeUndefined();
 
     const filters = toolCallToProductFilters(args);
     expect(filters).toMatchObject({ maxPrice: 140 });
+    expect(filters.conditions).toBeUndefined();
     // Model feature hints are free text for the server plan/ranker, not exact
     // payload-mined feature tags. Copying them into URL features ("robot
     // vacuum", "roller mop") empties the client grid.
@@ -150,6 +158,25 @@ describe('FunctionGemma tool parser', () => {
     expect(request.candidatePlan).toEqual(plan);
     expect(request.sort).toBe('price-asc');
     expect(request.query).toBe("men's trail running shoes");
+    expect(request.preferences?.includedProviders).toBeUndefined();
+    expect(request.preferences?.allowedConditions).toBeUndefined();
+
+    expect(sanitizeSearchArgsForUi(args)).not.toHaveProperty('retailers');
+    expect(sanitizeSearchArgsForUi(args)).not.toHaveProperty('condition');
+    expect(sanitizeSearchArgsForUi(args).query).toBe("men's trail running shoes");
+  });
+
+  it('does not offer retailer or condition arguments to the Qwen planner', () => {
+    const searchTool = QWEN_TOOLS.find(
+      (tool) => tool.type === 'function' && tool.function.name === 'search_products'
+    );
+    expect(searchTool).toBeDefined();
+    const properties = searchTool?.type === 'function'
+      ? searchTool.function.parameters.properties
+      : {};
+    expect(properties).not.toHaveProperty('retailers');
+    expect(properties).not.toHaveProperty('condition');
+    expect(QWEN_SYSTEM_PROMPT).toContain('Never set retailers or condition');
   });
 
   it('keeps model id stable', () => {

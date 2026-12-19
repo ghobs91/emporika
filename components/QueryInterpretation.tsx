@@ -92,7 +92,12 @@ function formatValue(key: string, value: unknown, currency: string): string | nu
   return String(value);
 }
 
+// Retailer and condition filters belong to the shopper's own controls; older
+// model outputs may still contain these keys, but they are never applied.
+const IGNORED_ARGUMENTS = new Set(['retailers', 'condition']);
+
 function isNoOpArgument(key: string, value: unknown): boolean {
+  if (IGNORED_ARGUMENTS.has(key)) return true;
   if (key === 'min_price' && value === 0) return true;
   if (key === 'condition' && value === 'any') return true;
   if (key === 'free_shipping' && value === false) return true;

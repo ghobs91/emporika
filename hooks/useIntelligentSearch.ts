@@ -20,6 +20,7 @@ import type {
 import { getWebLLMClient, type LocalQueryParse } from '@/lib/webllm/client';
 import type { LocalAIPolicy } from '@/lib/webllm/capability';
 import {
+  sanitizeSearchArgsForUi,
   toolCallToSearchRequest,
   type FunctionGemmaToolCall,
 } from '@/lib/webllm/functiongemma';
@@ -379,7 +380,7 @@ export function useIntelligentSearch() {
           tool: parsedCall.tool,
           arguments:
             parsedCall.tool === 'search_products'
-              ? (parsedCall.arguments as unknown as Record<string, unknown>)
+              ? sanitizeSearchArgsForUi(parsedCall.arguments)
               : {},
           elapsedMs: localParse.elapsedMs,
           source: 'qwen',
@@ -411,9 +412,9 @@ export function useIntelligentSearch() {
       maxResults: explicitPreferences?.maxResults ?? preferences?.maxResults ?? MAX_RESULTS,
     };
 
-    const effectiveSources: RetailerSource[] | undefined = toolArgs?.retailers?.length
-      ? (toolArgs.retailers as RetailerSource[])
-      : selectedSources;
+    // The model never chooses stores: the shopper's selectedSources stay in
+    // force regardless of any legacy `retailers` argument in a parsed call.
+    const effectiveSources: RetailerSource[] | undefined = selectedSources;
 
     // Back Market and Target listings are collected in the user's own
     // browser by the extension. Best-effort: no extension → the provider is
