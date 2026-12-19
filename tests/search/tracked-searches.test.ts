@@ -398,6 +398,26 @@ describe('sanitizeTrackedSearches', () => {
     expect(list[0].id).toBe(good.id);
   });
 
+  it('keeps discovered features and merchants on a stored row', () => {
+    const entry = createTrackedSearch(
+      {
+        ...STATE,
+        filters: {
+          brands: ['Nespresso'],
+          features: ['Decaffeinated for a smooth finish', '20,000 Pa'],
+          merchants: ['Brew It Boutique'],
+        },
+      },
+      [product('a')]
+    );
+    const [restored] = sanitizeTrackedSearches([entry]);
+    expect(restored.filters.features).toEqual([
+      'Decaffeinated for a smooth finish',
+      '20,000 Pa',
+    ]);
+    expect(restored.filters.merchants).toEqual(['Brew It Boutique']);
+  });
+
   it('drops duplicate ids', () => {
     expect(sanitizeTrackedSearches([good, { ...good }])).toHaveLength(1);
   });

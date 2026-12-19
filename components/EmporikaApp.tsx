@@ -48,6 +48,11 @@ import {
 import type { RankedProduct } from '@/search/types';
 import { useIntelligentSearch } from '@/hooks/useIntelligentSearch';
 import { toolCallToProductFilters } from '@/lib/webllm/functiongemma';
+import {
+  facetHintsFromArguments,
+  mergeResolvedFacetFilters,
+  resolveFacetHints,
+} from '@/lib/webllm/facet-hints';
 import SortSelect, { SortOption } from '@/components/SortSelect';
 import Pagination from '@/components/Pagination';
 import ClarificationPrompt from '@/components/ClarificationPrompt';
@@ -266,7 +271,7 @@ export default function EmporikaApp() {
   // effect further down).
   const searchKey = [searchQuery, selectedSources.join(',')].join('|');
   const lastSearchKey = useRef<string | null>(null);
-  const lastModelSources = useRef<RetailerSource[] | null>(null);
+  const appliedFacetHintsKey = useRef<string | null>(null);
 
   useEffect(() => {
     if (!searchQuery) return;
@@ -308,16 +313,9 @@ export default function EmporikaApp() {
     if (call?.tool === 'search_products') {
       const args = call.arguments;
       const nextFilters = toolCallToProductFilters(args);
-      const defaultSources = parseSearchParams(new URLSearchParams()).sources;
-      const modelSources = lastModelSources.current;
-      const nextSources = args.retailers?.length
-        ? (args.retailers as RetailerSource[])
-        : modelSources &&
-            selectedSources.length === modelSources.length &&
-            selectedSources.every((source) => modelSources.includes(source))
-          ? defaultSources
-          : selectedSources;
-      lastModelSources.current = args.retailers?.length ? nextSources : null;
+      // The model never chooses stores or condition: keep the shopper's
+      // current retailer selection and let sidebar facets narrow later.
+      appliedFacetHintsKey.current = null;
       const sortMap: Record<string, SortOption> = {
         relevance: 'relevance',
         price_low_to_high: 'price-asc',
@@ -328,7 +326,7 @@ export default function EmporikaApp() {
       nextState = {
         query: trimmed,
         filters: nextFilters,
-        sources: nextSources,
+        sources: selectedSources,
         sort: nextSort,
       };
     }
@@ -511,6 +509,72 @@ export default function EmporikaApp() {
         : sourceFilteredProducts,
     [aiState.aiEnabled, aiProducts, sourceFilteredProducts, selectedSources]
   );
+
+  // The local model's brand/feature/colour/size hints are free text, while
+  // ProductFilters holds exact values mined from the retailer payloads. Once
+  // the final result set (and therefore the discovered facets) is here, match
+  // each hint to the offered facet values and switch those options on in the
+  // URL. Applied once per parsed query so manually unticking a suggestion does
+  // not make the effect turn it back on.
+  useEffect(() => {
+    const parsed = aiState.parsedQuery;
+    if (
+      !aiState.aiEnabled ||
+      !parsed ||
+      parsed.tool !== 'search_products' ||
+      parsed.query !== searchQuery
+    ) {
+      return;
+    }
+    if (aiState.isLoading || aiState.streaming || !aiState.response) return;
+    if (filterFacetProducts.length === 0) return;
+
+    const hints = facetHintsFromArguments(parsed.arguments);
+    if (
+      !hints.brands?.length &&
+      !hints.requiredFeatures?.length &&
+      !hints.color &&
+      !hints.size
+    ) {
+      return;
+    }
+    const hintKey = `${searchKey}|${JSON.stringify(hints)}`;
+    if (appliedFacetHintsKey.current === hintKey) return;
+
+    const resolved = resolveFacetHints(filterFacetProducts, hints);
+    if (
+      !resolved.brands?.length &&
+      !resolved.features?.length &&
+      !resolved.colors?.length &&
+      !resolved.sizes?.length
+    ) {
+      return;
+    }
+
+    appliedFacetHintsKey.current = hintKey;
+    syncUrl(
+      {
+        query: searchQuery,
+        filters: mergeResolvedFacetFilters(filters, resolved),
+        sources: selectedSources,
+        sort: sortBy,
+      },
+      'replace'
+    );
+  }, [
+    aiState.aiEnabled,
+    aiState.isLoading,
+    aiState.parsedQuery,
+    aiState.response,
+    aiState.streaming,
+    filterFacetProducts,
+    filters,
+    searchKey,
+    searchQuery,
+    selectedSources,
+    sortBy,
+    syncUrl,
+  ]);
 
   // Stores reached through Shopify's catalog are real stores, so they are
   // stated in the retailers row next to the retailers themselves. Derived from

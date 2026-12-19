@@ -53,6 +53,26 @@ const FACET_LIMIT = 8;
 // Storefronts the Stores row offers once Shopify's catalog is in the results.
 const MERCHANT_PILL_LIMIT = 20;
 
+/**
+ * Collapsed facet list that still shows every selected value: an option
+ * chosen by the local planner (e.g. a rare "Decaf…" feature) must be visible
+ * as pressed even when its count sits below the first page of options.
+ */
+function visibleFacetSlice<T>(
+  facets: T[],
+  isSelected: (facet: T) => boolean,
+  expanded: boolean
+): { visible: T[]; hiddenCount: number } {
+  if (expanded) return { visible: facets, hiddenCount: 0 };
+  const visible = facets.filter(
+    (facet, index) => index < FACET_LIMIT || isSelected(facet)
+  );
+  const hiddenCount = facets.filter(
+    (facet, index) => index >= FACET_LIMIT && !isSelected(facet)
+  ).length;
+  return { visible, hiddenCount };
+}
+
 interface SearchFiltersProps {
   products: UnifiedProduct[];
   filters: ProductFilters;
@@ -218,6 +238,22 @@ export default function SearchFilters({
         .map((facet) => facet.value),
     [merchantFacets]
   );
+  const selectedColorValues = filters.colors ?? [];
+  const isColorSelected = (facet: FacetValue) =>
+    selectedColorValues.some(
+      (value) => normalizeAxisValue(value) === normalizeAxisValue(facet.value)
+    );
+  const visibleColors = visibleFacetSlice(
+    colorFacets,
+    isColorSelected,
+    colorsExpanded
+  );
+  const selectedSizeValues = filters.sizes ?? [];
+  const isSizeSelected = (facet: FacetValue) =>
+    selectedSizeValues.some(
+      (value) => normalizeAxisValue(value) === normalizeAxisValue(facet.value)
+    );
+  const visibleSizes = visibleFacetSlice(sizeFacets, isSizeSelected, sizesExpanded);
 
   const activeCount = countActiveFilters(filters);
 
@@ -532,7 +568,7 @@ export default function SearchFilters({
           <Section
             title="Color"
             action={
-              (colorFacets.length > FACET_LIMIT || colorsExpanded) && (
+              (visibleColors.hiddenCount > 0 || colorsExpanded) && (
                 <button
                   type="button"
                   onClick={() => setColorsExpanded((value) => !value)}
@@ -540,18 +576,15 @@ export default function SearchFilters({
                 >
                   {colorsExpanded
                     ? 'Show less'
-                    : `View ${colorFacets.length - FACET_LIMIT} more`}
+                    : `View ${visibleColors.hiddenCount} more`}
                 </button>
               )
             }
           >
             <div className="flex flex-wrap gap-2">
-              {(colorsExpanded ? colorFacets : colorFacets.slice(0, FACET_LIMIT)).map(
+              {visibleColors.visible.map(
                 (facet) => {
-                  const active = (filters.colors ?? []).some(
-                    (value) =>
-                      normalizeAxisValue(value) === normalizeAxisValue(facet.value)
-                  );
+                  const active = isColorSelected(facet);
                   return (
                     <button
                       key={facet.value}
@@ -591,7 +624,7 @@ export default function SearchFilters({
           <Section
             title="Size"
             action={
-              (sizeFacets.length > FACET_LIMIT || sizesExpanded) && (
+              (visibleSizes.hiddenCount > 0 || sizesExpanded) && (
                 <button
                   type="button"
                   onClick={() => setSizesExpanded((value) => !value)}
@@ -599,20 +632,17 @@ export default function SearchFilters({
                 >
                   {sizesExpanded
                     ? 'Show less'
-                    : `View ${sizeFacets.length - FACET_LIMIT} more`}
+                    : `View ${visibleSizes.hiddenCount} more`}
                 </button>
               )
             }
           >
             <div className="flex flex-wrap gap-2">
-              {(sizesExpanded ? sizeFacets : sizeFacets.slice(0, FACET_LIMIT)).map(
+              {visibleSizes.visible.map(
                 (facet) => (
                   <Pill
                     key={facet.value}
-                    active={(filters.sizes ?? []).some(
-                      (value) =>
-                        normalizeAxisValue(value) === normalizeAxisValue(facet.value)
-                    )}
+                    active={isSizeSelected(facet)}
                     count={facet.count}
                     onClick={() => toggleFacet('sizes', facet.value)}
                   >
@@ -797,8 +827,11 @@ interface FacetTextListProps {
 
 function FacetTextList({ title, facets, selected, onToggle }: FacetTextListProps) {
   const [expanded, setExpanded] = useState(false);
-  const visible = expanded ? facets : facets.slice(0, FACET_LIMIT);
-  const hiddenCount = facets.length - visible.length;
+  const { visible, hiddenCount } = visibleFacetSlice(
+    facets,
+    (facet) => selected.includes(facet.value),
+    expanded
+  );
 
   return (
     <Section

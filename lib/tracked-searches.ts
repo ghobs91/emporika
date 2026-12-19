@@ -104,6 +104,10 @@ const filtersSchema = z.object({
   conditions: z.array(conditionSchema).max(4).optional(),
   colors: z.array(z.string().min(1).max(80)).max(20).optional(),
   sizes: z.array(z.string().min(1).max(80)).max(20).optional(),
+  // Discovered feature tags are free text ("20,000 Pa") and storefront names
+  // are Shopify merchant names, so both need room for longer values.
+  features: z.array(z.string().min(1).max(120)).max(30).optional(),
+  merchants: z.array(z.string().min(1).max(120)).max(50).optional(),
   // Specification facets are discovered from the payloads, so the keys are
   // free text; they are capped so one hand-edited row cannot bloat storage.
   specs: z
