@@ -1,9 +1,9 @@
 // ── Real WebLLM adapter ─────────────────────────────────────────────────
 //
-// Spawns the dedicated Web Worker that runs the Qwen3 0.6B ONNX query
-// parser through Transformers.js on WebGPU. The worker downloads/caches the
-// Hugging Face model and performs tool-call generation; validation and
-// dispatch stay on the main thread.
+// Spawns the dedicated Web Worker that runs the fine-tuned FunctionGemma-270M
+// shopping planner through WebLLM (MLC/WebGPU). The worker downloads/caches
+// the compiled model and performs tool-call generation; prompt construction,
+// validation and dispatch stay on the main thread.
 
 import type {
   WebLLMAdapter,
@@ -17,7 +17,7 @@ import type {
   ResultExplanationInput,
   SearchExplanation,
 } from '@/search/types';
-import { QWEN_MODEL_ID } from './types';
+import { DEFAULT_LOCAL_MODEL_ID } from './types';
 
 type WorkerMessage =
   | { type: 'init'; modelId: string }
@@ -75,7 +75,7 @@ export class RealWebLLMAdapter implements WebLLMAdapter {
   }): Promise<void> {
     if (this.worker && this.state === 'ready') return;
 
-    const modelId = options?.preferredModel || QWEN_MODEL_ID;
+    const modelId = options?.preferredModel || DEFAULT_LOCAL_MODEL_ID;
 
     if (!RealWebLLMAdapter.isSupported()) {
       this.state = 'error';

@@ -56,6 +56,8 @@ export const QWEN_SYSTEM_PROMPT =
   'Call: {"name":"search_products","arguments":{"query":"nespresso vertuo decaf","brands":["Nespresso","Vertuo"],"required_features":["decaf"]}}\n' +
   'User: New Balance 327 sneakers\n' +
   'Call: {"name":"search_products","arguments":{"query":"New Balance 327 sneakers","brands":["New Balance"]}}\n' +
+  'User: robot vacuum with roller mop\n' +
+  'Call: {"name":"search_products","arguments":{"query":"robot vacuum with roller mop","required_features":["roller mop"]}}\n' +
   'User: waterproof trail running shoes size 10 under $140\n' +
   'Call: {"name":"search_products","arguments":{"query":"waterproof trail running shoes","required_features":["waterproof"],"size":"10","max_price":140}}\n' +
   'User: cheapest 4k usb-c monitor with free shipping\n' +

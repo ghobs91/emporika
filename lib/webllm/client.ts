@@ -4,10 +4,11 @@
 // real adapter when the browser has WebGPU and the mock adapter otherwise, so
 // everything degrades to the deterministic planner.
 //
-// The local model is Qwen3 0.6B (q4f16 ONNX, ~570 MB), so loading it is
-// gated by `localAIPolicy` (see ./capability.ts): page load only warms weights
-// that are already cached, and the download needs an explicit user action.
-// Its only runtime job is natural language -> validated tool call.
+// The local model is a fine-tuned FunctionGemma-270M-it shopping planner
+// (q4f16_1 MLC/WebLLM, ~145 MB), so loading it is gated by `localAIPolicy`
+// (see ./capability.ts): page load only warms weights that are already cached,
+// and the download needs an explicit user action. Its only runtime job is
+// natural language -> validated `plan_shopping_search` call.
 
 import type { WebLLMAdapter, WebLLMStatus, WebLLMModelConfig } from './types';
 import type { SearchPlan, LocalPlannerInput, ResultExplanationInput, SearchExplanation } from '@/search/types';
@@ -21,6 +22,8 @@ import {
   parseFunctionGemmaOutput,
   type FunctionGemmaToolCall,
 } from './functiongemma';
+import { groundSearchArgs } from './query-grounding';
+import { parseShoppingSearchPlan } from '@/lib/queryPlanner/parser';
 
 export interface LocalQueryParse {
   query: string;
@@ -174,9 +177,13 @@ class WebLLMClient {
 
     try {
       const response = await this.adapter.parseQuery(trimmed, controller.signal);
-      const parsedCall = parseFunctionGemmaOutput(response.text);
+      let parsedCall = parseFunctionGemmaOutput(response.text);
+      if (!parsedCall) {
+        const plan = parseShoppingSearchPlan(response.text);
+        if (plan) parsedCall = { tool: 'plan_shopping_search', arguments: plan };
+      }
       if (!parsedCall) return null;
-      const call: FunctionGemmaToolCall =
+      const withSort: FunctionGemmaToolCall =
         parsedCall.tool === 'search_products' &&
         !parsedCall.arguments.sort &&
         /\b(?:cheapest|lowest\s+price|lowest|best\s+price)\b/i.test(trimmed)
@@ -185,6 +192,13 @@ class WebLLMClient {
               arguments: { ...parsedCall.arguments, sort: 'price_low_to_high' },
             }
           : parsedCall;
+      const call: FunctionGemmaToolCall =
+        withSort.tool === 'search_products'
+          ? {
+              ...withSort,
+              arguments: groundSearchArgs(withSort.arguments, trimmed),
+            }
+          : withSort;
       const result: LocalQueryParse = {
         query: trimmed,
         call,

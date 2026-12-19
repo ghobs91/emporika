@@ -34,14 +34,22 @@ describe('local AI policy', () => {
     expect(policy.reason).toBeNull();
   });
 
-  it('refuses the model on iOS even when it would otherwise be cached', () => {
+  it('allows iOS only as an explicit opt-in, even when weights are cached', () => {
     for (const modelCached of [false, true]) {
       const policy = localAIPolicy({ ...desktop, isIosLike: true, modelCached });
-      expect(policy.supported).toBe(false);
+      expect(policy.supported).toBe(true);
       expect(policy.autoWarm).toBe(false);
-      expect(policy.offerDownload).toBe(false);
-      expect(policy.reason).toBe('memory');
+      expect(policy.offerDownload).toBe(true);
+      expect(policy.reason).toBe('download-needed');
     }
+  });
+
+  it('still blocks an iOS download under data saver when nothing is cached', () => {
+    const policy = localAIPolicy({ ...desktop, isIosLike: true, saveData: true });
+    expect(policy.supported).toBe(true);
+    expect(policy.autoWarm).toBe(false);
+    expect(policy.offerDownload).toBe(false);
+    expect(policy.reason).toBe('data-saver');
   });
 
   it('respects data saver instead of spending 0.9 GB of metered data', () => {

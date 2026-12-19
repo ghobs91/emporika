@@ -4,7 +4,7 @@
 //   node scripts/verify-functiongemma.mjs [baseUrl]
 //
 // Checks:
-//  1. The model loads from /models/emporika-functiongemma-270m-q8f16_1-MLC/
+//  1. The model loads from /models/functiongemma-270m-shopping-q4f16_1-MLC/
 //     (every model request stays under that path).
 //  2. Three shopper queries are translated into URL/search filter state:
 //     price bound, sort and free shipping, and the grid is non-empty.
@@ -12,7 +12,7 @@
 import { chromium } from 'playwright';
 
 const BASE = (process.argv[2] || 'http://localhost:3000').replace(/\/$/, '');
-const MODEL_PATH = '/models/emporika-functiongemma-270m-q8f16_1-MLC/';
+const MODEL_PATH = '/models/functiongemma-270m-shopping-q4f16_1-MLC/';
 
 const browser = await chromium.launch({
   channel: 'chrome',
@@ -63,21 +63,21 @@ async function runLocalQueries() {
       query: 'black shoes under $80',
       check: (url) => url.searchParams.get('maxPrice') === '80',
       label: 'black shoes under $80 -> maxPrice=80',
-      arg: 'max_price',
+      arg: 'price_max',
       contains: '$80',
     },
     {
       query: "waterproof trail running shoes size 10 under $140",
       check: (url) => url.searchParams.get('maxPrice') === '140',
       label: 'trail shoes -> maxPrice=140',
-      arg: 'max_price',
+      arg: 'price_max',
       contains: '$140',
     },
     {
       query: 'robot vacuum with a roller mop',
       check: (url) => url.searchParams.get('query') === 'robot vacuum with a roller mop',
       label: 'robot vacuum with a roller mop -> query reaches URL',
-      arg: 'required_features',
+      arg: 'include',
       contains: 'roller mop',
     },
     {
@@ -149,7 +149,7 @@ async function runLocalQueries() {
   );
   assert(
     modelRequests.some((u) => u.includes('mlc-chat-config.json')) &&
-      modelRequests.some((u) => u.includes('emporika-webgpu.wasm')) &&
+      modelRequests.some((u) => u.includes('functiongemma-270m-shopping-q4f16_1-webgpu.wasm')) &&
       modelRequests.some((u) => u.includes('params_shard_')),
     'loaded config, wasm and weight shards from /models/'
   );

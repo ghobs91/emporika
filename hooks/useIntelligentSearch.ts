@@ -24,6 +24,8 @@ import {
   toolCallToSearchRequest,
   type FunctionGemmaToolCall,
 } from '@/lib/webllm/functiongemma';
+import { shoppingPlanToSearchRequest } from '@/lib/queryPlanner/adapter';
+import { fallbackParseShoppingPlan } from '@/lib/queryPlanner/parser';
 import { derivePreferences, loadLearnedProfile, mergePreferences } from '@/lib/learning';
 import { compactVector } from '@/lib/taste/ledger';
 import { tasteVectorSnapshot } from '@/lib/taste/client';
@@ -73,7 +75,7 @@ export interface IntelligentSearchState {
     tool: FunctionGemmaToolCall['tool'];
     arguments: Record<string, unknown>;
     elapsedMs: number;
-    source: 'qwen';
+    source: 'qwen' | 'functiongemma' | 'fallback';
   } | null;
   /**
    * What this device may do with the ~570 MB on-device model. `null` until
@@ -197,16 +199,26 @@ export function useIntelligentSearch() {
     async (
       query: string
     ): Promise<{ call: FunctionGemmaToolCall; elapsedMs: number; raw: string } | null> => {
-      if (!client.isEnabled()) return null;
-      try {
-        const status = await client.getStatus();
-        if (!status.available || status.state !== 'ready') return null;
-        const parsed = await client.parseQuery(query);
-        if (!parsed) return null;
-        return { call: parsed.call, elapsedMs: parsed.elapsedMs, raw: parsed.raw };
-      } catch {
-        return null;
+      if (client.isEnabled()) {
+        try {
+          const status = await client.getStatus();
+          if (status.available && status.state === 'ready') {
+            const parsed = await client.parseQuery(query);
+            if (parsed) {
+              return { call: parsed.call, elapsedMs: parsed.elapsedMs, raw: parsed.raw };
+            }
+          }
+        } catch {
+          // Fall through to the deterministic parser below.
+        }
       }
+      // Fast regex/keyword fallback while WebGPU weights are missing or loading.
+      const plan = fallbackParseShoppingPlan(query);
+      return {
+        call: { tool: 'plan_shopping_search', arguments: plan },
+        elapsedMs: 0,
+        raw: 'fallback',
+      };
     },
     [client]
   );
@@ -354,25 +366,41 @@ export function useIntelligentSearch() {
         localParse = null;
       }
     }
-    const parsedCall = localParse?.call ?? null;
-    const toolArgs =
-      parsedCall?.tool === 'search_products' ? parsedCall.arguments : null;
+    let parsedCall: FunctionGemmaToolCall | null = localParse?.call ?? null;
+    let parseSource: 'qwen' | 'functiongemma' | 'fallback' =
+      parsedCall?.tool === 'plan_shopping_search' ? 'functiongemma' : 'qwen';
+    if (!parsedCall && !controller.signal.aborted) {
+      // Fast deterministic fallback when WebGPU/model weights are unavailable.
+      parsedCall = {
+        tool: 'plan_shopping_search',
+        arguments: fallbackParseShoppingPlan(query),
+      };
+      parseSource = 'fallback';
+    }
 
     // Map the model's validated function arguments onto Emporika's existing
     // SearchRequest/SearchPlan contract. The model only plans — provider
     // federation, deterministic filtering and ranking stay server-side.
-    const toolRequest = toolArgs
-      ? toolCallToSearchRequest(toolArgs, {
-          destination,
-          sort,
-          includedProviders: selectedSources,
-          maxResults: MAX_RESULTS,
-        })
-      : null;
+    const toolRequest =
+      parsedCall?.tool === 'search_products'
+        ? toolCallToSearchRequest(parsedCall.arguments, {
+            destination,
+            sort,
+            includedProviders: selectedSources,
+            maxResults: MAX_RESULTS,
+          })
+        : parsedCall?.tool === 'plan_shopping_search'
+          ? shoppingPlanToSearchRequest(parsedCall.arguments, {
+              destination,
+              sort,
+              includedProviders: selectedSources,
+              maxResults: MAX_RESULTS,
+            })
+          : null;
 
     const effectiveQuery = toolRequest?.query ?? query;
 
-    if (parsedCall && localParse) {
+    if (parsedCall) {
       setState(s => ({
         ...s,
         parsedQuery: {
@@ -381,9 +409,9 @@ export function useIntelligentSearch() {
           arguments:
             parsedCall.tool === 'search_products'
               ? sanitizeSearchArgsForUi(parsedCall.arguments)
-              : {},
-          elapsedMs: localParse.elapsedMs,
-          source: 'qwen',
+              : (parsedCall.arguments as unknown as Record<string, unknown>),
+          elapsedMs: localParse?.elapsedMs ?? 0,
+          source: parseSource,
         },
       }));
     } else {

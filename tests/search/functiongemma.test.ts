@@ -180,6 +180,6 @@ describe('FunctionGemma tool parser', () => {
   });
 
   it('keeps model id stable', () => {
-    expect(FUNCTIONGEMMA_MODEL_ID).toBe('emporika-functiongemma-270m-q8f16_1-MLC');
+    expect(FUNCTIONGEMMA_MODEL_ID).toBe('functiongemma-270m-shopping-q4f16_1-MLC');
   });
 });

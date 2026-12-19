@@ -35,8 +35,13 @@ import type {
   ShopperPreferences,
 } from '@/search/types';
 import type { ProductFilters } from '@/lib/filters';
+import {
+  PLAN_SHOPPING_SEARCH_FUNCTION,
+  shoppingSearchPlanSchema,
+  type ShoppingSearchPlan,
+} from '@/lib/queryPlanner/types';
 
-export const FUNCTIONGEMMA_MODEL_ID = 'emporika-functiongemma-270m-q8f16_1-MLC';
+export { FUNCTIONGEMMA_MODEL_ID } from '@/lib/queryPlanner/model';
 
 const QWEN_ARRAY_ARGS = new Set([
   'retailers',
@@ -140,7 +145,8 @@ export const listRetailersArgsSchema = z.object({}).strict();
 export type SearchProductsArgs = z.infer<typeof searchProductsArgsSchema>;
 export type FunctionGemmaToolCall =
   | { tool: 'search_products'; arguments: SearchProductsArgs }
-  | { tool: 'list_retailers'; arguments: Record<string, never> };
+  | { tool: 'list_retailers'; arguments: Record<string, never> }
+  | { tool: 'plan_shopping_search'; arguments: ShoppingSearchPlan };
 
 export interface ParsedFunctionCall {
   name: string;
@@ -567,6 +573,11 @@ export function validateFunctionCall(call: ParsedFunctionCall): FunctionGemmaToo
     const result = listRetailersArgsSchema.safeParse(call.arguments ?? {});
     if (!result.success) return null;
     return { tool: 'list_retailers', arguments: {} };
+  }
+  if (call.name === PLAN_SHOPPING_SEARCH_FUNCTION) {
+    const result = shoppingSearchPlanSchema.safeParse(call.arguments);
+    if (!result.success) return null;
+    return { tool: 'plan_shopping_search', arguments: result.data };
   }
   return null;
 }

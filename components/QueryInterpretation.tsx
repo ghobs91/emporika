@@ -9,10 +9,13 @@ export interface QueryInterpretationProps {
   args: Record<string, unknown>;
   elapsedMs: number;
   tool: string;
+  source?: 'qwen' | 'functiongemma' | 'fallback';
 }
 
 const SORT_LABELS: Record<string, string> = {
   relevance: 'Relevance',
+  price_asc: 'Price: low to high',
+  price_desc: 'Price: high to low',
   price_low_to_high: 'Price: low to high',
   price_high_to_low: 'Price: high to low',
   rating: 'Top rated',
@@ -29,11 +32,17 @@ const CONDITION_LABELS: Record<string, string> = {
 const LABELS: Record<string, string> = {
   min_price: 'Min price',
   max_price: 'Max price',
+  price_min: 'Min price',
+  price_max: 'Max price',
   sort: 'Sort',
   required_features: 'Must have',
+  include: 'Must have',
   exclusions: 'Exclude',
+  exclude: 'Exclude',
   exclude_brands: 'Avoid brands',
   brands: 'Brands',
+  brand: 'Brand',
+  identifier: 'Identifier',
   color: 'Color',
   size: 'Size',
   condition: 'Condition',
@@ -87,6 +96,9 @@ function formatValue(key: string, value: unknown, currency: string): string | nu
     return CONDITION_LABELS[value] ?? titleCase(value);
   }
   if (key === 'min_rating') return `${String(value)}+ stars`;
+  if (key === 'price_min' || key === 'price_max') {
+    return formatNumber(value, currency);
+  }
   if (key === 'limit') return `${String(value)} results`;
   if (typeof value === 'object') return JSON.stringify(value);
   return String(value);
@@ -96,8 +108,10 @@ function formatValue(key: string, value: unknown, currency: string): string | nu
 // model outputs may still contain these keys, but they are never applied.
 const IGNORED_ARGUMENTS = new Set(['retailers', 'condition']);
 
-function isNoOpArgument(key: string, value: unknown): boolean {
-  if (IGNORED_ARGUMENTS.has(key)) return true;
+function isNoOpArgument(key: string, value: unknown, tool: string): boolean {
+  if (IGNORED_ARGUMENTS.has(key) && (key !== 'condition' || tool !== 'plan_shopping_search')) {
+    return true;
+  }
   if (key === 'min_price' && value === 0) return true;
   if (key === 'condition' && value === 'any') return true;
   if (key === 'free_shipping' && value === false) return true;
@@ -110,6 +124,8 @@ function isNoOpArgument(key: string, value: unknown): boolean {
       'exclusions',
       'exclude_brands',
       'brands',
+      'include',
+      'exclude',
     ].includes(key);
   }
   return false;
@@ -121,7 +137,7 @@ function formatDuration(ms: number): string {
 }
 
 /**
- * Makes the on-device Qwen parse legible: the query it rewrote, every
+ * Makes the on-device FunctionGemma parse legible: the query it rewrote, every
  * validated search parameter it extracted, and the exact tool call behind it.
  */
 export default function QueryInterpretation({
@@ -129,16 +145,39 @@ export default function QueryInterpretation({
   args,
   elapsedMs,
   tool,
+  source,
 }: QueryInterpretationProps) {
   const interpreted =
-    typeof args.query === 'string' && args.query.trim() ? args.query.trim() : original;
+    typeof args.query === 'string' && args.query.trim()
+      ? args.query.trim()
+      : typeof args.clean_query === 'string' && args.clean_query.trim()
+        ? args.clean_query.trim()
+        : original;
+  const isPlan = tool === 'plan_shopping_search';
+  const modelLabel =
+    source === 'fallback'
+      ? 'Local fallback parser interpreted your query'
+      : isPlan
+        ? 'FunctionGemma interpreted your query'
+        : 'Qwen interpreted your query';
+  const badgeLabel =
+    source === 'fallback'
+      ? 'deterministic fallback'
+      : isPlan
+        ? 'on-device · FunctionGemma 270M'
+        : 'on-device · Qwen3 0.6B';
   const currency =
     typeof args.currency === 'string' && args.currency.trim()
       ? args.currency.trim().toUpperCase()
       : 'USD';
 
   const chips = Object.entries(args)
-    .filter(([key, value]) => key !== 'query' && !isNoOpArgument(key, value))
+    .filter(
+      ([key, value]) =>
+        key !== 'query' &&
+        key !== 'clean_query' &&
+        !isNoOpArgument(key, value, tool)
+    )
     .map(([key, value]) => ({
       key,
       label: LABELS[key] ?? titleCase(key),
@@ -160,10 +199,10 @@ export default function QueryInterpretation({
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
             <span className="text-[13px] font-semibold text-purple-800 dark:text-purple-200">
-              Qwen interpreted your query
+              {modelLabel}
             </span>
             <span className="rounded-full border border-purple-200/80 dark:border-purple-800/70 bg-white/60 dark:bg-black/20 px-2 py-0.5 text-[10.5px] font-medium text-purple-700 dark:text-purple-300">
-              on-device · Qwen3 0.6B
+              {badgeLabel}
             </span>
             <span className="rounded-full border border-gray-200/80 dark:border-[#3d3d3d] bg-white/60 dark:bg-black/20 px-2 py-0.5 text-[10.5px] tabular-nums text-gray-600 dark:text-gray-300">
               {formatDuration(elapsedMs)}

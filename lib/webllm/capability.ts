@@ -2,18 +2,20 @@
 //
 // Loading the on-device model is not free: the Qwen3 0.6B ONNX weights are
 // ~570 MB in Cache Storage and then held in GPU memory. Doing that on page
-// load is what Safari
-// answered with "A problem repeatedly occurred" on an iPhone, so the policy
-// lives here as a pure function:
+// load is what Safari answered with "A problem repeatedly occurred" on an
+// iPhone with the older large model, so the policy lives here as a pure
+// function:
 //
-//   * page load may only warm weights that are ALREADY on disk (no network),
+//   * page load may only warm weights that are ALREADY on disk on desktop,
 //   * the download itself needs an explicit tap,
-//   * a browser we know cannot hold the model never downloads it.
+//   * iOS/iPadOS stays explicit-tap-only so we can test the smaller model
+//     without ever starting a load automatically,
+//   * a browser without WebGPU (or with save-data on) never downloads it.
 //
 // Keeping it pure means the matrix is unit-testable without WebGPU, a cache,
 // or a browser.
 
-import { QWEN_MODEL_ID } from './types';
+import { DEFAULT_LOCAL_MODEL_ID } from './types';
 
 /** Everything the policy needs, read from the device in `readDeviceSignals`. */
 export interface DeviceSignals {
@@ -57,14 +59,18 @@ export interface LocalAIPolicy extends DeviceSignals {
  * moot, then data saver decides whether the download can be offered.
  */
 export function localAIPolicy(signals: DeviceSignals): LocalAIPolicy {
-  if (!signals.hasWebGPU) {
+  if (signals.hasWebGPU === false) {
     return { ...signals, supported: false, autoWarm: false, offerDownload: false, reason: 'webgpu' };
   }
 
   if (signals.isIosLike) {
-    // Safari's web process does not survive a 1.7B-parameter model: the tab is
-    // killed mid-load and iOS reports it as a repeated problem. Never load it.
-    return { ...signals, supported: false, autoWarm: false, offerDownload: false, reason: 'memory' };
+    // iOS/iPadOS is opt-in only: expose the download button so Qwen3 0.6B can
+    // be tested on a real phone, but never warm weights automatically (even
+    // when cached), because Safari's web-process memory limits are tighter.
+    if (signals.saveData && !signals.modelCached) {
+      return { ...signals, supported: true, autoWarm: false, offerDownload: false, reason: 'data-saver' };
+    }
+    return { ...signals, supported: true, autoWarm: false, offerDownload: true, reason: 'download-needed' };
   }
 
   if (signals.modelCached) {
@@ -84,13 +90,29 @@ export const TRANSFORMERS_MODEL_CACHE = 'transformers-cache';
 export const WEBLLM_MODEL_CACHE = 'webllm/model';
 
 /** True when the local model weights are already on disk (no network needed). */
-export async function isModelCached(modelId: string = QWEN_MODEL_ID): Promise<boolean> {
+export async function isModelCached(modelId: string = DEFAULT_LOCAL_MODEL_ID): Promise<boolean> {
   if (typeof caches === 'undefined') return false;
   try {
+    const modelSlug = modelId.split('/').pop() ?? modelId;
+
+    // WebLLM/MLC stores compiled model artifacts in its own scope.
+    if (await caches.has(WEBLLM_MODEL_CACHE)) {
+      const mlcCache = await caches.open(WEBLLM_MODEL_CACHE);
+      const mlcKeys = await mlcCache.keys();
+      const hasMlcModel = mlcKeys.some((request) => {
+        const url = request.url;
+        return (
+          /params_shard_.*\.bin(?:[?#]|$)/i.test(url) &&
+          (url.includes(modelId) || url.includes(modelSlug))
+        );
+      });
+      if (hasMlcModel) return true;
+    }
+
+    // Legacy Transformers.js/ONNX cache used by the Qwen fallback.
     if (!(await caches.has(TRANSFORMERS_MODEL_CACHE))) return false;
     const cache = await caches.open(TRANSFORMERS_MODEL_CACHE);
     const keys = await cache.keys();
-    const modelSlug = modelId.split('/').pop() ?? modelId;
     return keys.some((request) => {
       const url = request.url;
       return (
@@ -104,7 +126,7 @@ export async function isModelCached(modelId: string = QWEN_MODEL_ID): Promise<bo
 }
 
 /** Read the device signals this policy needs. Browser-only. */
-export async function readDeviceSignals(modelId: string = QWEN_MODEL_ID): Promise<DeviceSignals> {
+export async function readDeviceSignals(modelId: string = DEFAULT_LOCAL_MODEL_ID): Promise<DeviceSignals> {
   const nav = typeof navigator === 'undefined' ? null : (navigator as Navigator & {
     gpu?: { requestAdapter?: unknown };
     connection?: { saveData?: boolean };

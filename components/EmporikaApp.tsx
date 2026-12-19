@@ -49,6 +49,12 @@ import type { RankedProduct } from '@/search/types';
 import { useIntelligentSearch } from '@/hooks/useIntelligentSearch';
 import { toolCallToProductFilters } from '@/lib/webllm/functiongemma';
 import {
+  mapShoppingSort,
+  shoppingPlanToFacetHints,
+  shoppingPlanToProductFilters,
+} from '@/lib/queryPlanner/adapter';
+import type { ShoppingSearchPlan } from '@/lib/queryPlanner/types';
+import {
   facetHintsFromArguments,
   mergeResolvedFacetFilters,
   resolveFacetHints,
@@ -329,6 +335,15 @@ export default function EmporikaApp() {
         sources: selectedSources,
         sort: nextSort,
       };
+    } else if (call?.tool === 'plan_shopping_search') {
+      const plan = call.arguments;
+      appliedFacetHintsKey.current = null;
+      nextState = {
+        query: trimmed,
+        filters: shoppingPlanToProductFilters(plan),
+        sources: selectedSources,
+        sort: mapShoppingSort(plan.sort) as SortOption,
+      };
     }
 
     // Re-submitting the same query with the same state leaves the URL
@@ -521,7 +536,7 @@ export default function EmporikaApp() {
     if (
       !aiState.aiEnabled ||
       !parsed ||
-      parsed.tool !== 'search_products' ||
+      (parsed.tool !== 'search_products' && parsed.tool !== 'plan_shopping_search') ||
       parsed.query !== searchQuery
     ) {
       return;
@@ -529,7 +544,9 @@ export default function EmporikaApp() {
     if (aiState.isLoading || aiState.streaming || !aiState.response) return;
     if (filterFacetProducts.length === 0) return;
 
-    const hints = facetHintsFromArguments(parsed.arguments);
+    const hints = parsed.tool === 'plan_shopping_search'
+      ? shoppingPlanToFacetHints(parsed.arguments as unknown as ShoppingSearchPlan)
+      : facetHintsFromArguments(parsed.arguments);
     if (
       !hints.brands?.length &&
       !hints.requiredFeatures?.length &&
@@ -869,12 +886,14 @@ export default function EmporikaApp() {
             <div className="flex-1 min-w-0">
               {aiState.parsedQuery &&
                 aiState.parsedQuery.query === searchQuery &&
-                aiState.parsedQuery.tool === 'search_products' && (
+                (aiState.parsedQuery.tool === 'search_products' ||
+                  aiState.parsedQuery.tool === 'plan_shopping_search') && (
                   <QueryInterpretation
                     original={aiState.parsedQuery.query}
                     args={aiState.parsedQuery.arguments}
                     elapsedMs={aiState.parsedQuery.elapsedMs}
                     tool={aiState.parsedQuery.tool}
+                    source={aiState.parsedQuery.source}
                   />
                 )}
               {!isLoading && (

@@ -2,16 +2,16 @@
 
 // ── On-device AI opt-in ─────────────────────────────────────────────────
 //
-// The local model is Qwen3 0.6B (~570 MB q4f16 ONNX) used as the query
-// parser. It used to ship a ~0.9 GB general model that downloaded itself a
-// second after paint (the Safari iOS crash); now the download only starts
-// from this control, and is not offered where it cannot fit.
+// The local model is the fine-tuned FunctionGemma-270M shopping planner
+// (q4f16_1 MLC/WebLLM). It used to ship a ~0.9 GB general model that
+// downloaded itself a second after paint (the Safari iOS crash); now the
+// download only starts from this control. iOS shows it as an explicit opt-in.
 
 import { Brain, Loader2 } from 'lucide-react';
 import type { LocalAIPolicy } from '@/lib/webllm/capability';
 
-/** Approximate browser download for the quantized Qwen3 0.6B model. */
-const DOWNLOAD_LABEL = '≈570 MB';
+/** Approximate browser download for the quantized FunctionGemma planner. */
+const DOWNLOAD_LABEL = '≈300 MB';
 
 interface LocalAIButtonProps {
   policy: LocalAIPolicy | null;
@@ -42,6 +42,7 @@ export default function LocalAIButton({ policy, status, progress = 0, onEnable }
         title="Queries are planned by the model running in this browser"
       >
         <Brain size={14} />
+        <span className="sm:hidden">AI on</span>
         <span className="hidden sm:inline">On-device AI on</span>
       </span>
     );
@@ -54,12 +55,19 @@ export default function LocalAIButton({ policy, status, progress = 0, onEnable }
       type="button"
       onClick={onEnable}
       data-testid="local-ai-enable"
-      title={`Downloads ${DOWNLOAD_LABEL} once, then queries are planned in this browser`}
+      title={
+        policy.modelCached
+          ? 'Enable the model already stored in this browser'
+          : `Downloads ${DOWNLOAD_LABEL} once, then queries are planned in this browser`
+      }
       className="inline-flex items-center gap-1.5 rounded-full border border-gray-200 dark:border-[#4a4a4a] bg-white dark:bg-[#232323] px-3 py-1.5 text-[13px] font-medium text-gray-700 dark:text-gray-100 hover:border-gray-400 dark:hover:border-gray-400 transition-colors"
     >
       <Brain size={14} />
+      <span className="sm:hidden">Enable AI</span>
       <span className="hidden sm:inline">Enable on-device AI</span>
-      <span className="tabular-nums text-gray-400 dark:text-gray-500">{DOWNLOAD_LABEL}</span>
+      {!policy.modelCached && (
+        <span className="tabular-nums text-gray-400 dark:text-gray-500">{DOWNLOAD_LABEL}</span>
+      )}
     </button>
   );
 }
