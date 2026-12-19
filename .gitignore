@@ -74,3 +74,10 @@ next-env.d.ts
 /artifacts/
 /public/models/
 scripts/__pycache__/
+
+# FunctionGemma shopping planner workspace
+/ml/functiongemma-shopping/.venv*/
+/ml/functiongemma-shopping/artifacts/
+/ml/functiongemma-shopping/data/*.jsonl
+/ml/functiongemma-shopping/logs/
+/ml/functiongemma-shopping/**/__pycache__/
