@@ -50,6 +50,7 @@ describe('parseSearchParams', () => {
         '&inStock=true&onSale=true&freeShipping=true&hasReviews=true' +
         '&minPrice=50&maxPrice=990&minRating=4&shippingSpeed=twoDay' +
         '&categories=Desks,Brands&brands=Apple&conditions=new,used' +
+        '&colors=Black%7CRed&sizes=M%7CL' +
         '&features=Roller%20Mop%7C20,000%20Pa&merchants=Target' +
         '&sources=bestbuy,ebay&sort=price-asc'
     );
@@ -66,6 +67,8 @@ describe('parseSearchParams', () => {
       categories: ['Desks', 'Brands'],
       brands: ['Apple'],
       conditions: ['new', 'used'],
+      colors: ['Black', 'Red'],
+      sizes: ['M', 'L'],
       features: ['Roller Mop', '20,000 Pa'],
       merchants: ['Target'],
     });
@@ -242,6 +245,8 @@ describe('round trip', () => {
         categories: ['Desktops & All-in-Ones'],
         brands: ['Apple'],
         conditions: ['refurbished'],
+        colors: ['Red'],
+        sizes: ['M', 'L'],
         specs: { shape: ['Round', 'Rectangular'] },
         specRanges: { height: { min: 12.5, max: 36, unit: 'in' } },
       },

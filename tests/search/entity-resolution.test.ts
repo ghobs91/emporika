@@ -71,6 +71,37 @@ describe('Entity resolution', () => {
     expect(products).toHaveLength(2);
   });
 
+  it('merges variants from matched offers and tags each variant with its source', () => {
+    const offerA = makeOffer({
+      providerId: 'shopify',
+      title: 'Cotton Tee',
+      variants: [
+        {
+          providerVariantId: 'v1',
+          selectedOptions: [{ name: 'Color', value: 'Red' }],
+          availability: 'in_stock',
+        },
+      ],
+    });
+    const offerB = makeOffer({
+      providerId: 'ebay',
+      title: 'Cotton Tee',
+      variants: [
+        {
+          providerVariantId: 'v2',
+          selectedOptions: [{ name: 'Color', value: 'Blue' }],
+          availability: 'out_of_stock',
+        },
+      ],
+    });
+    const products = resolveEntities([offerA, offerB]);
+    expect(products).toHaveLength(1);
+    expect(products[0].variants).toEqual([
+      expect.objectContaining({ providerVariantId: 'v1', source: 'shopify' }),
+      expect.objectContaining({ providerVariantId: 'v2', source: 'ebay' }),
+    ]);
+  });
+
   it('handles empty input', () => {
     const products = resolveEntities([]);
     expect(products).toHaveLength(0);

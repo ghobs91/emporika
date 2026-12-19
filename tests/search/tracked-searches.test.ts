@@ -132,6 +132,24 @@ describe('compactProduct', () => {
     expect(compact.name).toBe('Product a');
   });
 
+  it('keeps a capped variant matrix so a tracked row modal still has swatches', () => {
+    const variants = Array.from({ length: 70 }, (_, i) => ({
+      id: `v${i}`,
+      source: 'shopify' as const,
+      selectedOptions: [{ name: 'Color', value: `Color ${i}` }],
+      availability: 'in_stock' as const,
+      image: `https://example.com/${i}.jpg`,
+    }));
+    const compact = compactProduct(product('a', { variants }));
+    expect(compact.variants).toHaveLength(60);
+    expect(compact.variants?.[0]).toMatchObject({
+      id: 'v0',
+      source: 'shopify',
+      availability: 'in_stock',
+      image: 'https://example.com/0.jpg',
+    });
+  });
+
   it('truncates long descriptions so a snapshot stays small', () => {
     const compact = compactProduct(product('a', { shortDescription: 'x'.repeat(900) }));
     expect(compact.shortDescription).toHaveLength(400);

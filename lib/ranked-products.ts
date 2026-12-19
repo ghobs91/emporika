@@ -177,5 +177,32 @@ export function rankedProductToUnified(ranked: RankedProduct): UnifiedProduct {
         : availability === 'in_stock' || availability === 'limited'
           ? true
           : undefined,
+    variants:
+      ranked.product.variants && ranked.product.variants.length > 0
+        ? ranked.product.variants.map((variant) => {
+            const variantPrice = variant.price?.amount;
+            const variantListPrice = variant.listPrice?.amount;
+            return {
+              id: variant.providerVariantId,
+              title: variant.title,
+              source: (variant.source ??
+                best?.providerId ??
+                'shopify') as RetailerSource,
+              selectedOptions: variant.selectedOptions ?? [],
+              price: variantPrice,
+              originalPrice:
+                variantListPrice !== undefined &&
+                variantPrice !== undefined &&
+                variantListPrice > variantPrice
+                  ? variantListPrice
+                  : undefined,
+              availability: variant.availability ?? 'unknown',
+              image: variant.imageUrl,
+              productUrl: variant.productUrl,
+              checkoutUrl: variant.checkoutUrl,
+              sku: variant.sku,
+            };
+          })
+        : undefined,
   };
 }

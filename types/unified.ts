@@ -117,6 +117,23 @@ export interface ShippingInfo {
   };
 }
 
+export type VariantAvailability = 'in_stock' | 'out_of_stock' | 'limited' | 'unknown';
+
+/** A buyable colour/size variation of a product, when the retailer reports it. */
+export interface UnifiedVariant {
+  id?: string;
+  title?: string;
+  source: RetailerSource;
+  selectedOptions: Array<{ name: string; value: string }>;
+  price?: number;
+  originalPrice?: number;
+  availability: VariantAvailability;
+  image?: string;
+  productUrl?: string;
+  checkoutUrl?: string;
+  sku?: string;
+}
+
 export interface UnifiedProduct {
   id: string;
   name: string;
@@ -181,6 +198,12 @@ export interface UnifiedProduct {
   merchants?: Array<{ name: string; domain?: string }>;
   /** Shopify only: variant GID for Cart MCP calls (never an external variant) */
   variantId?: string;
+  /**
+   * Distinct buyable variations (colour, size, …) reported by the retailer.
+   * Shopify and eBay return them natively; for the other retailers the
+   * colour/size stated in attributes or specifications drives the filters.
+   */
+  variants?: UnifiedVariant[];
 }
 
 // ── Shared attribute helpers ───────────────────────────────────────────

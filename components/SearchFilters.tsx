@@ -16,6 +16,8 @@ import {
   getCategoryFacets,
   getBrandFacets,
   getConditionFacets,
+  getColorFacets,
+  getSizeFacets,
   getFeatureFacets,
   getMerchantFacets,
   formatPriceBucketLabel,
@@ -24,6 +26,11 @@ import {
   effectiveStoreSelection,
   storeSelectionFilter,
 } from '@/lib/filters';
+import {
+  colorSwatchBackground,
+  isLightSwatch,
+  normalizeAxisValue,
+} from '@/lib/variant-options';
 import {
   formatSpecNumber,
   formatSpecRange,
@@ -188,6 +195,12 @@ export default function SearchFilters({
   const categoryFacets = useMemo(() => getCategoryFacets(products), [products]);
   const brandFacets = useMemo(() => getBrandFacets(products), [products]);
   const conditionFacets = useMemo(() => getConditionFacets(products), [products]);
+  // Colour and size come from variant options when the retailer reports them,
+  // otherwise from the stated colour/size specs — see `lib/variant-options.ts`.
+  const colorFacets = useMemo(() => getColorFacets(products), [products]);
+  const sizeFacets = useMemo(() => getSizeFacets(products), [products]);
+  const [colorsExpanded, setColorsExpanded] = useState(false);
+  const [sizesExpanded, setSizesExpanded] = useState(false);
   // Features and merchants are discovered, not declared: they exist because
   // some result's payload stated them, so the panel grows with the query.
   const featureFacets = useMemo(() => getFeatureFacets(products), [products]);
@@ -244,12 +257,20 @@ export default function SearchFilters({
   };
 
   const toggleFacet = (
-    key: 'categories' | 'brands' | 'conditions' | 'features' | 'merchants',
+    key: 'categories' | 'brands' | 'conditions' | 'colors' | 'sizes' | 'features' | 'merchants',
     value: string
   ) => {
     const current = filters[key] ?? [];
-    const next = current.includes(value)
-      ? current.filter((v) => v !== value)
+    const caseInsensitive = key === 'colors' || key === 'sizes';
+    const active = caseInsensitive
+      ? current.some((v) => normalizeAxisValue(v) === normalizeAxisValue(value))
+      : current.includes(value);
+    const next = active
+      ? current.filter((v) =>
+          caseInsensitive
+            ? normalizeAxisValue(v) !== normalizeAxisValue(value)
+            : v !== value
+        )
       : [...current, value];
     onChange({ ...filters, [key]: next.length > 0 ? next : undefined });
   };
@@ -502,6 +523,103 @@ export default function SearchFilters({
                   {CONDITION_LABELS[facet.value] ?? facet.value}
                 </Pill>
               ))}
+            </div>
+          </Section>
+        )}
+
+        {/* Colour and size variants stated by the results. */}
+        {colorFacets.length > 0 && (
+          <Section
+            title="Color"
+            action={
+              (colorFacets.length > FACET_LIMIT || colorsExpanded) && (
+                <button
+                  type="button"
+                  onClick={() => setColorsExpanded((value) => !value)}
+                  className="text-xs font-medium text-gray-500 hover:text-gray-900 dark:text-gray-300 dark:hover:text-white transition-colors"
+                >
+                  {colorsExpanded
+                    ? 'Show less'
+                    : `View ${colorFacets.length - FACET_LIMIT} more`}
+                </button>
+              )
+            }
+          >
+            <div className="flex flex-wrap gap-2">
+              {(colorsExpanded ? colorFacets : colorFacets.slice(0, FACET_LIMIT)).map(
+                (facet) => {
+                  const active = (filters.colors ?? []).some(
+                    (value) =>
+                      normalizeAxisValue(value) === normalizeAxisValue(facet.value)
+                  );
+                  return (
+                    <button
+                      key={facet.value}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => toggleFacet('colors', facet.value)}
+                      title={`${facet.value} (${facet.count})`}
+                      className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-1 text-[12px] font-medium transition-colors ${
+                        active
+                          ? 'border-gray-900 bg-gray-900 text-white dark:border-white dark:bg-white dark:text-gray-900'
+                          : 'border-gray-200 text-gray-700 hover:border-gray-400 dark:border-[#4a4a4a] dark:text-gray-200 dark:hover:border-gray-400'
+                      }`}
+                    >
+                      <span
+                        aria-hidden="true"
+                        className="h-3.5 w-3.5 rounded-full border border-black/15 shadow-inner"
+                        style={{ background: colorSwatchBackground(facet.value) }}
+                      />
+                      <span>{facet.value}</span>
+                      <span
+                        className={`tabular-nums ${active ? 'text-white/70 dark:text-gray-600' : 'text-gray-400'}`}
+                      >
+                        {facet.count}
+                      </span>
+                      {active && isLightSwatch(facet.value) && (
+                        <Check size={11} aria-hidden="true" />
+                      )}
+                    </button>
+                  );
+                }
+              )}
+            </div>
+          </Section>
+        )}
+
+        {sizeFacets.length > 0 && (
+          <Section
+            title="Size"
+            action={
+              (sizeFacets.length > FACET_LIMIT || sizesExpanded) && (
+                <button
+                  type="button"
+                  onClick={() => setSizesExpanded((value) => !value)}
+                  className="text-xs font-medium text-gray-500 hover:text-gray-900 dark:text-gray-300 dark:hover:text-white transition-colors"
+                >
+                  {sizesExpanded
+                    ? 'Show less'
+                    : `View ${sizeFacets.length - FACET_LIMIT} more`}
+                </button>
+              )
+            }
+          >
+            <div className="flex flex-wrap gap-2">
+              {(sizesExpanded ? sizeFacets : sizeFacets.slice(0, FACET_LIMIT)).map(
+                (facet) => (
+                  <Pill
+                    key={facet.value}
+                    active={(filters.sizes ?? []).some(
+                      (value) =>
+                        normalizeAxisValue(value) === normalizeAxisValue(facet.value)
+                    )}
+                    count={facet.count}
+                    onClick={() => toggleFacet('sizes', facet.value)}
+                  >
+                    {facet.value}
+                  </Pill>
+                )
+              )}
             </div>
           </Section>
         )}
@@ -1220,7 +1338,7 @@ export function ActiveFilters({ filters, onChange }: ActiveFiltersProps) {
   const chips: { key: string; label: string; remove: () => void }[] = [];
 
   const addFacetChips = (
-    key: 'categories' | 'brands' | 'conditions' | 'features' | 'merchants',
+    key: 'categories' | 'brands' | 'conditions' | 'colors' | 'sizes' | 'features' | 'merchants',
     labelFor: (value: string) => string = (value) => value
   ) => {
     for (const value of filters[key] ?? []) {
@@ -1256,6 +1374,8 @@ export function ActiveFilters({ filters, onChange }: ActiveFiltersProps) {
   addFacetChips('categories');
   addFacetChips('brands');
   addFacetChips('conditions', (value) => CONDITION_LABELS[value] ?? value);
+  addFacetChips('colors', (value) => `Color: ${value}`);
+  addFacetChips('sizes', (value) => `Size: ${value}`);
   addFacetChips('features');
   addFacetChips('merchants');
 

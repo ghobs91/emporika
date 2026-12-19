@@ -1,5 +1,6 @@
 import {
   EbayDealItemSearchResponse,
+  EbayItemGroupResponse,
   EbayMarketingMetricName,
   EbayMerchandisedProductResponse,
   EbaySearchParams,
@@ -267,6 +268,42 @@ export class EbayAPI {
 
     const url = `${this.apiBase}/item_summary/search?${searchParams.toString()}`;
 
+    const response = await fetch(url, {
+      method: 'GET',
+      headers: {
+        'Authorization': `Bearer ${token}`,
+        'Accept': 'application/json',
+        'X-EBAY-C-MARKETPLACE-ID': 'EBAY_US',
+        'X-EBAY-C-ENDUSERCTX': 'affiliateCampaignId=<ePNCampaignId>,affiliateReferenceId=<referenceId>',
+      },
+      cache: 'no-store',
+    });
+
+    if (!response.ok) {
+      const errorText = await response.text();
+      throw new Error(`eBay API error: ${response.status} ${response.statusText} - ${errorText}`);
+    }
+
+    return response.json();
+  }
+
+  /**
+   * Fetch every variation in an eBay item group (a listing with Colour/Size
+   * variations). Search only returns one representative item, so without this
+   * call the variant options and their per-variant stock are invisible.
+   */
+  async getItemGroupItems(itemGroupHref: string | undefined): Promise<EbayItemGroupResponse> {
+    if (!itemGroupHref) return { items: [] };
+    let itemGroupId: string | null = null;
+    try {
+      itemGroupId = new URL(itemGroupHref).searchParams.get('item_group_id');
+    } catch {
+      return { items: [] };
+    }
+    if (!itemGroupId) return { items: [] };
+
+    const token = await this.getAccessToken();
+    const url = `${this.apiBase}/item/get_items_by_item_group?item_group_id=${encodeURIComponent(itemGroupId)}`;
     const response = await fetch(url, {
       method: 'GET',
       headers: {

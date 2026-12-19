@@ -46,9 +46,47 @@ describe('countActiveFilters', () => {
       brands: ['Apple'],
       minPrice: 100,
       maxPrice: 900,
+      colors: ['Red', 'Blue'],
+      sizes: ['M'],
     };
-    // 2 categories + 1 brand + 1 price range
-    expect(countActiveFilters(filters)).toBe(4);
+    // 2 categories + 1 brand + 1 price range + 2 colours + 1 size
+    expect(countActiveFilters(filters)).toBe(7);
+  });
+});
+
+describe('matchesProductFilters colour and size facets', () => {
+  const shirt = makeProduct({
+    variants: [
+      {
+        id: 'v1',
+        source: 'shopify',
+        selectedOptions: [
+          { name: 'Color', value: 'Red' },
+          { name: 'Size', value: 'M' },
+        ],
+        availability: 'in_stock',
+      },
+      {
+        id: 'v2',
+        source: 'shopify',
+        selectedOptions: [
+          { name: 'Color', value: 'Blue' },
+          { name: 'Size', value: 'L' },
+        ],
+        availability: 'in_stock',
+      },
+    ],
+  });
+
+  it('matches a selected colour or size and rejects another', () => {
+    expect(matchesProductFilters(shirt, { colors: ['Red'] })).toBe(true);
+    expect(matchesProductFilters(shirt, { colors: ['Green'] })).toBe(false);
+    expect(matchesProductFilters(shirt, { sizes: ['L'] })).toBe(true);
+  });
+
+  it('requires the same variant for combined colour and size', () => {
+    expect(matchesProductFilters(shirt, { colors: ['Red'], sizes: ['M'] })).toBe(true);
+    expect(matchesProductFilters(shirt, { colors: ['Red'], sizes: ['L'] })).toBe(false);
   });
 });
 

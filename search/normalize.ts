@@ -102,6 +102,23 @@ export function normalizeCandidate(
     price: candidate.price,
     listPrice: candidate.listPrice,
     availability: candidate.availability || 'unknown',
+    variants: candidate.variants?.length
+      ? candidate.variants
+          .map((variant) => ({
+            ...variant,
+            selectedOptions: (variant.selectedOptions ?? []).filter(
+              (option) => option.name.trim().length > 0 && option.value.trim().length > 0
+            ),
+            availability: variant.availability ?? 'unknown',
+          }))
+          .filter(
+            (variant) =>
+              (variant.selectedOptions?.length ?? 0) > 0 ||
+              Boolean(variant.providerVariantId) ||
+              Boolean(variant.title)
+          )
+          .slice(0, 500)
+      : undefined,
     rating: candidate.rating,
     reviewCount: candidate.reviewCount,
     fulfillment: candidate.fulfillment,

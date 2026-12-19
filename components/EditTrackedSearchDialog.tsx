@@ -55,6 +55,8 @@ const RATING_CHOICES: { label: string; value: number | undefined }[] = [
 const CARRIED_FILTER_KEYS = [
   'categories',
   'conditions',
+  'colors',
+  'sizes',
   'features',
   'merchants',
   'specs',

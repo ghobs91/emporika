@@ -70,12 +70,23 @@ export interface ProviderSearchRequest {
   signal?: AbortSignal;
 }
 
+export type VariantAvailability = 'in_stock' | 'out_of_stock' | 'limited' | 'unknown';
+
 export interface ProviderVariantCandidate {
   providerVariantId?: string;
   title?: string;
   selectedOptions?: Array<{ name: string; value: string }>;
   price?: Money;
-  availability?: 'in_stock' | 'out_of_stock' | 'limited' | 'unknown';
+  listPrice?: Money;
+  availability?: VariantAvailability;
+  /** Variant-specific image (Shopify per-colour media, eBay variation image). */
+  imageUrl?: string;
+  /** Variant-specific product page / checkout permalink. */
+  productUrl?: string;
+  checkoutUrl?: string;
+  sku?: string;
+  /** Retailer that reported this variant once offers are merged into one product. */
+  source?: ProviderId;
 }
 
 export interface ProviderProductCandidate {
@@ -322,6 +333,9 @@ export interface NormalizedOffer {
 
   imageUrls?: string[];
 
+  /** Distinct buyable variations (colour, size, …) when the provider reports them. */
+  variants?: ProviderVariantCandidate[];
+
   price?: Money;
   listPrice?: Money;
   availability?: 'in_stock' | 'out_of_stock' | 'limited' | 'unknown';
@@ -392,6 +406,8 @@ export interface CanonicalProduct {
   /** Highest review count across offers. */
   reviewCount?: number;
   imageUrls?: string[];
+  /** Merged variants across offers, primary offer first, deduped per provider. */
+  variants?: ProviderVariantCandidate[];
   offers: NormalizedOffer[];
   sourceProviders: ProviderId[];
   sourceSearches: string[];

@@ -131,6 +131,82 @@ describe('shopify adapter currency containment', () => {
   });
 });
 
+describe('shopify adapter variant variants', () => {
+  beforeEach(() => {
+    mocks.searchShopifyWithExternalMerchants.mockReset();
+  });
+
+  it('maps variant options, media, prices and availability', async () => {
+    mocks.searchShopifyWithExternalMerchants.mockResolvedValue({
+      products: [
+        {
+          id: 'gid://shopify/ProductVariant/1',
+          title: 'Cotton Tee',
+          variants: [
+            {
+              id: 'v1',
+              title: 'Red / M',
+              sku: 'TEE-R-M',
+              url: 'https://shop.example/products/tee?variant=v1',
+              price: { amount: 2500, currency: 'USD' },
+              list_price: { amount: 3000, currency: 'USD' },
+              availability: { available: true, running_low: true },
+              options: [
+                { name: 'Color', label: 'Red' },
+                { name: 'Size', label: 'M' },
+              ],
+              media: [{ type: 'image', url: 'https://cdn.example/red.jpg' }],
+              checkout_url: 'https://shop.example/cart/v1',
+              seller: { id: 's1', name: 'Shop Example', domain: 'shop.example' },
+            },
+            {
+              id: 'v2',
+              title: 'Blue / S',
+              sku: 'TEE-B-S',
+              url: 'https://shop.example/products/tee?variant=v2',
+              price: { amount: 2500, currency: 'USD' },
+              availability: { available: false },
+              options: [
+                { name: 'Color', label: 'Blue' },
+                { name: 'Size', label: 'S' },
+              ],
+            },
+          ],
+          price_range: {
+            min: { amount: 2500, currency: 'USD' },
+            max: { amount: 3000, currency: 'USD' },
+          },
+          media: [{ type: 'image', url: 'https://cdn.example/main.jpg' }],
+          categories: [{ value: 'Shirts' }],
+        },
+      ],
+    });
+
+    const result = await search();
+    expect(result.products).toHaveLength(1);
+    const variants = result.products[0].variants;
+    expect(variants).toHaveLength(2);
+    expect(variants?.[0]).toMatchObject({
+      providerVariantId: 'v1',
+      sku: 'TEE-R-M',
+      selectedOptions: [
+        { name: 'Color', value: 'Red' },
+        { name: 'Size', value: 'M' },
+      ],
+      price: { amount: 25, currency: 'USD' },
+      listPrice: { amount: 30, currency: 'USD' },
+      availability: 'limited',
+      imageUrl: 'https://cdn.example/red.jpg',
+      productUrl: 'https://shop.example/products/tee?variant=v1',
+      checkoutUrl: 'https://shop.example/cart/v1',
+    });
+    expect(variants?.[1]).toMatchObject({
+      providerVariantId: 'v2',
+      availability: 'out_of_stock',
+    });
+  });
+});
+
 // ── Store narrowing ────────────────────────────────────────────────────
 //
 // The Stores filter used to be a pure client-side narrow, which meant it could

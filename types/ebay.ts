@@ -48,8 +48,22 @@ export interface EbayCategory {
 }
 
 export interface EbayLocalizedAspect {
+  /** `item_summary/search` shape. */
   localizedName?: string;
   localizedValues?: string[];
+  /** `get_items_by_item_group` returns `{ name, value }` aspects instead. */
+  name?: string;
+  value?: string;
+}
+
+export interface EbayAvailability {
+  deliveryOptions?: string[];
+  availabilityThresholdType?: string;
+  availabilityThreshold?: number;
+  estimatedAvailabilityStatus?: 'IN_STOCK' | 'OUT_OF_STOCK' | 'LIMITED_STOCK' | string;
+  estimatedAvailableQuantity?: number;
+  estimatedSoldQuantity?: number;
+  estimatedRemainingQuantity?: number;
 }
 
 export interface EbayItemSummary {
@@ -79,6 +93,20 @@ export interface EbayItemSummary {
   additionalImages?: EbayImage[];
   availableCoupons?: boolean;
   legacyItemId?: string;
+  /** Present when the listing belongs to a variation group. */
+  itemGroupHref?: string;
+  itemGroupType?: string;
+  availability?: EbayAvailability[];
+}
+
+export interface EbayItemGroupResponse {
+  items?: EbayItemSummary[];
+  warnings?: Array<{
+    category: string;
+    domain: string;
+    errorId: number;
+    message: string;
+  }>;
 }
 
 export interface EbaySearchResponse {

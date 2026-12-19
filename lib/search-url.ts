@@ -103,6 +103,8 @@ export const SEARCH_URL_KEYS = {
   categories: 'categories',
   brands: 'brands',
   conditions: 'conditions',
+  colors: 'colors',
+  sizes: 'sizes',
   features: 'features',
   merchants: 'merchants',
   sources: 'sources',
@@ -260,6 +262,10 @@ export function parseSearchParams(params: URLSearchParams): SearchUrlState {
     categories: parseList(get('categories')),
     brands: parseList(get('brands')),
     conditions: parseEnumList(get('conditions'), conditionSchema),
+    // Colour and size values are free text ("Heather Grey", "XX-Large"),
+    // pipe-separated like features so values containing commas stay intact.
+    colors: parsePipeList(get('colors')),
+    sizes: parsePipeList(get('sizes')),
     // Feature tags and merchant store names are free text from the payloads,
     // so they are read back verbatim rather than coerced into an enum.
     features: parsePipeList(get('features')),
@@ -317,6 +323,12 @@ export function buildSearchParams(state: SearchUrlState): URLSearchParams {
   }
   if (filters.conditions?.length) {
     params.set(SEARCH_URL_KEYS.conditions, filters.conditions.join(','));
+  }
+  if (filters.colors?.length) {
+    params.set(SEARCH_URL_KEYS.colors, filters.colors.join('|'));
+  }
+  if (filters.sizes?.length) {
+    params.set(SEARCH_URL_KEYS.sizes, filters.sizes.join('|'));
   }
   if (filters.features?.length) {
     params.set(SEARCH_URL_KEYS.features, filters.features.join('|'));

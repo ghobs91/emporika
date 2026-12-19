@@ -52,6 +52,36 @@ describe('normalizeCandidate identity hints', () => {
   });
 });
 
+describe('normalizeCandidate variants', () => {
+  it('carries retailer variants forward and drops blank options', () => {
+    const offer = normalizeCandidate(
+      makeCandidate({
+        variants: [
+          {
+            providerVariantId: 'v1',
+            title: 'Red / M',
+            selectedOptions: [
+              { name: 'Color', value: 'Red' },
+              { name: ' ', value: 'blank' },
+              { name: 'Size', value: 'M' },
+            ],
+            availability: 'in_stock',
+            imageUrl: 'https://example.com/red.jpg',
+            price: { amount: 20, currency: 'USD' },
+          },
+        ],
+      }),
+      'test'
+    );
+    expect(offer.variants).toHaveLength(1);
+    expect(offer.variants?.[0].selectedOptions).toEqual([
+      { name: 'Color', value: 'Red' },
+      { name: 'Size', value: 'M' },
+    ]);
+    expect(offer.variants?.[0].availability).toBe('in_stock');
+  });
+});
+
 describe('normalizeCandidate product attributes', () => {
   it('mines the brand and properties from the retailer description', () => {
     const offer = normalizeCandidate(

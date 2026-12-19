@@ -11,6 +11,8 @@ import type {
   Money,
 } from '../types';
 import type { ProviderUnavailability } from '@/types/unified';
+import type { EbayItemSummary } from '@/types/ebay';
+import { axisOfOptionName } from '@/lib/variant-options';
 import { getCapabilities } from './capabilities';
 import { withoutDisabledProviders } from './availability';
 import type { BrowserProviderId, BrowserOnlyProviderId } from '../browser-providers';
@@ -515,6 +517,86 @@ const targetAdapter: RetailerSearchProvider = {
 };
 // ── eBay adapter ───────────────────────────────────────────────────────
 
+const EBAY_MAX_VARIANT_GROUPS = 12;
+const EBAY_GROUP_CONCURRENCY = 4;
+
+/** `item_summary/search` returns localizedName/localizedValues; item groups return name/value. */
+function ebayAspectPairs(item: EbayItemSummary): Array<{ name: string; value: string }> {
+  const pairs: Array<{ name: string; value: string }> = [];
+  for (const aspect of item.localizedAspects ?? []) {
+    if (aspect.name && aspect.value) {
+      pairs.push({ name: aspect.name, value: aspect.value });
+    } else if (aspect.localizedName) {
+      for (const value of aspect.localizedValues ?? []) {
+        if (value.trim()) pairs.push({ name: aspect.localizedName, value });
+      }
+    }
+  }
+  return pairs;
+}
+
+/**
+ * eBay reports per-item stock in `availability[]` on variation group items.
+ * Search results do not carry the block, so only group items use this.
+ */
+function ebayItemAvailability(item: EbayItemSummary): 'in_stock' | 'out_of_stock' | 'limited' | 'unknown' {
+  const statuses = (item.availability ?? []).map((entry) =>
+    (entry.estimatedAvailabilityStatus ?? '').toUpperCase()
+  );
+  if (statuses.length === 0) return 'unknown';
+  if (statuses.some((status) => status === 'IN_STOCK') && !statuses.every((s) => s === 'OUT_OF_STOCK')) {
+    return 'in_stock';
+  }
+  if (statuses.some((status) => status === 'LIMITED_STOCK')) return 'limited';
+  if (statuses.every((status) => status === 'OUT_OF_STOCK')) return 'out_of_stock';
+  return 'unknown';
+}
+
+async function mapWithConcurrency<T, R>(
+  items: T[],
+  limit: number,
+  fn: (item: T) => Promise<R>
+): Promise<R[]> {
+  const results: R[] = new Array(items.length);
+  let next = 0;
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (next < items.length) {
+      const index = next;
+      next += 1;
+      results[index] = await fn(items[index]);
+    }
+  });
+  await Promise.all(workers);
+  return results;
+}
+
+function ebayGroupItemToVariant(item: EbayItemSummary) {
+  const priceValue = item.price?.value !== undefined ? parseFloat(item.price.value) : undefined;
+  // Keep only the colour/size option axes the UI can filter and switch on;
+  // other eBay aspects (Type, Features) are specifications, not variants.
+  const selectedOptions: Array<{ name: string; value: string }> = [];
+  const seenOptionNames = new Set<string>();
+  for (const pair of ebayAspectPairs(item)) {
+    if (!axisOfOptionName(pair.name)) continue;
+    const key = pair.name.toLowerCase();
+    if (seenOptionNames.has(key)) continue;
+    seenOptionNames.add(key);
+    selectedOptions.push({ name: pair.name, value: pair.value.trim() });
+  }
+  return {
+    providerVariantId: item.itemId,
+    title: item.title,
+    selectedOptions,
+    price: priceValue !== undefined && Number.isFinite(priceValue) ? toMoney(priceValue) : undefined,
+    availability: ebayItemAvailability(item),
+    imageUrl: item.image?.imageUrl ?? item.thumbnailImages?.[0]?.imageUrl ?? item.additionalImages?.[0]?.imageUrl,
+    productUrl:
+      item.itemAffiliateWebUrl ||
+      item.itemWebUrl ||
+      `https://www.ebay.com/itm/${item.legacyItemId || item.itemId}`,
+  };
+}
+
 const ebayAdapter: RetailerSearchProvider = {
   id: 'ebay',
   capabilities: getCapabilities('ebay'),
@@ -540,7 +622,7 @@ const ebayAdapter: RetailerSearchProvider = {
         ].filter(Boolean).join(','),
       });
 
-      const products: ProviderProductCandidate[] = (response.itemSummaries || []).map(item => {
+      const entries = (response.itemSummaries || []).map(item => {
         const priceValue = parseFloat(item.price?.value ?? '0');
         const originalPrice = item.marketingPrice?.originalPrice
           ? parseFloat(item.marketingPrice.originalPrice.value)
@@ -551,8 +633,14 @@ const ebayAdapter: RetailerSearchProvider = {
         const shippingCosts = (item.shippingOptions || [])
           .map(opt => (opt.shippingCost?.value !== undefined ? parseFloat(opt.shippingCost.value) : NaN))
           .filter(n => !Number.isNaN(n));
+        const aspectsByName = new Map<string, string[]>();
+        for (const pair of ebayAspectPairs(item)) {
+          const values = aspectsByName.get(pair.name) ?? [];
+          if (!values.includes(pair.value)) values.push(pair.value);
+          aspectsByName.set(pair.name, values);
+        }
 
-        return {
+        const candidate: ProviderProductCandidate = {
           providerId: 'ebay' as ProviderId,
           providerProductId: item.itemId,
           title: item.title,
@@ -561,12 +649,10 @@ const ebayAdapter: RetailerSearchProvider = {
           // ("Color: Black", "Type: Robot vacuum"), so eBay listings no longer
           // depend on the title for their properties.
           brand: item.brand,
-          specifications: (item.localizedAspects ?? [])
-            .map(aspect => ({
-              label: aspect.localizedName ?? '',
-              value: (aspect.localizedValues ?? []).join(', '),
-            }))
-            .filter(aspect => aspect.label && aspect.value),
+          specifications: [...aspectsByName.entries()].map(([label, values]) => ({
+            label,
+            value: values.join(', '),
+          })),
           categoryPath: item.categories?.map(c => c.categoryName),
           imageUrls: [
             item.image?.imageUrl,
@@ -595,13 +681,60 @@ const ebayAdapter: RetailerSearchProvider = {
           },
           sourceSearches: [request.query],
         };
+        return { candidate, item };
       });
+
+      const products = entries.map(entry => entry.candidate);
+      const warnings: string[] = [];
+
+      // eBay search returns one representative item per variation group. Fetch
+      // the group so the colour/size options and each variation's stock are
+      // visible to the filters and the modal. Bounded so a page of listings
+      // cannot turn into dozens of extra API calls.
+      const groupEntries = entries
+        .filter(({ item }) => Boolean(item.itemGroupHref))
+        .slice(0, EBAY_MAX_VARIANT_GROUPS);
+      if (groupEntries.length > 0) {
+        let failedGroups = 0;
+        await mapWithConcurrency(groupEntries, EBAY_GROUP_CONCURRENCY, async ({ candidate, item }) => {
+          try {
+            const group = await ebayAPI.getItemGroupItems(item.itemGroupHref);
+            const seen = new Set<string>();
+            const variants = (group.items ?? [])
+              .filter((groupItem) => Boolean(groupItem.itemId) && !seen.has(groupItem.itemId))
+              .map((groupItem) => {
+                seen.add(groupItem.itemId);
+                return ebayGroupItemToVariant(groupItem);
+              });
+            if (variants.length > 0) {
+              candidate.variants = variants;
+              const statuses = variants.map(v => v.availability);
+              if (statuses.some(status => status === 'in_stock')) {
+                candidate.availability = 'in_stock';
+              } else if (statuses.some(status => status === 'limited')) {
+                candidate.availability = 'limited';
+              } else if (statuses.every(status => status === 'out_of_stock')) {
+                candidate.availability = 'out_of_stock';
+              } else if (statuses.some(status => status === 'out_of_stock') && statuses.some(status => status === 'unknown')) {
+                candidate.availability = 'unknown';
+              }
+            }
+          } catch {
+            failedGroups += 1;
+          }
+        });
+        if (failedGroups > 0) {
+          warnings.push(
+            `${failedGroups} eBay variation group${failedGroups === 1 ? '' : 's'} could not be loaded; variant options may be incomplete.`
+          );
+        }
+      }
 
       return {
         providerId: 'ebay',
         query: request.query,
         products,
-        warnings: [],
+        warnings,
         partial: false,
         metadata: {
           receivedAt: nowISO(),
@@ -738,9 +871,18 @@ const shopifyAdapter: RetailerSearchProvider = {
           variants: product.variants?.map((v) => ({
             providerVariantId: v.id,
             title: v.title,
+            sku: v.sku,
             selectedOptions: v.options?.map((o: { name: string; label: string }) => ({ name: o.name, value: o.label })),
             price: v.price ? toMoney(v.price.amount / 100, v.price.currency) : undefined,
-            availability: (v.availability?.available ? 'in_stock' : 'out_of_stock') as 'in_stock' | 'out_of_stock' | 'limited' | 'unknown',
+            listPrice: v.list_price ? toMoney(v.list_price.amount / 100, v.list_price.currency) : undefined,
+            availability: (v.availability?.available
+              ? v.availability.running_low
+                ? 'limited'
+                : 'in_stock'
+              : 'out_of_stock') as 'in_stock' | 'out_of_stock' | 'limited' | 'unknown',
+            imageUrl: v.media?.find((m: { type?: string; url?: string }) => m.type === 'image' && m.url)?.url,
+            productUrl: v.url,
+            checkoutUrl: v.checkout_url,
           })),
           fulfillment: {
             shippingSupported: true,

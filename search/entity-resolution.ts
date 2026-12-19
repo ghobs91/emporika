@@ -355,6 +355,33 @@ function buildCanonicalProduct(
     .find((value): value is string => typeof value === 'string' && value.length > 0);
   const features = [...new Set(orderedOffers.flatMap(o => o.features ?? []))].slice(0, 12);
 
+  // Variants are per-retailer inventory: the same canonical product can carry
+  // colour/size variants from each merged offer. Keep the primary offer's
+  // variants first and dedupe per provider so the modal's variant matrix stays
+  // the headline offer's own inventory while filters see every offer's options.
+  const variants: NonNullable<CanonicalProduct['variants']> = [];
+  const seenVariants = new Set<string>();
+  for (const offer of orderedOffers) {
+    for (const variant of offer.variants ?? []) {
+      if (variants.length >= 500) break;
+      const optionKey = (variant.selectedOptions ?? [])
+        .map((option) => `${option.name.toLowerCase()}=${option.value.toLowerCase()}`)
+        .sort()
+        .join('|');
+      const variantKey =
+        variant.providerVariantId ??
+        (optionKey || variant.title?.toLowerCase() || '');
+      const key = `${offer.providerId}|${variantKey}`;
+      if (seenVariants.has(key)) continue;
+      seenVariants.add(key);
+      variants.push({
+        ...variant,
+        availability: variant.availability ?? 'unknown',
+        source: variant.source ?? offer.providerId,
+      });
+    }
+  }
+
   return {
     canonicalId: `cp-${index}`,
     identity: {
@@ -378,6 +405,7 @@ function buildCanonicalProduct(
     rating,
     reviewCount,
     imageUrls: imageUrls.length > 0 ? imageUrls : undefined,
+    variants: variants.length > 0 ? variants : undefined,
     offers,
     sourceProviders,
     sourceSearches,

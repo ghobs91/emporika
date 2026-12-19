@@ -102,6 +102,8 @@ const filtersSchema = z.object({
   categories: z.array(z.string().min(1).max(80)).max(20).optional(),
   brands: z.array(z.string().min(1).max(80)).max(20).optional(),
   conditions: z.array(conditionSchema).max(4).optional(),
+  colors: z.array(z.string().min(1).max(80)).max(20).optional(),
+  sizes: z.array(z.string().min(1).max(80)).max(20).optional(),
   // Specification facets are discovered from the payloads, so the keys are
   // free text; they are capped so one hand-edited row cannot bloat storage.
   specs: z
@@ -147,6 +149,29 @@ const productSchema = z.object({
   sellerName: z.string().max(200).optional(),
   sellerDomain: z.string().max(200).optional(),
   shopifySource: z.enum(['shopify', 'external']).optional(),
+  variants: z
+    .array(
+      z.object({
+        id: z.string().min(1).max(300).optional(),
+        title: z.string().max(300).optional(),
+        source: sourceSchema,
+        selectedOptions: z.array(
+          z.object({
+            name: z.string().max(80),
+            value: z.string().max(120),
+          })
+        ),
+        price: z.number().finite().nonnegative().optional(),
+        originalPrice: z.number().finite().nonnegative().optional(),
+        availability: z.enum(['in_stock', 'out_of_stock', 'limited', 'unknown']),
+        image: z.string().max(2000).optional(),
+        productUrl: z.string().max(2000).optional(),
+        checkoutUrl: z.string().max(2000).optional(),
+        sku: z.string().max(120).optional(),
+      })
+    )
+    .max(60)
+    .optional(),
 });
 
 const trackedSearchSchema = z.object({
@@ -194,6 +219,28 @@ export function compactProduct(product: UnifiedProduct): UnifiedProduct {
   if (product.sellerName) compact.sellerName = product.sellerName;
   if (product.sellerDomain) compact.sellerDomain = product.sellerDomain;
   if (product.shopifySource) compact.shopifySource = product.shopifySource;
+  // Keep a capped variant matrix so a tracked row's modal still offers
+  // swatches, size stock, and the variant's own image/price.
+  if (product.variants && product.variants.length > 0) {
+    compact.variants = product.variants.slice(0, 60).map((variant) => ({
+      ...(variant.id ? { id: variant.id } : {}),
+      ...(variant.title ? { title: variant.title } : {}),
+      source: variant.source,
+      selectedOptions: variant.selectedOptions.map((option) => ({
+        name: option.name,
+        value: option.value,
+      })),
+      ...(typeof variant.price === 'number' ? { price: variant.price } : {}),
+      ...(typeof variant.originalPrice === 'number'
+        ? { originalPrice: variant.originalPrice }
+        : {}),
+      availability: variant.availability,
+      ...(variant.image ? { image: variant.image } : {}),
+      ...(variant.productUrl ? { productUrl: variant.productUrl } : {}),
+      ...(variant.checkoutUrl ? { checkoutUrl: variant.checkoutUrl } : {}),
+      ...(variant.sku ? { sku: variant.sku } : {}),
+    }));
+  }
   return compact;
 }
 

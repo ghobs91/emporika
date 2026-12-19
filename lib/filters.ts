@@ -4,6 +4,13 @@ import {
   matchesSpecValues,
   type SpecRange,
 } from '@/lib/spec-facets';
+import {
+  getProductColorValues,
+  getProductSizeValues,
+  matchesVariantFilters,
+  normalizeAxisValue,
+  sortSizeValues,
+} from '@/lib/variant-options';
 
 export interface ProductFilters {
   minPrice?: number;
@@ -17,6 +24,10 @@ export interface ProductFilters {
   categories?: string[];
   brands?: string[];
   conditions?: string[];
+  /** Colour values selected from variant options or stated colour specs. */
+  colors?: string[];
+  /** Size values selected from variant options or stated size specs. */
+  sizes?: string[];
   /** Feature tags mined from the retailer payloads ("Roller Mop"). */
   features?: string[];
   /** Merchants selling through Shopify's catalog ("target", "Lowe's"). */
@@ -138,6 +149,11 @@ export function matchesProductFilters(
   ) {
     return false;
   }
+  if (filters.colors?.length || filters.sizes?.length) {
+    if (!matchesVariantFilters(product, filters.colors, filters.sizes)) {
+      return false;
+    }
+  }
   // Features are mined per product, so a product whose payload never states a
   // feature cannot satisfy a feature filter — same rule as brand/condition.
   if (filters.features?.length) {
@@ -243,6 +259,8 @@ export function countActiveFilters(filters: ProductFilters): number {
   count += filters.categories?.length ?? 0;
   count += filters.brands?.length ?? 0;
   count += filters.conditions?.length ?? 0;
+  count += filters.colors?.length ?? 0;
+  count += filters.sizes?.length ?? 0;
   count += filters.features?.length ?? 0;
   count += filters.merchants?.length ?? 0;
   // A spec key is one question ("which shape?"), however many of its values
@@ -460,6 +478,47 @@ export function getFeatureFacets(products: UnifiedProduct[]): FacetValue[] {
 /** Condition facets present in the result set, most common first. */
 export function getConditionFacets(products: UnifiedProduct[]): FacetValue[] {
   return countFacet(products, (product) => product.condition);
+}
+
+function countAxisFacets(
+  products: UnifiedProduct[],
+  axis: 'color' | 'size'
+): FacetValue[] {
+  const counts = new Map<string, { value: string; count: number }>();
+  for (const product of products) {
+    const values =
+      axis === 'color'
+        ? getProductColorValues(product)
+        : getProductSizeValues(product);
+    const seen = new Set<string>();
+    for (const value of values) {
+      const key = normalizeAxisValue(value);
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      const entry = counts.get(key);
+      if (entry) entry.count += 1;
+      else counts.set(key, { value, count: 1 });
+    }
+  }
+  return [...counts.values()].sort(
+    (a, b) => b.count - a.count || a.value.localeCompare(b.value)
+  );
+}
+
+/** Colour facets present in the result set (variants first, then stated colour specs). */
+export function getColorFacets(products: UnifiedProduct[]): FacetValue[] {
+  return countAxisFacets(products, 'color');
+}
+
+/** Size facets present in the result set, ordered XS → XL then numeric. */
+export function getSizeFacets(products: UnifiedProduct[]): FacetValue[] {
+  const facets = countAxisFacets(products, 'size');
+  return sortSizeValues(facets.map((facet) => facet.value)).map((value) => {
+    const match = facets.find(
+      (facet) => normalizeAxisValue(facet.value) === normalizeAxisValue(value)
+    );
+    return match ?? { value, count: 0 };
+  });
 }
 
 // ── Store selection ───────────────────────────────────────────────────
