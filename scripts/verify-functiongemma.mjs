@@ -4,15 +4,17 @@
 //   node scripts/verify-functiongemma.mjs [baseUrl]
 //
 // Checks:
-//  1. The model loads from /models/functiongemma-270m-shopping-q4f16_1-MLC/
-//     (every model request stays under that path).
+//  1. The model loads from GitHub Pages
+//     (https://ghobs91.github.io/emporika-functiongemma-model/resolve/main/functiongemma-270m-shopping-q4f16_1-MLC/),
+//     or from NEXT_PUBLIC_FUNCTIONGEMMA_MODEL_BASE when overridden for local testing.
 //  2. Three shopper queries are translated into URL/search filter state:
 //     price bound, sort and free shipping, and the grid is non-empty.
 //  3. Without WebGPU the same query falls back to POST /api/search.
 import { chromium } from 'playwright';
 
 const BASE = (process.argv[2] || 'http://localhost:3000').replace(/\/$/, '');
-const MODEL_PATH = '/models/functiongemma-270m-shopping-q4f16_1-MLC/';
+const MODEL_SLUG = 'functiongemma-270m-shopping-q4f16_1-MLC';
+const MODEL_PATH = `/${MODEL_SLUG}/`;
 
 const browser = await chromium.launch({
   channel: 'chrome',
@@ -35,7 +37,7 @@ const modelRequests = [];
 const consoleLines = [];
 page.on('request', (req) => {
   const url = req.url();
-  if (url.includes('/models/')) modelRequests.push(url);
+  if (url.includes(MODEL_SLUG)) modelRequests.push(url);
 });
 page.on('console', (msg) => {
   const text = msg.text();
@@ -143,15 +145,22 @@ async function runLocalQueries() {
     }
     assert(populated, 'results grid is populated (no zero-result feature-filter trap)');
   }
+  const modelPrefix = (
+    process.env.NEXT_PUBLIC_FUNCTIONGEMMA_MODEL_BASE?.trim() ||
+    'https://ghobs91.github.io/emporika-functiongemma-model/'
+  ).replace(/\/$/, '');
   assert(
-    modelRequests.length > 0 && modelRequests.every((u) => u.includes(MODEL_PATH)),
-    `all ${modelRequests.length} model requests loaded from ${MODEL_PATH}`
+    modelRequests.length > 0 &&
+      modelRequests.every(
+        (u) => u.startsWith(modelPrefix) && u.includes(MODEL_PATH)
+      ),
+    `all ${modelRequests.length} model requests loaded from ${modelPrefix}${MODEL_PATH}`
   );
   assert(
     modelRequests.some((u) => u.includes('mlc-chat-config.json')) &&
       modelRequests.some((u) => u.includes('functiongemma-270m-shopping-q4f16_1-webgpu.wasm')) &&
       modelRequests.some((u) => u.includes('params_shard_')),
-    'loaded config, wasm and weight shards from /models/'
+    'loaded config, wasm and weight shards from the hosted model'
   );
 }
 

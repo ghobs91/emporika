@@ -1,13 +1,28 @@
 // Registration for the compiled in-browser FunctionGemma shopping planner.
 //
 // The model is fine-tuned by `ml/functiongemma-shopping/train_unsloth.py` and
-// compiled to WebLLM/MLC format by `ml/functiongemma-shopping/compile_webllm.sh`
-// into `public/models/functiongemma-270m-shopping-q4f16_1-MLC`.
+// compiled to WebLLM/MLC format by `ml/functiongemma-shopping/compile_webllm.sh`.
+// The compiled runtime is hosted on GitHub Pages (the repository
+// `emporika-functiongemma-model`) so the browser fetches it directly without
+// bundling ~186 MB into the app's own deployment. The `resolve/main` path
+// segment is required because WebLLM appends it to model URLs that do not
+// already look like Hugging Face model URLs.
+//
+// Set `NEXT_PUBLIC_FUNCTIONGEMMA_MODEL_BASE` to the exact model directory URL
+// to override the hosted location (for example a local test host).
 
 import type { AppConfig, ModelRecord } from '@mlc-ai/web-llm';
 
 export const FUNCTIONGEMMA_MODEL_ID = 'functiongemma-270m-shopping-q4f16_1-MLC';
-export const FUNCTIONGEMMA_MODEL_PATH = '/models/functiongemma-270m-shopping-q4f16_1-MLC';
+export const FUNCTIONGEMMA_MODEL_HOSTED_BASE =
+  'https://ghobs91.github.io/emporika-functiongemma-model';
+export const FUNCTIONGEMMA_MODEL_HOSTED_PATH =
+  `${FUNCTIONGEMMA_MODEL_HOSTED_BASE}/resolve/main/${FUNCTIONGEMMA_MODEL_ID}`;
+
+export const FUNCTIONGEMMA_MODEL_PATH = (() => {
+  const configured = process.env.NEXT_PUBLIC_FUNCTIONGEMMA_MODEL_BASE?.trim();
+  return configured ? configured.replace(/\/$/, '') : FUNCTIONGEMMA_MODEL_HOSTED_PATH;
+})();
 export const FUNCTIONGEMMA_MODEL_LIB = `${FUNCTIONGEMMA_MODEL_PATH}/functiongemma-270m-shopping-q4f16_1-webgpu.wasm`;
 
 export const FUNCTIONGEMMA_MODEL_RECORD: ModelRecord = {
@@ -24,18 +39,19 @@ export const FUNCTIONGEMMA_MODEL_RECORD: ModelRecord = {
 };
 
 /**
- * WebLLM resolves the model URL with `new URL(model)`, so self-hosted static
- * assets must be absolute URLs. Build the AppConfig at runtime from the
- * page/worker origin rather than baking a relative path into the record.
+ * WebLLM resolves the model URL with `new URL(model)`, so the model base must
+ * resolve to an absolute URL. The hosted GitHub Pages base is already absolute;
+ * relative overrides (such as `/models`) are joined to the page/worker origin.
  */
 export function buildQueryPlannerAppConfig(origin: string): AppConfig {
   const base = origin.replace(/\/$/, '');
+  const resolve = (url: string) => (/^https?:\/\//i.test(url) ? url : `${base}${url.startsWith('/') ? '' : '/'}${url}`);
   return {
     model_list: [
       {
         ...FUNCTIONGEMMA_MODEL_RECORD,
-        model: `${base}${FUNCTIONGEMMA_MODEL_PATH}`,
-        model_lib: `${base}${FUNCTIONGEMMA_MODEL_LIB}`,
+        model: resolve(FUNCTIONGEMMA_MODEL_PATH),
+        model_lib: resolve(FUNCTIONGEMMA_MODEL_LIB),
       },
     ],
   };

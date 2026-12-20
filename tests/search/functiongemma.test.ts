@@ -11,6 +11,11 @@ import {
 } from '@/lib/webllm/functiongemma';
 import { buildFunctionGemmaPrompt } from '@/lib/webllm/functiongemma-prompt';
 import { QWEN_SYSTEM_PROMPT, QWEN_TOOLS } from '@/lib/webllm/qwen-prompt';
+import {
+  buildQueryPlannerAppConfig,
+  FUNCTIONGEMMA_MODEL_HOSTED_PATH,
+  FUNCTIONGEMMA_MODEL_PATH,
+} from '@/lib/queryPlanner/model';
 import { searchRequestSchema, validatePlan } from '@/search/schemas';
 
 describe('FunctionGemma tool parser', () => {
@@ -182,4 +187,15 @@ describe('FunctionGemma tool parser', () => {
   it('keeps model id stable', () => {
     expect(FUNCTIONGEMMA_MODEL_ID).toBe('functiongemma-270m-shopping-q4f16_1-MLC');
   });
+
+  it('loads the compiled model from GitHub Pages without prefixing the origin', () => {
+    expect(FUNCTIONGEMMA_MODEL_PATH).toBe(FUNCTIONGEMMA_MODEL_HOSTED_PATH);
+    expect(FUNCTIONGEMMA_MODEL_PATH).toContain(`/resolve/main/${FUNCTIONGEMMA_MODEL_ID}`);
+    const record = buildQueryPlannerAppConfig('https://emporika.example').model_list[0];
+    expect(record.model).toBe(FUNCTIONGEMMA_MODEL_PATH);
+    expect(record.model_lib).toBe(
+      `${FUNCTIONGEMMA_MODEL_PATH}/functiongemma-270m-shopping-q4f16_1-webgpu.wasm`
+    );
+  });
+
 });
