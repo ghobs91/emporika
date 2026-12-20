@@ -89,3 +89,30 @@ export function SearchModeToggle({ aiEnabled, onToggle }: SearchModeToggleProps)
     </button>
   );
 }
+
+
+interface LocalAIErrorNoticeProps {
+  message?: string | null;
+}
+
+/**
+ * Full-width explanation shown whenever the on-device planner could not be
+ * used. Status pills and tooltips are too easy to miss; this states the
+ * reason in plain text next to the query interpretation.
+ */
+export function LocalAIErrorNotice({ message }: LocalAIErrorNoticeProps) {
+  if (!message) return null;
+  return (
+    <div
+      data-testid="local-ai-error"
+      role="alert"
+      className="mb-4 flex items-start gap-2.5 rounded-xl border border-amber-300/80 dark:border-amber-800/70 bg-amber-50 dark:bg-amber-950/30 px-4 py-3 text-[13px] text-amber-900 dark:text-amber-200"
+    >
+      <AlertTriangle size={16} className="mt-0.5 shrink-0" aria-hidden="true" />
+      <div className="min-w-0">
+        <p className="font-semibold">On-device AI did not interpret this query</p>
+        <p className="mt-0.5 leading-snug">{message}</p>
+      </div>
+    </div>
+  );
+}

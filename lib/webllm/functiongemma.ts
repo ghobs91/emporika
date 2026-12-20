@@ -637,6 +637,14 @@ export function sanitizeSearchArgsForUi(
   return rest;
 }
 
+/** Same rule for the plan tool: drop condition/retailers before showing chips. */
+export function sanitizeShoppingPlanArgsForUi(
+  args: Record<string, unknown>
+): Record<string, unknown> {
+  const { condition: _condition, retailers: _retailers, ...rest } = args;
+  return rest;
+}
+
 /** The features the plan should rank/filter for (colour and size included). */
 function planFeatures(args: SearchProductsArgs): string[] {
   const features = [...(args.required_features ?? [])];

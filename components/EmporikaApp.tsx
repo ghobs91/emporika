@@ -21,6 +21,7 @@ import TrackedSearches from '@/components/TrackedSearches';
 import TrackSearchButton from '@/components/TrackSearchButton';
 import LocalAIButton from '@/components/LocalAIButton';
 import QueryInterpretation from '@/components/QueryInterpretation';
+import { LocalAIErrorNotice } from '@/components/WebLLMStatus';
 import { UnifiedProduct, RetailerSource, ProviderStatus } from '@/types/unified';
 import { ShoppingBag, SlidersHorizontal } from 'lucide-react';
 import { useTargetStore } from '@/hooks/useTargetStore';
@@ -885,6 +886,9 @@ export default function EmporikaApp() {
 
             {/* Results area */}
             <div className="flex-1 min-w-0">
+              {searchQuery && aiState.webllmStatus.error && (
+                <LocalAIErrorNotice message={aiState.webllmStatus.error} />
+              )}
               {aiState.parsedQuery &&
                 aiState.parsedQuery.query === searchQuery &&
                 (aiState.parsedQuery.tool === 'search_products' ||

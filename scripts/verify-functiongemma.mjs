@@ -205,6 +205,11 @@ async function runNoWebGpuFallback() {
   console.log(`Fallback (no WebGPU): reached URL=${searched} final=${p.url()} ${apiRequests.length} /api/search requests`);
   assert(searched, 'without WebGPU the query still reaches the results URL');
   assert(apiRequests.length > 0, 'without WebGPU the server search endpoint is called');
+  const notice = await p.locator('[data-testid="local-ai-error"]').innerText().catch(() => '');
+  assert(
+    /WebGPU is not available/i.test(notice) && /deterministic planner/i.test(notice),
+    'without WebGPU the UI explains why the deterministic fallback ran'
+  );
   await ctx2.close();
 }
 

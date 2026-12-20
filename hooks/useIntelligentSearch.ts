@@ -17,10 +17,12 @@ import type {
   ProviderId,
   SearchMetadata,
 } from '@/search/types';
-import { getWebLLMClient, type LocalQueryParse } from '@/lib/webllm/client';
+import { getWebLLMClient } from '@/lib/webllm/client';
+import { errorDetail, localAIError, type LocalAIError } from '@/lib/webllm/status';
 import type { LocalAIPolicy } from '@/lib/webllm/capability';
 import {
   sanitizeSearchArgsForUi,
+  sanitizeShoppingPlanArgsForUi,
   toolCallToSearchRequest,
   type FunctionGemmaToolCall,
 } from '@/lib/webllm/functiongemma';
@@ -84,6 +86,14 @@ export interface IntelligentSearchState {
   localAI: LocalAIPolicy | null;
 }
 
+export interface LocalQueryCallOutcome {
+  call: FunctionGemmaToolCall;
+  elapsedMs: number;
+  raw: string;
+  source: 'qwen' | 'functiongemma' | 'fallback';
+  error?: LocalAIError;
+}
+
 interface StreamPartialFrame {
   results: RankedProduct[];
   providersDone: ProviderId[];
@@ -143,6 +153,14 @@ export function useIntelligentSearch() {
    * 0.9 GB is not something a page may start on its own (it crashed Safari on
    * an iPhone).
    */
+  const reportLocalError = useCallback((error?: LocalAIError) => {
+    if (!error || error.code === 'aborted') return;
+    setState(s => ({
+      ...s,
+      webllmStatus: { status: 'error', progress: 0, error: error.message },
+    }));
+  }, []);
+
   const warmWebLLM = useCallback(async (options?: { allowDownload?: boolean }) => {
     setState(s => ({ ...s, webllmStatus: { status: 'loading', progress: 0 } }));
 
@@ -156,16 +174,58 @@ export function useIntelligentSearch() {
 
       const status = await client.getStatus();
       const localAI = await client.getCapabilities();
+      if (status.available) {
+        setState(s => ({
+          ...s,
+          localAI,
+          webllmStatus: { status: 'ready', progress: 1 },
+        }));
+        return;
+      }
+
+      let error: LocalAIError;
+      const blocked = client.blockedReason;
+      if (status.error) {
+        error = localAIError('init-failed', status.error);
+      } else if (
+        blocked === 'webgpu' ||
+        blocked === 'memory' ||
+        blocked === 'data-saver' ||
+        blocked === 'download-needed'
+      ) {
+        error = localAIError(blocked);
+      } else if (!localAI.supported) {
+        error = localAIError(
+          localAI.reason === 'memory'
+            ? 'memory'
+            : localAI.reason === 'data-saver'
+              ? 'data-saver'
+              : 'webgpu'
+        );
+      } else if (!localAI.modelCached) {
+        error = localAIError(localAI.reason === 'data-saver' ? 'data-saver' : 'download-needed');
+      } else {
+        error = localAIError('not-ready');
+      }
+
       setState(s => ({
         ...s,
         localAI,
-        webllmStatus: {
-          status: status.available ? 'ready' : 'fast',
-          progress: status.available ? 1 : 0,
-        },
+        webllmStatus: { status: 'error', progress: 0, error: error.message },
       }));
-    } catch {
-      setState(s => ({ ...s, webllmStatus: { status: 'fast', progress: 0 } }));
+    } catch (error) {
+      let localAI: LocalAIPolicy | null = null;
+      try {
+        localAI = await client.getCapabilities();
+      } catch {
+        localAI = null;
+      }
+      const failure = localAIError('init-failed', errorDetail(error));
+      setState(s => ({
+        ...s,
+        ...(localAI ? { localAI } : {}),
+        webllmStatus: { status: 'error', progress: 0, error: failure.message },
+      }));
     }
   }, [client]);
 
@@ -178,7 +238,24 @@ export function useIntelligentSearch() {
       if (cancelled) return;
       await Promise.resolve();
       if (cancelled) return;
-      setState(s => ({ ...s, localAI }));
+      setState(s => {
+        const next = { ...s, localAI };
+        if (!localAI.supported) {
+          const reason = localAI.reason === 'memory' ? 'memory' : 'webgpu';
+          next.webllmStatus = {
+            status: 'error',
+            progress: 0,
+            error: localAIError(reason).message,
+          };
+        } else if (localAI.reason === 'data-saver') {
+          next.webllmStatus = {
+            status: 'error',
+            progress: 0,
+            error: localAIError('data-saver').message,
+          };
+        }
+        return next;
+      });
       if (localAI.autoWarm) void warmWebLLM();
     })();
     return () => {
@@ -190,37 +267,101 @@ export function useIntelligentSearch() {
   const enableLocalAI = useCallback(() => warmWebLLM({ allowDownload: true }), [warmWebLLM]);
 
   /**
-   * Parse a query locally *before* the URL is written, so the results URL can
-   * carry the model's merchant/sort/filter state in one navigation. Returns
-   * null immediately when the model is not ready, preserving the existing
-   * server-side fallback path.
+   * Resolve the local model's plan for a query. The on-device model is used
+   * whenever WebGPU can run it: a cached model is warmed, an in-flight load is
+   * waited for, and the parse is retried rather than silently skipped. Only a
+   * concrete failure (unsupported WebGPU, missing download, engine error,
+   * timeout, invalid output) falls back to the deterministic planner — and
+   * that failure is recorded in `webllmStatus.error` so the UI can say why.
    */
-  const parseLocalQuery = useCallback(
-    async (
-      query: string
-    ): Promise<{ call: FunctionGemmaToolCall; elapsedMs: number; raw: string } | null> => {
-      if (client.isEnabled()) {
-        try {
-          const status = await client.getStatus();
-          if (status.available && status.state === 'ready') {
-            const parsed = await client.parseQuery(query);
-            if (parsed) {
-              return { call: parsed.call, elapsedMs: parsed.elapsedMs, raw: parsed.raw };
-            }
-          }
-        } catch {
-          // Fall through to the deterministic parser below.
+  const resolveLocalParse = useCallback(
+    async (query: string, signal?: AbortSignal): Promise<LocalQueryCallOutcome> => {
+      const buildFallback = (error?: LocalAIError): LocalQueryCallOutcome => ({
+        call: {
+          tool: 'plan_shopping_search',
+          arguments: fallbackParseShoppingPlan(query),
+        },
+        elapsedMs: 0,
+        raw: error ? `fallback:${error.code}` : 'fallback',
+        source: 'fallback',
+        ...(error ? { error } : {}),
+      });
+      const fail = (error: LocalAIError): LocalQueryCallOutcome => {
+        reportLocalError(error);
+        return buildFallback(error);
+      };
+
+      if (!client.isEnabled()) return fail(localAIError('disabled'));
+
+      const policy = await client.getCapabilities();
+      if (!policy.supported) {
+        const code =
+          policy.reason === 'memory'
+            ? 'memory'
+            : policy.reason === 'data-saver'
+              ? 'data-saver'
+              : 'webgpu';
+        return fail(localAIError(code));
+      }
+
+      const initialStatus = await client.getStatus();
+      if (!initialStatus.available && initialStatus.state !== 'loading') {
+        if (policy.modelCached) {
+          // Weights are already on disk: warm them now, without network.
+          await client.initialize();
+        } else if (!client.isInitializing()) {
+          // The download is opt-in from LocalAIButton; a search must not start
+          // it silently. Say so instead of pretending the model ran.
+          return fail(
+            localAIError(policy.reason === 'data-saver' ? 'data-saver' : 'download-needed')
+          );
         }
       }
-      // Fast regex/keyword fallback while WebGPU weights are missing or loading.
-      const plan = fallbackParseShoppingPlan(query);
+      if (client.isInitializing()) await client.waitForInitialization();
+
+      const status = await client.getStatus();
+      if (!status.available) {
+        const blocked = client.blockedReason;
+        if (
+          blocked === 'webgpu' ||
+          blocked === 'memory' ||
+          blocked === 'data-saver' ||
+          blocked === 'download-needed'
+        ) {
+          return fail(localAIError(blocked));
+        }
+        const detail = status.error ?? status.state;
+        return fail(localAIError(status.error ? 'init-failed' : 'not-ready', detail));
+      }
+
+      const detailed = await client.parseQueryDetailed(query, signal);
+      if (!detailed.ok) {
+        if (detailed.error.code === 'aborted') {
+          return buildFallback(detailed.error);
+        }
+        reportLocalError(detailed.error);
+        return buildFallback(detailed.error);
+      }
+
+      setState(s => ({
+        ...s,
+        webllmStatus: { status: 'ready', progress: 1 },
+      }));
       return {
-        call: { tool: 'plan_shopping_search', arguments: plan },
-        elapsedMs: 0,
-        raw: 'fallback',
+        call: detailed.parse.call,
+        elapsedMs: detailed.parse.elapsedMs,
+        raw: detailed.parse.raw,
+        source:
+          detailed.parse.call.tool === 'plan_shopping_search' ? 'functiongemma' : 'qwen',
       };
     },
-    [client]
+    [client, reportLocalError]
+  );
+
+  /** Parse before the URL is written so the URL can carry the model's plan. */
+  const parseLocalQuery = useCallback(
+    async (query: string): Promise<LocalQueryCallOutcome> => resolveLocalParse(query),
+    [resolveLocalParse]
   );
 
   /** Batched POST search (fallback when streaming is unavailable). */
@@ -354,29 +495,16 @@ export function useIntelligentSearch() {
       parsedQuery: null,
     }));
 
-    // ── Local Qwen query parser (best-effort, fallback-safe) ──
-    // Runs only when the model is already loaded/ready; when WebGPU is absent
-    // or the model is still downloading this returns null immediately and the
-    // existing server-side planner handles the query unchanged.
-    let localParse: LocalQueryParse | null = null;
-    if (client.isEnabled() && !controller.signal.aborted) {
-      try {
-        localParse = await client.parseQuery(query);
-      } catch {
-        localParse = null;
-      }
-    }
-    let parsedCall: FunctionGemmaToolCall | null = localParse?.call ?? null;
-    let parseSource: 'qwen' | 'functiongemma' | 'fallback' =
-      parsedCall?.tool === 'plan_shopping_search' ? 'functiongemma' : 'qwen';
-    if (!parsedCall && !controller.signal.aborted) {
-      // Fast deterministic fallback when WebGPU/model weights are unavailable.
-      parsedCall = {
-        tool: 'plan_shopping_search',
-        arguments: fallbackParseShoppingPlan(query),
-      };
-      parseSource = 'fallback';
-    }
+    // ── Local on-device query parser ──
+    // Waits for a cached warm-up / in-flight load rather than skipping the
+    // model. Deterministic fallback is only returned with a recorded reason
+    // when the local engine genuinely cannot answer (see resolveLocalParse).
+    if (controller.signal.aborted) return;
+    const localOutcome = await resolveLocalParse(query, controller.signal);
+    if (controller.signal.aborted) return;
+    const parsedCall: FunctionGemmaToolCall = localOutcome.call;
+    const parseSource: 'qwen' | 'functiongemma' | 'fallback' = localOutcome.source;
+    const parseElapsedMs = localOutcome.elapsedMs;
 
     // Map the model's validated function arguments onto Emporika's existing
     // SearchRequest/SearchPlan contract. The model only plans — provider
@@ -409,8 +537,10 @@ export function useIntelligentSearch() {
           arguments:
             parsedCall.tool === 'search_products'
               ? sanitizeSearchArgsForUi(parsedCall.arguments)
-              : (parsedCall.arguments as unknown as Record<string, unknown>),
-          elapsedMs: localParse?.elapsedMs ?? 0,
+              : sanitizeShoppingPlanArgsForUi(
+                  parsedCall.arguments as unknown as Record<string, unknown>
+                ),
+          elapsedMs: parseElapsedMs,
           source: parseSource,
         },
       }));
@@ -486,7 +616,7 @@ export function useIntelligentSearch() {
     if (!streamed && !controller.signal.aborted) {
       await runBatched(payload, controller.signal, query);
     }
-  }, [client, runBatched, runStreamed]);
+  }, [resolveLocalParse, runBatched, runStreamed]);
 
   /**
    * Ask the catalog a store-scoped question without touching the results on
