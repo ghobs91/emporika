@@ -563,7 +563,8 @@ export default function EmporikaApp() {
       !resolved.brands?.length &&
       !resolved.features?.length &&
       !resolved.colors?.length &&
-      !resolved.sizes?.length
+      !resolved.sizes?.length &&
+      !resolved.specRanges
     ) {
       return;
     }

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   facetHintsFromArguments,
   mergeResolvedFacetFilters,
+  parseSpecRangeHint,
   resolveFacetHints,
 } from '@/lib/webllm/facet-hints';
 import type { UnifiedProduct } from '@/types/unified';
@@ -32,6 +33,24 @@ const products = [
     attributes: { color: 'White', size: '10.5' },
   }),
   makeProduct({ id: 'c', brand: 'Nespresso', features: ['Dark roast'] }),
+];
+
+const btuProducts = [
+  makeProduct({
+    id: 'btu-1',
+    name: 'Ductless Mini Split A',
+    specifications: [{ label: 'Cooling Capacity', value: '9000 BTU' }],
+  }),
+  makeProduct({
+    id: 'btu-2',
+    name: 'Ductless Mini Split B',
+    specifications: [{ label: 'Cooling Capacity', value: '12000 BTU' }],
+  }),
+  makeProduct({
+    id: 'btu-3',
+    name: 'Ductless Mini Split C',
+    specifications: [{ label: 'Cooling Capacity', value: '18000 BTU' }],
+  }),
 ];
 
 describe('resolveFacetHints', () => {
@@ -75,6 +94,41 @@ describe('resolveFacetHints', () => {
     expect(resolved).toEqual({});
   });
 
+  it('turns a numeric comparison hint into a discovered spec range', () => {
+    const resolved = resolveFacetHints(btuProducts, {
+      requiredFeatures: ['less than 10000 BTU'],
+    });
+    expect(resolved).toEqual({
+      specRanges: {
+        'cooling-capacity': { max: 10000, unit: 'BTU' },
+      },
+    });
+  });
+
+  it('parses units and comparators in spec range hints', () => {
+    expect(parseSpecRangeHint('less than 10000 BTU')).toEqual({
+      max: 10000,
+      unit: 'BTU',
+    });
+    expect(parseSpecRangeHint('at least 20,000 Pa')).toEqual({
+      min: 20000,
+      unit: 'Pa',
+    });
+    expect(parseSpecRangeHint('between 16 and 24 inches')).toEqual({
+      min: 16,
+      max: 24,
+      unit: 'in',
+    });
+    expect(parseSpecRangeHint('wireless')).toBeNull();
+  });
+
+  it('drops a numeric hint when the results state no matching unit facet', () => {
+    const resolved = resolveFacetHints(products, {
+      requiredFeatures: ['less than 10000 BTU'],
+    });
+    expect(resolved).toEqual({});
+  });
+
   it('extracts hints only from the facet-relevant arguments', () => {
     expect(
       facetHintsFromArguments({
@@ -96,6 +150,16 @@ describe('resolveFacetHints', () => {
 });
 
 describe('mergeResolvedFacetFilters', () => {
+  it('merges resolved spec ranges without widening the shopper bounds', () => {
+    const merged = mergeResolvedFacetFilters(
+      { maxPrice: 80, specRanges: { 'cooling-capacity': { min: 6000, max: 15000, unit: 'BTU' } } },
+      { specRanges: { 'cooling-capacity': { max: 10000, unit: 'BTU' } } }
+    );
+    expect(merged.specRanges).toEqual({
+      'cooling-capacity': { min: 6000, max: 10000, unit: 'BTU' },
+    });
+  });
+
   it('unions resolved values with existing selections without duplicates', () => {
     const merged = mergeResolvedFacetFilters(
       {

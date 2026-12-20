@@ -114,6 +114,22 @@ export function parseShoppingSearchPlan(raw: string): ShoppingSearchPlan | null 
 }
 
 /** Aliases for callers/tests that name the parser after the model. */
+/**
+ * A sorted request is an explicit promise, so deterministic sort keywords in
+ * the shopper's wording win over a default 'relevance' returned by the small
+ * model (a 270M model can miss "cheapest" when the query is long).
+ */
+export function applyExplicitSortCue(
+  query: string,
+  plan: ShoppingSearchPlan
+): ShoppingSearchPlan {
+  if (plan.sort !== 'relevance') return plan;
+  for (const { pattern, sort } of SORT_PATTERNS) {
+    if (pattern.test(query)) return { ...plan, sort };
+  }
+  return plan;
+}
+
 export const parsePlanCall = parseShoppingSearchPlan;
 export const parseFunctionGemmaPlan = parseShoppingSearchPlan;
 
@@ -211,6 +227,27 @@ function extractExclusions(original: string): {
   return { terms, cleaned };
 }
 
+/**
+ * Units that mark a number as a measurement, not a price. Without this
+ * "less than 10000 BTU" is parsed as `price_max: 10000` and "BTU" is left
+ * dangling in the query.
+ */
+const NON_PRICE_UNIT_PATTERN =
+  /^\s*(?:btu(?:s)?|watts?|kw|kwh|wh|mah|pa|kpa|psi|cfm|gpm|rpm|hz|khz|mhz|ghz|volts?|amps?|db|decibels?|inches?|in\.|cm|mm|feet|foot|ft|lbs?|pounds?|kg|grams?|oz|gallons?|gal|liters?|ml|sq\.?\s*ft|square\s+feet|cu\.?\s*ft|cubic\s+feet|gb|tb|mb|mp|megapixels?|pieces?|pcs|pack|count)\b/i;
+
+function parsePriceMatch(
+  source: string,
+  match: RegExpMatchArray,
+  rawValue: string
+): number | undefined {
+  const end = (match.index ?? 0) + match[0].length;
+  // A bare "$100" is a price even if a unit word follows; "10000 BTU" is not.
+  if (!match[0].includes('$') && NON_PRICE_UNIT_PATTERN.test(source.slice(end))) {
+    return undefined;
+  }
+  return parsePriceValue(rawValue);
+}
+
 function extractPrice(original: string): {
   min?: number;
   max?: number;
@@ -224,27 +261,29 @@ function extractPrice(original: string): {
     /\b(?:between|from)\s+\$?(\d+(?:\.\d+)?k?)\s*(?:and|to|-|–|—)\s*\$?(\d+(?:\.\d+)?k?)\b/i;
   const range = original.match(rangePattern);
   if (range) {
-    const a = parsePriceValue(range[1]);
-    const b = parsePriceValue(range[2]);
-    if (a !== undefined && b !== undefined) {
-      min = Math.min(a, b);
-      max = Math.max(a, b);
+    const a = parsePriceMatch(original, range, range[1]);
+    const b = parsePriceMatch(original, range, range[2]);
+    if (a === undefined || b === undefined) {
+      // "between 8000 and 12000 BTU" is a measurement range, not money.
+      return { min, max, cleaned };
     }
+    min = Math.min(a, b);
+    max = Math.max(a, b);
     cleaned = stripMatch(cleaned, rangePattern);
   } else {
     const maxPattern =
       /\b(?:under|below|less\s+than|at\s+most|up\s+to|max(?:imum)?|within|budget(?:\s+of)?)\s*\$?(\d+(?:\.\d+)?k?)\b/i;
     const maxMatch = original.match(maxPattern);
     if (maxMatch) {
-      max = parsePriceValue(maxMatch[1]);
-      cleaned = stripMatch(cleaned, maxPattern);
+      max = parsePriceMatch(original, maxMatch, maxMatch[1]);
+      if (max !== undefined) cleaned = stripMatch(cleaned, maxPattern);
     }
     const minPattern =
       /\b(?:over|above|more\s+than|at\s+least|min(?:imum)?|starting\s+at|from)\s*\$?(\d+(?:\.\d+)?k?)\b/i;
     const minMatch = original.match(minPattern);
     if (minMatch) {
-      min = parsePriceValue(minMatch[1]);
-      cleaned = stripMatch(cleaned, minPattern);
+      min = parsePriceMatch(original, minMatch, minMatch[1]);
+      if (min !== undefined) cleaned = stripMatch(cleaned, minPattern);
     }
   }
 
@@ -320,6 +359,20 @@ function extractInclude(original: string): string[] | undefined {
   return unique.length ? unique : undefined;
 }
 
+/**
+ * Numeric measurement constraints ("less than 10000 BTU", "under 20 inches")
+ * stay as include hints rather than prices, so the facet resolver can turn
+ * them into a range on the discovered specification facet.
+ */
+const MEASUREMENT_CONSTRAINT_PATTERN =
+  /\b(?:under|below|less\s+than|at\s+most|up\s+to|over|above|more\s+than|at\s+least)\s+\d[\d,]*(?:\.\d+)?\s*(?:btu(?:s)?|watts?|kw|kwh|wh|mah|pa|kpa|psi|cfm|gpm|rpm|hz|khz|mhz|ghz|volts?|amps?|db|decibels?|inches?|in\.|cm|mm|feet|foot|ft|lbs?|pounds?|kg|grams?|oz|gallons?|gal|liters?|ml|sq\.?\s*ft|square\s+feet|cu\.?\s*ft|cubic\s+feet|gb|tb|mb|mp|megapixels?|pieces?|pcs|pack)\b/gi;
+
+function extractMeasurementInclude(original: string): string[] {
+  return [...original.matchAll(MEASUREMENT_CONSTRAINT_PATTERN)]
+    .map((match) => normalizeTerm(match[0]))
+    .filter((term) => term.length > 0 && term.length <= 80);
+}
+
 function cleanQueryText(text: string): string {
   return normalizeTerm(
     text
@@ -363,7 +416,10 @@ export function fallbackParseShoppingPlan(query: string): ShoppingSearchPlan {
   const price = extractPrice(working);
   working = price.cleaned;
 
-  const include = extractInclude(original);
+  const include = uniqueTerms([
+    ...(extractInclude(original) ?? []),
+    ...extractMeasurementInclude(original),
+  ]);
   const brand = extractBrand(original);
   const identifier = extractIdentifier(original);
 
@@ -395,7 +451,9 @@ export function parsePlanWithFallback(
 ): { plan: ShoppingSearchPlan; source: PlanParseSource } {
   if (raw) {
     const parsed = parseShoppingSearchPlan(raw);
-    if (parsed) return { plan: parsed, source: 'functiongemma' };
+    if (parsed) {
+      return { plan: applyExplicitSortCue(query, parsed), source: 'functiongemma' };
+    }
   }
   return { plan: fallbackParseShoppingPlan(query), source: 'fallback' };
 }

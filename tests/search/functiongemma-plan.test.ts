@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  applyExplicitSortCue,
   fallbackParseShoppingPlan,
   parsePlanWithFallback,
   parseShoppingSearchPlan,
@@ -117,6 +118,22 @@ describe('fallback shopping plan parser', () => {
     expect(plan.include ?? []).not.toContain('leather');
   });
 
+  it('keeps a BTU constraint out of price_max and in the include hints', () => {
+    const plan = fallbackParseShoppingPlan(
+      'ductless mini split with less than 10000 BTU'
+    );
+    expect(plan.price_max).toBeUndefined();
+    expect(plan.price_min).toBeUndefined();
+    expect(plan.clean_query).toBe('ductless mini split with less than 10000 BTU');
+    expect(plan.include).toContain('less than 10000 BTU');
+  });
+
+  it('keeps a price bound when a dollar sign marks it as money', () => {
+    const plan = fallbackParseShoppingPlan('ductless mini split under $1000');
+    expect(plan.price_max).toBe(1000);
+    expect(plan.clean_query).not.toContain('1000');
+  });
+
   it('prefers a valid model call over the fallback', () => {
     const result = parsePlanWithFallback('anything', CALL);
     expect(result.source).toBe('functiongemma');
@@ -147,6 +164,18 @@ describe('shopping plan adapter', () => {
     expect(mapShoppingSort('relevance')).toBe('relevance');
   });
 
+  it('uses deterministic explicit sort cues when the model leaves relevance', () => {
+    const plan = {
+      clean_query: 'monitor',
+      include: ['4k', 'free shipping'],
+      condition: 'any' as const,
+      sort: 'relevance' as const,
+    };
+    expect(
+      applyExplicitSortCue('cheapest 4k usb-c monitor with free shipping', plan).sort
+    ).toBe('price_asc');
+  });
+
   it('maps plan to SearchRequest, candidate plan, filters and facet hints', () => {
     const request = shoppingPlanToSearchRequest(plan, {
       includedProviders: ['ebay'],
@@ -167,14 +196,14 @@ describe('shopping plan adapter', () => {
       preferredBrands: ['Sony'],
       requiredFeatures: ['wireless'],
       exclusions: ['leather'],
-      allowedConditions: ['refurbished'],
       identifier: 'WH1000XM5',
     });
+    expect(request.candidatePlan?.hardFilters.allowedConditions).toBeUndefined();
+    expect(request.preferences?.allowedConditions).toBeUndefined();
 
     expect(shoppingPlanToProductFilters(plan)).toEqual({
       minPrice: 50,
       maxPrice: 250,
-      conditions: ['refurbished'],
     });
     expect(shoppingPlanToFacetHints(plan)).toEqual({
       brands: ['Sony'],
@@ -185,10 +214,26 @@ describe('shopping plan adapter', () => {
   it('derives provider constraints for adapters', () => {
     const request = shoppingPlanToSearchRequest(plan);
     expect(providerConstraintsFromPlan(request.candidatePlan!)).toEqual({
-      condition: 'refurbished',
       includeTerms: ['wireless'],
       excludeTerms: ['leather'],
       identifier: 'WH1000XM5',
+    });
+  });
+
+  it('keeps numeric spec hints for facet resolution but not provider query terms', () => {
+    const numericPlan = {
+      clean_query: 'ductless mini split',
+      include: ['less than 10000 BTU', 'inverter'],
+      condition: 'any' as const,
+      sort: 'relevance' as const,
+    };
+    const request = shoppingPlanToSearchRequest(numericPlan);
+    expect(request.candidatePlan?.hardFilters.requiredFeatures).toEqual(['inverter']);
+    expect(providerConstraintsFromPlan(request.candidatePlan!)).toMatchObject({
+      includeTerms: ['inverter'],
+    });
+    expect(shoppingPlanToFacetHints(numericPlan)).toEqual({
+      requiredFeatures: ['less than 10000 BTU', 'inverter'],
     });
   });
 

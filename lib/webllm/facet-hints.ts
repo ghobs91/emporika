@@ -15,6 +15,11 @@ import {
   getFeatureFacets,
   getSizeFacets,
 } from '@/lib/filters';
+import {
+  getSpecFacets,
+  parseSpecNumber,
+  type SpecRange,
+} from '@/lib/spec-facets';
 import type { UnifiedProduct } from '@/types/unified';
 import { normalizeAxisValue } from '@/lib/variant-options';
 
@@ -27,8 +32,15 @@ export interface FacetHints {
 
 export type ResolvedFacetFilters = Pick<
   ProductFilters,
-  'brands' | 'features' | 'colors' | 'sizes'
+  'brands' | 'features' | 'colors' | 'sizes' | 'specRanges'
 >;
+
+export interface SpecRangeHint {
+  label?: string;
+  min?: number;
+  max?: number;
+  unit: string;
+}
 
 function normalize(value: string): string {
   return value
@@ -120,6 +132,76 @@ function urlSafe(values: string[]): string[] {
     .slice(0, MAX_URL_FILTER_VALUES);
 }
 
+const HINT_NUMBER = String.raw`(\d[\d,]*(?:\.\d+)?)`;
+const HINT_UNIT = String.raw`([a-zA-Zµ°"'][a-zA-Z0-9µ°"\'%/.]*)`;
+const HINT_COMPARATOR =
+  String.raw`(under|below|less\s+than|at\s+most|up\s+to|max(?:imum)?|over|above|more\s+than|at\s+least|min(?:imum)?)`;
+const SINGLE_BOUND_HINT = new RegExp(
+  `^(.*?)\\s*${HINT_COMPARATOR}\\s*${HINT_NUMBER}\\s*${HINT_UNIT}\\s*$`,
+  'i'
+);
+const RANGE_BOUND_HINT = new RegExp(
+  `^(.*?)\\s*(?:between|from)\\s*${HINT_NUMBER}\\s*(?:and|to|-|–|—)\\s*${HINT_NUMBER}\\s*${HINT_UNIT}\\s*$`,
+  'i'
+);
+
+function hintLabel(raw: string | undefined): string | undefined {
+  const label = normalize(
+    (raw ?? '')
+      .replace(/\b(?:with|having|and|of|that|is|are)\b/gi, ' ')
+  );
+  return label || undefined;
+}
+
+/**
+ * Parse a free-text numeric constraint ("less than 10000 BTU", "20–25 in",
+ * "at least 8000 Pa") into a range hint in the facet's canonical unit.
+ */
+export function parseSpecRangeHint(raw: string): SpecRangeHint | null {
+  const text = raw.replace(/\s+/g, ' ').trim();
+  if (!text) return null;
+
+  const range = RANGE_BOUND_HINT.exec(text);
+  if (range) {
+    const [, rawLabel, lowNumber, highNumber, rawUnit] = range;
+    const unitToken = rawUnit.replace(/[.,;:]+$/, '');
+    const low = parseSpecNumber(`${lowNumber} ${unitToken}`);
+    const high = parseSpecNumber(`${highNumber} ${unitToken}`);
+    if (
+      !low?.unit ||
+      !high?.unit ||
+      low.family !== high.family ||
+      low.unit.toLowerCase() !== high.unit.toLowerCase()
+    ) {
+      return null;
+    }
+    const label = hintLabel(rawLabel);
+    return {
+      ...(label ? { label } : {}),
+      min: Math.min(low.canonical, high.canonical),
+      max: Math.max(low.canonical, high.canonical),
+      unit: low.unit,
+    };
+  }
+
+  const single = SINGLE_BOUND_HINT.exec(text);
+  if (!single) return null;
+  const [, rawLabel, comparator, number, rawUnit] = single;
+  const unitToken = rawUnit.replace(/[.,;:]+$/, '');
+  const measurement = parseSpecNumber(`${number} ${unitToken}`);
+  if (!measurement?.unit) return null;
+  const label = hintLabel(rawLabel);
+  const lower = comparator.toLowerCase().replace(/\s+/g, ' ');
+  const isMax = /^(?:under|below|less than|at most|up to|max|maximum)$/.test(lower);
+  const isMin = /^(?:over|above|more than|at least|min|minimum)$/.test(lower);
+  if (!isMax && !isMin) return null;
+  return {
+    ...(label ? { label } : {}),
+    ...(isMin ? { min: measurement.canonical } : { max: measurement.canonical }),
+    unit: measurement.unit,
+  };
+}
+
 export function facetHintsFromArguments(
   args: Record<string, unknown>
 ): FacetHints {
@@ -166,15 +248,70 @@ export function resolveFacetHints(
   );
   if (brands.length) resolved.brands = brands;
 
+  const specRangeHints: SpecRangeHint[] = [];
+  const featureHints: string[] = [];
+  for (const hint of hints.requiredFeatures ?? []) {
+    const rangeHint = parseSpecRangeHint(hint);
+    if (rangeHint) specRangeHints.push(rangeHint);
+    else featureHints.push(hint);
+  }
+
   const featureFacets = getFeatureFacets(products).map((facet) => facet.value);
   const features = urlSafe(
     unique(
-      (hints.requiredFeatures ?? []).flatMap((hint) =>
-        matchFeatureHint(hint, featureFacets)
-      )
+      featureHints.flatMap((hint) => matchFeatureHint(hint, featureFacets))
     )
   );
   if (features.length) resolved.features = features;
+
+  if (specRangeHints.length) {
+    const rangeFacets = getSpecFacets(products).filter(
+      (facet) => facet.kind === 'range' && facet.range
+    );
+    const specRanges: Record<string, SpecRange> = {};
+    for (const hint of specRangeHints) {
+      const hintUnit = hint.unit.toLowerCase();
+      const candidates = rangeFacets.filter(
+        (facet) => (facet.range?.unit ?? '').toLowerCase() === hintUnit
+      );
+      if (candidates.length === 0) continue;
+      let chosen = candidates;
+      if (candidates.length > 1) {
+        const labelTokens = tokens(hint.label ?? '');
+        const labelMatches = labelTokens.length
+          ? candidates.filter((facet) => {
+              const facetTokens = tokens(`${facet.label} ${facet.key}`);
+              return labelTokens.some((token) =>
+                facetTokens.some((candidate) => tokenMatches(token, candidate))
+              );
+            })
+          : [];
+        // "under 20 inches" with no named axis is too ambiguous to apply to
+        // Height, Width and Depth all at once.
+        if (labelMatches.length === 0) continue;
+        chosen = labelMatches;
+      }
+      for (const facet of chosen) {
+        const existing = specRanges[facet.key];
+        const minValues = [existing?.min, hint.min].filter(
+          (value): value is number => value !== undefined
+        );
+        const maxValues = [existing?.max, hint.max].filter(
+          (value): value is number => value !== undefined
+        );
+        const min = minValues.length ? Math.max(...minValues) : undefined;
+        const max = maxValues.length ? Math.min(...maxValues) : undefined;
+        if (min !== undefined && max !== undefined && min > max) continue;
+        if (min === undefined && max === undefined) continue;
+        specRanges[facet.key] = {
+          ...(min !== undefined ? { min } : {}),
+          ...(max !== undefined ? { max } : {}),
+          unit: existing?.unit ?? facet.range?.unit ?? hint.unit,
+        };
+      }
+    }
+    if (Object.keys(specRanges).length) resolved.specRanges = specRanges;
+  }
 
   if (hints.color) {
     const colors = urlSafe(
@@ -242,5 +379,33 @@ export function mergeResolvedFacetFilters(
   if (colors?.length) next.colors = colors;
   const sizes = mergeValues(current.sizes, resolved.sizes, true);
   if (sizes?.length) next.sizes = sizes;
+
+  if (resolved.specRanges && Object.keys(resolved.specRanges).length) {
+    const merged: Record<string, SpecRange> = { ...(current.specRanges ?? {}) };
+    for (const [key, incoming] of Object.entries(resolved.specRanges)) {
+      const existing = merged[key];
+      if (!existing) {
+        merged[key] = incoming;
+        continue;
+      }
+      const minValues = [existing.min, incoming.min].filter(
+        (value): value is number => value !== undefined
+      );
+      const maxValues = [existing.max, incoming.max].filter(
+        (value): value is number => value !== undefined
+      );
+      const min = minValues.length ? Math.max(...minValues) : undefined;
+      const max = maxValues.length ? Math.min(...maxValues) : undefined;
+      // A conflicting hint must not widen or empty a bound the shopper set.
+      if (min !== undefined && max !== undefined && min > max) continue;
+      if (min === undefined && max === undefined) continue;
+      merged[key] = {
+        ...(min !== undefined ? { min } : {}),
+        ...(max !== undefined ? { max } : {}),
+        unit: existing.unit ?? incoming.unit,
+      };
+    }
+    next.specRanges = merged;
+  }
   return next;
 }

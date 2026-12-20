@@ -14,7 +14,7 @@ import type {
   ShopperPreferences,
 } from '@/search/types';
 import type { ProductFilters } from '@/lib/filters';
-import type { FacetHints } from '@/lib/webllm/facet-hints';
+import { parseSpecRangeHint, type FacetHints } from '@/lib/webllm/facet-hints';
 import type { ShoppingSearchPlan, ShoppingSort } from './types';
 
 export function mapShoppingSort(sort: ShoppingSort): SearchSort {
@@ -31,25 +31,21 @@ export function mapShoppingSort(sort: ShoppingSort): SearchSort {
   }
 }
 
-function conditionForFilters(
-  plan: ShoppingSearchPlan
-): Array<'new' | 'used' | 'refurbished' | 'open_box'> | undefined {
-  if (plan.condition === 'any') return undefined;
-  return [plan.condition];
+/** Build the strict SearchPlan the server consumes. */
+function featureIncludeTerms(plan: ShoppingSearchPlan): string[] {
+  return (plan.include ?? []).filter((term) => !parseSpecRangeHint(term));
 }
 
-/** Build the strict SearchPlan the server consumes. */
 export function shoppingPlanToSearchPlan(plan: ShoppingSearchPlan): SearchPlan {
   const searchQuery = plan.clean_query.trim() || plan.identifier || '';
-  const allowedConditions = conditionForFilters(plan);
+  const requiredFeatures = featureIncludeTerms(plan);
   const hardFilters: SearchPlan['hardFilters'] = {
     ...(plan.price_max !== undefined ? { maxPrice: plan.price_max } : {}),
     ...(plan.price_min !== undefined ? { minPrice: plan.price_min } : {}),
     currency: 'USD',
     ...(plan.brand ? { preferredBrands: [plan.brand] } : {}),
-    ...(plan.include?.length ? { requiredFeatures: plan.include } : {}),
+    ...(requiredFeatures.length ? { requiredFeatures } : {}),
     ...(plan.exclude?.length ? { exclusions: plan.exclude } : {}),
-    ...(allowedConditions ? { allowedConditions } : {}),
     ...(plan.identifier ? { identifier: plan.identifier } : {}),
   };
 
@@ -88,7 +84,7 @@ export function shoppingPlanToSearchPlan(plan: ShoppingSearchPlan): SearchPlan {
   };
 }
 
-/** Shopper preferences derived from the plan (budget/brand/condition/sort). */
+/** Shopper preferences derived from the plan (budget/brand/sort). */
 export function shoppingPlanToPreferences(
   plan: ShoppingSearchPlan,
   options?: { maxResults?: number; providerCoverage?: number }
@@ -100,12 +96,10 @@ export function shoppingPlanToPreferences(
   };
   const hasBudget =
     plan.price_min !== undefined || plan.price_max !== undefined;
-  const allowedConditions = conditionForFilters(plan);
 
   return {
     ...(hasBudget ? { budget } : {}),
     ...(plan.brand ? { preferredBrands: [plan.brand] } : {}),
-    ...(allowedConditions ? { allowedConditions } : {}),
     ...(options?.maxResults !== undefined ? { maxResults: options.maxResults } : {}),
     providerCoverage:
       options?.providerCoverage ??
@@ -116,7 +110,9 @@ export function shoppingPlanToPreferences(
 /**
  * Sidebar filters derived from the plan. Brand/include hints are resolved
  * against discovered facets once results arrive via `facetHintsFromArguments`;
- * only price and explicit condition reach ProductFilters directly.
+ * only price reaches ProductFilters directly. Condition is intentionally left
+ * to the shopper's own sidebar choice: the model misreads product names like
+ * "New Balance" as condition "new".
  */
 export function shoppingPlanToProductFilters(
   plan: ShoppingSearchPlan
@@ -124,7 +120,6 @@ export function shoppingPlanToProductFilters(
   const filters: ProductFilters = {};
   if (plan.price_min !== undefined) filters.minPrice = plan.price_min;
   if (plan.price_max !== undefined) filters.maxPrice = plan.price_max;
-  if (plan.condition !== 'any') filters.conditions = [plan.condition];
   return filters;
 }
 
