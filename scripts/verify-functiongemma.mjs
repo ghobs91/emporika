@@ -5,15 +5,16 @@
 //
 // Checks:
 //  1. The model loads from GitHub Pages
-//     (https://ghobs91.github.io/emporika-functiongemma-model/resolve/main/functiongemma-270m-shopping-q4f16_1-MLC/),
+//     (https://ghobs91.github.io/emporika-functiongemma-model/resolve/main/functiongemma-270m-shopping-q4e8f16_1-MLC/),
 //     or from NEXT_PUBLIC_FUNCTIONGEMMA_MODEL_BASE when overridden for local testing.
 //  2. Three shopper queries are translated into URL/search filter state:
 //     price bound, sort and free shipping, and the grid is non-empty.
-//  3. Without WebGPU the same query falls back to POST /api/search.
+//  3. Without WebGPU the same query falls back to POST /api/search and shows
+//     the clear reason in the on-device AI error notice.
 import { chromium } from 'playwright';
 
 const BASE = (process.argv[2] || 'http://localhost:3000').replace(/\/$/, '');
-const MODEL_SLUG = 'functiongemma-270m-shopping-q4f16_1-MLC';
+const MODEL_SLUG = 'functiongemma-270m-shopping-q4e8f16_1-MLC';
 const MODEL_PATH = `/${MODEL_SLUG}/`;
 
 const browser = await chromium.launch({
@@ -158,7 +159,7 @@ async function runLocalQueries() {
   );
   assert(
     modelRequests.some((u) => u.includes('mlc-chat-config.json')) &&
-      modelRequests.some((u) => u.includes('functiongemma-270m-shopping-q4f16_1-webgpu.wasm')) &&
+      modelRequests.some((u) => u.includes('functiongemma-270m-shopping-q4e8f16_1-webgpu.wasm')) &&
       modelRequests.some((u) => u.includes('params_shard_')),
     'loaded config, wasm and weight shards from the hosted model'
   );

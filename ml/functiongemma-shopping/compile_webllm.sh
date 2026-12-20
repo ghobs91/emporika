@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
-# Convert the merged FunctionGemma shopping planner to WebLLM (MLC) q4f16_1
-# weights and a WebGPU .wasm model library.
+# Convert the merged FunctionGemma shopping planner to WebLLM (MLC)
+# q4e8f16_1 mixed-precision weights (4-bit embedding, 8-bit linears) and a
+# WebGPU .wasm model library. The embedding stays 4-bit so every weight shard
+# fits GitHub Pages' 100 MB file limit; linears stay 8-bit because the 270M
+# model degrades badly at 4-bit quantisation.
 #
 # Usage: ./compile_webllm.sh
 #   MLC_PYTHON   optional path to the Python with mlc_llm installed
@@ -39,9 +42,10 @@ if [[ -z "${COMPILE_PYTHON:-}" ]]; then
   fi
 fi
 
+QUANTIZATION="${QUANTIZATION:-q4e8f16_1}"
 MERGED_DIR="${MERGED_DIR:-$HERE/artifacts/functiongemma-270m-shopping-merged}"
-OUTPUT_DIR="${OUTPUT_DIR:-$ROOT/public/models/functiongemma-270m-shopping-q4f16_1-MLC}"
-MODEL_NAME="functiongemma-270m-shopping-q4f16_1"
+MODEL_NAME="functiongemma-270m-shopping-${QUANTIZATION}"
+OUTPUT_DIR="${OUTPUT_DIR:-$ROOT/public/models/${MODEL_NAME}-MLC}"
 WASM_NAME="${MODEL_NAME}-webgpu.wasm"
 
 if [[ ! -f "$MERGED_DIR/config.json" ]]; then
@@ -196,17 +200,19 @@ PY2
 )
 echo "[compile] compile MLC source: $COMPILE_MLC_SOURCE"
 
-echo "[compile] 1/4 convert_weight -> q4f16_1"
-"$MLC_PYTHON" -m mlc_llm convert_weight "$MERGED_DIR" \
-  --quantization q4f16_1 \
+MLC_PATCH_PATH="$HERE/mlc_patches${PYTHONPATH:+:$PYTHONPATH}"
+
+echo "[compile] 1/4 convert_weight -> $QUANTIZATION"
+PYTHONPATH="$MLC_PATCH_PATH" "$MLC_PYTHON" -m mlc_llm convert_weight "$MERGED_DIR" \
+  --quantization "$QUANTIZATION" \
   --model-type auto \
   --device "${MLC_DEVICE:-cpu}" \
   --source-format huggingface-safetensor \
   --output "$OUTPUT_DIR"
 
 echo "[compile] 2/4 gen_config -> gemma_instruction"
-"$MLC_PYTHON" -m mlc_llm gen_config "$MERGED_DIR" \
-  --quantization q4f16_1 \
+PYTHONPATH="$MLC_PATCH_PATH" "$MLC_PYTHON" -m mlc_llm gen_config "$MERGED_DIR" \
+  --quantization "$QUANTIZATION" \
   --model-type auto \
   --conv-template gemma_instruction \
   --output "$OUTPUT_DIR"
@@ -280,8 +286,8 @@ print("[compile] runtime overrides:", {"context_window_size": 2048, "prefill_chu
 PY
 
 echo "[compile] 4/4 compile WebGPU model library -> $WASM_NAME"
-MLC_LLM_SOURCE_DIR="$COMPILE_MLC_SOURCE" "$COMPILE_PYTHON" -m mlc_llm compile "$OUTPUT_DIR/mlc-chat-config.json" \
-  --quantization q4f16_1 \
+MLC_LLM_SOURCE_DIR="$COMPILE_MLC_SOURCE" PYTHONPATH="$MLC_PATCH_PATH" "$COMPILE_PYTHON" -m mlc_llm compile "$OUTPUT_DIR/mlc-chat-config.json" \
+  --quantization "$QUANTIZATION" \
   --model-type auto \
   --device webgpu \
   --host wasm32-unknown-unknown-wasm \

@@ -185,7 +185,7 @@ describe('FunctionGemma tool parser', () => {
   });
 
   it('keeps model id stable', () => {
-    expect(FUNCTIONGEMMA_MODEL_ID).toBe('functiongemma-270m-shopping-q4f16_1-MLC');
+    expect(FUNCTIONGEMMA_MODEL_ID).toBe('functiongemma-270m-shopping-q4e8f16_1-MLC');
   });
 
   it('loads the compiled model from GitHub Pages without prefixing the origin', () => {
@@ -194,7 +194,7 @@ describe('FunctionGemma tool parser', () => {
     const record = buildQueryPlannerAppConfig('https://emporika.example').model_list[0];
     expect(record.model).toBe(FUNCTIONGEMMA_MODEL_PATH);
     expect(record.model_lib).toBe(
-      `${FUNCTIONGEMMA_MODEL_PATH}/functiongemma-270m-shopping-q4f16_1-webgpu.wasm`
+      `${FUNCTIONGEMMA_MODEL_PATH}/functiongemma-270m-shopping-q4e8f16_1-webgpu.wasm`
     );
   });
 
