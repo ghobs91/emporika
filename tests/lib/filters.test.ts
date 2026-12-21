@@ -220,6 +220,18 @@ describe('merchant facets (Shopify external stores)', () => {
     expect(getMerchantFacets([product])).toEqual([{ value: 'Wayfair', count: 1 }]);
   });
 
+  it('recognizes a known store whether it spells the ampersand as "and"', () => {
+    const facets = getMerchantFacets([
+      makeProduct({ id: 'crate-1', source: 'shopify', sellerName: 'Crate and Barrel' }),
+      makeProduct({ id: 'crate-2', source: 'shopify', sellerName: 'Crate & Barrel' }),
+      makeProduct({ id: 'barnes-1', source: 'shopify', sellerName: 'Barnes & Noble' }),
+    ]);
+    expect(facets).toEqual([
+      { value: 'Crate & Barrel', count: 2 },
+      { value: 'Barnes & Noble', count: 1 },
+    ]);
+  });
+
   it('carries the storefront the merchant icon is served from', () => {
     const facets = getMerchantFacets([
       makeProduct({

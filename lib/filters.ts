@@ -372,6 +372,9 @@ function normalizeMerchantName(name: string): string {
     // "Lowe's" and "Lowes" are one store; the apostrophe is styling.
     .replace(/['’]/g, '')
     .replace(/&/g, ' and ')
+    // Retailers spell the same conjunction both ways ("Crate & Barrel",
+    // "Crate and Barrel"); the join word is not part of the store's identity.
+    .replace(/\band\b/g, ' ')
     .replace(/[^a-z0-9]+/g, ' ')
     .trim();
 }
@@ -411,9 +414,12 @@ export function productMerchants(
     const name = candidate.name?.trim();
     if (!name) continue;
     const normalized = normalizeMerchantName(name);
-    const match = MAJOR_RETAILERS.find(
-      ([known]) => normalized === known || normalized.startsWith(`${known} `)
-    );
+    const match = MAJOR_RETAILERS.find(([known]) => {
+      const normalizedKnown = normalizeMerchantName(known);
+      return (
+        normalized === normalizedKnown || normalized.startsWith(`${normalizedKnown} `)
+      );
+    });
     if (!match || seen.has(match[1])) continue;
     seen.add(match[1]);
     // The offer's own domain wins; falling back to `sellerDomain` is only
