@@ -386,6 +386,7 @@ function externalProductWith(id: string, sellerName: string, domain?: string): S
   const variant = externalProduct.variants?.[0];
   if (!variant) throw new Error('fixture has no variant');
   const sellerDomain = domain ?? variant.seller?.domain;
+  const sellerSlug = sellerName.toLowerCase().replace(/[^a-z0-9]+/g, '-');
   return {
     ...externalProduct,
     id,
@@ -394,7 +395,7 @@ function externalProductWith(id: string, sellerName: string, domain?: string): S
       {
         ...variant,
         seller: {
-          id: variant.seller?.id ?? 'gid://catalog/ExternalMerchant/x',
+          id: `gid://catalog/ExternalMerchant/${sellerSlug}`,
           name: sellerName,
           ...(sellerDomain ? { domain: sellerDomain } : {}),
         },
@@ -441,7 +442,7 @@ describe('external walk depth', () => {
     vi.unstubAllGlobals();
   });
 
-  it('walks three external pages, following the cursor, and appends them after the merchants', async () => {
+  it('walks external pages, following the cursor, and merges them after the merchants', async () => {
     const wayfair = externalProductWith('gid://shopify/p/wayfair', 'Wayfair', 'www.wayfair.com');
     const fetchMock = pagedExternalFetch([
       async () =>
@@ -470,7 +471,13 @@ describe('external walk depth', () => {
       pagination: { limit: 50 },
     });
 
-    expect(externalCallCursors(fetchMock)).toEqual([undefined, 'external-page-2', 'external-page-3']);
+    // Page 4 repeats the page-3 fixture, so the walk stops when it adds nothing.
+    expect(externalCallCursors(fetchMock)).toEqual([
+      undefined,
+      'external-page-2',
+      'external-page-3',
+      'external-page-4',
+    ]);
     expect(result?.products.map((p) => p.id)).toEqual([
       shopifyProduct.id,
       externalProduct.id,
@@ -531,6 +538,114 @@ describe('external walk depth', () => {
     expect(result?.products.map((p) => p.id)).toEqual([shopifyProduct.id, wayfair.id]);
     expect(warn).toHaveBeenCalled();
     warn.mockRestore();
+  });
+
+  it('walks up to eight external pages while fresh products keep arriving', async () => {
+    const pages = Array.from({ length: 8 }, (_, index) => async () =>
+      jsonRpcResponse({
+        ucp: { version: '2026-08-25' },
+        products: [externalProductWith(`gid://shopify/p/page-${index + 1}`, `Seller ${index + 1}`)],
+        pagination: {
+          cursor: `external-page-${index + 2}`,
+          has_next_page: index < 7,
+          total_count: 400,
+        },
+      })
+    );
+    const fetchMock = pagedExternalFetch(pages);
+    vi.stubGlobal('fetch', fetchMock);
+
+    const result = await searchShopifyWithExternalMerchants({
+      query: 'coffee table',
+      pagination: { limit: 50 },
+    });
+
+    expect(externalCallCursors(fetchMock)).toEqual([
+      undefined,
+      'external-page-2',
+      'external-page-3',
+      'external-page-4',
+      'external-page-5',
+      'external-page-6',
+      'external-page-7',
+      'external-page-8',
+    ]);
+    expect(result?.products).toHaveLength(9);
+  });
+
+  it('interleaves external sellers and caps how many offers one seller can flood', async () => {
+    const reseller = Array.from({ length: 8 }, (_, index) =>
+      externalProductWith(`gid://shopify/p/reseller-${index + 1}`, 'Reseller Feed')
+    );
+    const wayfair = [
+      externalProductWith('gid://shopify/p/wayfair-1', 'Wayfair'),
+      externalProductWith('gid://shopify/p/wayfair-2', 'Wayfair'),
+    ];
+    const crate = externalProductWith('gid://shopify/p/crate-1', 'Crate & Barrel');
+    const fetchMock = pagedExternalFetch([
+      async () =>
+        jsonRpcResponse({
+          ucp: { version: '2026-08-25' },
+          products: [...reseller, ...wayfair, crate],
+          pagination: { has_next_page: false, total_count: 11 },
+        }),
+    ]);
+    vi.stubGlobal('fetch', fetchMock);
+
+    const result = await searchShopifyWithExternalMerchants({
+      query: 'coffee table',
+      pagination: { limit: 50 },
+    });
+
+    const ids = result?.products.map((p) => p.id) ?? [];
+    expect(ids).toEqual([
+      shopifyProduct.id,
+      'gid://shopify/p/reseller-1',
+      'gid://shopify/p/wayfair-1',
+      'gid://shopify/p/crate-1',
+      'gid://shopify/p/reseller-2',
+      'gid://shopify/p/wayfair-2',
+      'gid://shopify/p/reseller-3',
+      'gid://shopify/p/reseller-4',
+      'gid://shopify/p/reseller-5',
+      'gid://shopify/p/reseller-6',
+    ]);
+    expect(ids).not.toContain('gid://shopify/p/reseller-7');
+    expect(ids).not.toContain('gid://shopify/p/reseller-8');
+  });
+
+  it('keeps a store-scoped external shelf uncapped and to three pages', async () => {
+    const pages = Array.from({ length: 4 }, (_, pageIndex) => async () =>
+      jsonRpcResponse({
+        ucp: { version: '2026-08-25' },
+        products: Array.from({ length: 4 }, (_, productIndex) =>
+          externalProductWith(
+            `gid://shopify/p/wayfair-${pageIndex * 4 + productIndex + 1}`,
+            'Wayfair'
+          )
+        ),
+        pagination: {
+          cursor: `scoped-page-${pageIndex + 2}`,
+          has_next_page: true,
+          total_count: 200,
+        },
+      })
+    );
+    const fetchMock = pagedExternalFetch(pages);
+    vi.stubGlobal('fetch', fetchMock);
+
+    const result = await searchShopifyWithExternalMerchants(
+      {
+        query: 'coffee table wayfair',
+        pagination: { limit: 50 },
+      },
+      { externalQuery: 'coffee table wayfair' }
+    );
+
+    expect(externalCallCursors(fetchMock)).toHaveLength(3);
+    // All twelve Wayfair offers survive; the unscoped six-per-seller cap and
+    // the eight-page walk must not shrink a store's own shelf.
+    expect(result?.products).toHaveLength(13);
   });
 
   it('drops duplicate products that appear on two external pages', async () => {

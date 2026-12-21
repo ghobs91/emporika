@@ -42,18 +42,28 @@ const TOKEN_ENDPOINT = 'https://api.shopify.com/auth/access_token';
  */
 const EXTERNAL_PAGE_LIMIT = 50;
 /**
- * How many external-brand pages one search walks.
+ * How many external-brand pages one unscoped search walks.
  *
- * The Catalog orders external brands by its own popularity model, so the first
- * page belongs almost entirely to the page leader and every other merchant on
- * it is an outlier: measured 2026-12-13 for `"coffee table"` (974 external
- * matches), page 1 held two Wayfair rows at positions 19 and 29, and the next
- * two pages held six more (positions 68, 124, 187, 260, 267, 292). Walking
- * three pages is what makes a mid-tail merchant visible at all; the cost is two
- * extra sequential round trips inside one provider slot, not a slower search
- * pipeline (merchant paging and every other provider are untouched).
+ * The Catalog orders external brands by its own popularity model, and reseller
+ * feeds dominate the early pages. Measured 2026-12-21 for "calacatta marble
+ * coffee table" (995 external matches, limit 50): Wayfair first appeared on
+ * page 6, Crate & Barrel on page 5, and the early pages were mostly repeated
+ * reseller offers. Eight pages give mainstream stores a chance to enter the
+ * candidate set; pages are sequential, and a page that adds nothing ends the
+ * walk early.
  */
-const EXTERNAL_PAGES = 3;
+const EXTERNAL_PAGES = 8;
+/**
+ * A store-scoped external query ("coffee table wayfair") already belongs to
+ * one merchant, so three pages are enough to fill and filter its shelf.
+ */
+const EXTERNAL_SCOPED_PAGES = 3;
+/**
+ * Keep the unscoped external pool from being owned by a handful of reseller
+ * feeds. Six offers per seller still lets a reseller compete on price while
+ * making room for the mainstream stores further down the catalog ranking.
+ */
+const EXTERNAL_MAX_PER_SELLER = 6;
 const SHOPIFY_CLIENT_ID = process.env.SHOPIFY_CLIENT_ID;
 const SHOPIFY_CLIENT_SECRET = process.env.SHOPIFY_CLIENT_SECRET;
 /**
@@ -301,6 +311,42 @@ export async function searchShopifyProducts(
 }
 
 /**
+ * Interleave external offers across sellers and cap how many one seller can
+ * contribute. Grouping happens in first-seen order; each round emits one offer
+ * per seller, so a store that appears late on page 5 still gets its first
+ * offer into the pool ahead of a reseller's second or third page of listings.
+ */
+function interleaveExternalBySeller(
+  products: ShopifyProduct[],
+  maxPerSeller: number
+): ShopifyProduct[] {
+  const bySeller = new Map<string, ShopifyProduct[]>();
+  for (const product of products) {
+    const seller = product.variants?.[0]?.seller;
+    const key = seller?.id || seller?.name || product.id;
+    let group = bySeller.get(key);
+    if (!group) {
+      group = [];
+      bySeller.set(key, group);
+    }
+    group.push(product);
+  }
+
+  const interleaved: ShopifyProduct[] = [];
+  for (let round = 0; round < maxPerSeller; round += 1) {
+    let added = false;
+    for (const group of bySeller.values()) {
+      const product = group[round];
+      if (!product) continue;
+      interleaved.push(product);
+      added = true;
+    }
+    if (!added) break;
+  }
+  return interleaved;
+}
+
+/**
  * Walk the external-brand source for up to `EXTERNAL_PAGES` pages.
  *
  * Cursors are sequential (page N's cursor comes from page N-1), so the pages
@@ -322,8 +368,9 @@ async function searchExternalBrands(
   const seenIds = new Set<string>();
   let first: ShopifySearchResponse | null = null;
   let cursor: string | undefined;
+  const pageLimit = externalQuery ? EXTERNAL_SCOPED_PAGES : EXTERNAL_PAGES;
 
-  for (let page = 0; page < EXTERNAL_PAGES; page += 1) {
+  for (let page = 0; page < pageLimit; page += 1) {
     let response: ShopifySearchResponse | null;
     try {
       response = await searchShopifyProducts({
@@ -358,7 +405,15 @@ async function searchExternalBrands(
     cursor = next.cursor;
   }
 
-  return first ? { ...first, products } : null;
+  if (!first) return null;
+  // A store-scoped query belongs to one seller on purpose: capping it would
+  // shrink the store's shelf, so only the unscoped federated pool is shaped.
+  return {
+    ...first,
+    products: externalQuery
+      ? products
+      : interleaveExternalBySeller(products, EXTERNAL_MAX_PER_SELLER),
+  };
 }
 
 /**
@@ -372,10 +427,12 @@ async function searchExternalBrands(
  * of 41). Asking for both sources in one request would therefore buy nothing.
  *
  * So the two sources are fetched side by side — merchants at the caller's
- * limit, external brands walked for `EXTERNAL_PAGES` pages — and merged,
- * merchants first. The merged `pagination` describes the *merchant* page, so
- * cursor paging keeps working; the external brands are a bounded top-up per
- * query.
+ * limit, external brands walked for up to `EXTERNAL_PAGES` pages — and merged,
+ * merchants first. The external offers are interleaved across sellers before
+ * the merge so reseller-heavy early pages do not crowd mainstream stores out
+ * of the candidate pool. The merged `pagination` describes the *merchant*
+ * page, so cursor paging keeps working; the external brands are a bounded
+ * top-up per query.
  */
 export async function searchShopifyWithExternalMerchants(
   params: ShopifySearchParams,
