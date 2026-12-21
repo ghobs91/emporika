@@ -67,6 +67,51 @@ describe('assembleRanked ordering', () => {
     expect(result.ranked[0].rank).toBe(1);
   });
 
+  it('most-popular weaves reviewless offers through instead of burying them', () => {
+    const unreviewed = () =>
+      offer({
+        providerId: 'shopify',
+        providerProductId: 'ext-1',
+        title: 'External Television Stand Alpha',
+        price: { amount: 80, currency: 'USD' },
+        reviewCount: undefined,
+        rating: undefined,
+      });
+    const reviewedCheap = () =>
+      offer({
+        providerId: 'walmart',
+        providerProductId: 'w-2',
+        title: 'Cheap Television Stand Alpha',
+        price: { amount: 100, currency: 'USD' },
+        rating: 4.1,
+        reviewCount: 50,
+      });
+    const reviewedPopular = () =>
+      offer({
+        providerId: 'bestbuy',
+        providerProductId: 'b-1',
+        title: 'Popular Television Stand Alpha',
+        price: { amount: 600, currency: 'USD' },
+        rating: 4.8,
+        reviewCount: 5000,
+      });
+
+    const result = assembleRanked(
+      [unreviewed(), reviewedCheap(), reviewedPopular()],
+      plan,
+      undefined,
+      3,
+      'most-popular'
+    );
+
+    expect(result.ranked.map((r) => r.product.title)).toEqual([
+      'Popular Television Stand Alpha',
+      'External Television Stand Alpha',
+      'Cheap Television Stand Alpha',
+    ]);
+    expect(result.ranked.map((r) => r.rank)).toEqual([1, 2, 3]);
+  });
+
   it('price-asc still selects the cheapest before the cap', () => {
     const result = assembleRanked([cheap(), popular()], plan, undefined, 1, 'price-asc');
     expect(result.ranked[0].product.title).toBe('Cheap Television Stand Alpha');

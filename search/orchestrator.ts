@@ -43,6 +43,7 @@ import { createTelemetry } from './telemetry';
 import { buildSearchCacheKey, defaultSearchCache } from './cache';
 import { mapWithConcurrency } from './concurrency';
 import { ClarificationRequiredError, AllProvidersFailedError } from './errors';
+import { orderByPopularity } from '@/lib/popularity';
 
 // ── Configuration ──────────────────────────────────────────────────────
 
@@ -397,6 +398,33 @@ function sortRanked(ranked: RankedProduct[], sort: SearchSort | undefined): Rank
   const reviews = (r: RankedProduct) => r.product.reviewCount ?? -1;
   const rating = (r: RankedProduct) => r.product.rating ?? -1;
 
+  // Most-popular keeps the relevance tiers, but inside a tier it cannot treat
+  // a missing review count as "fewer reviews than everything else": external
+  // merchant offers rarely publish one and would all land below the last
+  // reviewed accessory. Weave them through the reviewed ordering instead.
+  if (sort === 'most-popular') {
+    const byTier = new Map<number, RankedProduct[]>();
+    for (const product of ranked) {
+      const tier = relevanceTier(product);
+      const group = byTier.get(tier);
+      if (group) group.push(product);
+      else byTier.set(tier, [product]);
+    }
+
+    const sorted: RankedProduct[] = [];
+    for (const tier of [2, 1, 0]) {
+      const group = byTier.get(tier);
+      if (!group) continue;
+      sorted.push(
+        ...orderByPopularity(group, (product) => ({
+          reviewCount: product.product.reviewCount,
+          rating: product.product.rating,
+        }))
+      );
+    }
+    return sorted.map((r, index) => ({ ...r, rank: index + 1 }));
+  }
+
   const sorted = [...ranked].sort((a, b) => {
     const byTier = relevanceTier(b) - relevanceTier(a);
     if (byTier !== 0) return byTier;
@@ -410,13 +438,8 @@ function sortRanked(ranked: RankedProduct[], sort: SearchSort | undefined): Rank
         const byRating = rating(b) - rating(a);
         return byRating !== 0 ? byRating : reviews(b) - reviews(a);
       }
-      case 'most-popular':
-      default: {
-        const byReviews = reviews(b) - reviews(a);
-        if (byReviews !== 0) return byReviews;
-        const byRating = rating(b) - rating(a);
-        return byRating !== 0 ? byRating : 0; // stable → keeps relevance order
-      }
+      default:
+        return 0;
     }
   });
 

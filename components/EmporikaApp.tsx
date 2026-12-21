@@ -67,6 +67,7 @@ import PersonalisationBanner from '@/components/PersonalisationBanner';
 import TastePanel from '@/components/TastePanel';
 import { useTaste, useRecentVote, useVoteBaseline } from '@/hooks/useTaste';
 import { personaliseRanked, personaliseUnified } from '@/lib/taste/rerank';
+import { orderByPopularity } from '@/lib/popularity';
 import { useReorderAnimation, flipSignature } from '@/hooks/useReorderAnimation';
 import { useRegisterRefresh } from '@/hooks/useRegisterRefresh';
 import { Sparkles } from 'lucide-react';
@@ -397,30 +398,33 @@ export default function EmporikaApp() {
       })
     : filteredProducts;
 
-  // Sort products based on selected option
-  const sortedProducts = [...filteredProducts].sort((a, b) => {
-    switch (sortBy) {
-      case 'relevance':
-        return 0;
-      case 'price-asc':
-        return (a.price || Infinity) - (b.price || Infinity);
-      case 'price-desc':
-        return (b.price || 0) - (a.price || 0);
-      case 'rating-desc': {
-        // Products without ratings go to the end
-        const aRating = a.customerRating ?? -1;
-        const bRating = b.customerRating ?? -1;
-        return bRating - aRating;
-      }
-      case 'most-popular':
-      default: {
-        // Products without review counts go to the end
-        const aReviews = a.reviewCount ?? -1;
-        const bReviews = b.reviewCount ?? -1;
-        return bReviews - aReviews;
-      }
-    }
-  });
+  // Sort products based on selected option. Most-popular weaves products
+  // without a published review count (usually external merchants) through the
+  // reviewed ordering instead of treating a missing count as -1.
+  const sortedProducts =
+    sortBy === 'most-popular'
+      ? orderByPopularity(filteredProducts, (product) => ({
+          reviewCount: product.reviewCount,
+          rating: product.customerRating,
+        }))
+      : [...filteredProducts].sort((a, b) => {
+          switch (sortBy) {
+            case 'relevance':
+              return 0;
+            case 'price-asc':
+              return (a.price || Infinity) - (b.price || Infinity);
+            case 'price-desc':
+              return (b.price || 0) - (a.price || 0);
+            case 'rating-desc': {
+              // Products without ratings go to the end
+              const aRating = a.customerRating ?? -1;
+              const bRating = b.customerRating ?? -1;
+              return bRating - aRating;
+            }
+            default:
+              return 0;
+          }
+        });
 
   const activeFilterCount = countActiveFilters(filters);
 
