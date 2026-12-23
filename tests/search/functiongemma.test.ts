@@ -160,11 +160,23 @@ describe('FunctionGemma tool parser', () => {
       sort: 'relevance',
     });
     expect(searchRequestSchema.safeParse(request).success).toBe(true);
-    expect(request.candidatePlan).toEqual(plan);
+    expect(request.candidatePlan?.hardFilters.requiredFeatures).toBeUndefined();
+    expect(request.preferences?.priorities).toEqual(
+      expect.arrayContaining(['waterproof', 'black', '10'])
+    );
     expect(request.sort).toBe('price-asc');
     expect(request.query).toBe("men's trail running shoes");
     expect(request.preferences?.includedProviders).toBeUndefined();
     expect(request.preferences?.allowedConditions).toBeUndefined();
+
+    const rawRequest = toolCallToSearchRequest(args, {
+      originalQuery: 'waterproof trail shoes size 10 under $140',
+    });
+    expect(rawRequest.query).toBe('waterproof trail shoes size 10 under $140');
+    expect(rawRequest.candidatePlan?.searches[0].query).toBe(
+      'waterproof trail shoes size 10 under $140'
+    );
+    expect(rawRequest.candidatePlan?.hardFilters.requiredFeatures).toBeUndefined();
 
     expect(sanitizeSearchArgsForUi(args)).not.toHaveProperty('retailers');
     expect(sanitizeSearchArgsForUi(args)).not.toHaveProperty('condition');

@@ -516,6 +516,7 @@ export function useIntelligentSearch() {
             sort,
             includedProviders: selectedSources,
             maxResults: MAX_RESULTS,
+            originalQuery: query,
           })
         : parsedCall?.tool === 'plan_shopping_search'
           ? shoppingPlanToSearchRequest(parsedCall.arguments, {
@@ -523,6 +524,7 @@ export function useIntelligentSearch() {
               sort,
               includedProviders: selectedSources,
               maxResults: MAX_RESULTS,
+              originalQuery: query,
             })
           : null;
 

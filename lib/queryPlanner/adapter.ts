@@ -36,9 +36,18 @@ function featureIncludeTerms(plan: ShoppingSearchPlan): string[] {
   return (plan.include ?? []).filter((term) => !parseSpecRangeHint(term));
 }
 
-export function shoppingPlanToSearchPlan(plan: ShoppingSearchPlan): SearchPlan {
-  const searchQuery = plan.clean_query.trim() || plan.identifier || '';
-  const requiredFeatures = featureIncludeTerms(plan);
+export function shoppingPlanToSearchPlan(
+  plan: ShoppingSearchPlan,
+  options?: { query?: string; hardFeatureFilters?: boolean }
+): SearchPlan {
+  const searchQuery =
+    options?.query?.trim() || plan.clean_query.trim() || plan.identifier || '';
+  // Feature hints drive relevance; they only become provider include terms when
+  // a caller explicitly asks for the old hard-filtered plan. The search path
+  // asks for `hardFeatureFilters: false` so the providers return their full,
+  // unfiltered shelf and the discovered facets do the narrowing afterwards.
+  const requiredFeatures =
+    options?.hardFeatureFilters === false ? [] : featureIncludeTerms(plan);
   const hardFilters: SearchPlan['hardFilters'] = {
     ...(plan.price_max !== undefined ? { maxPrice: plan.price_max } : {}),
     ...(plan.price_min !== undefined ? { minPrice: plan.price_min } : {}),
@@ -139,20 +148,35 @@ export function shoppingPlanToSearchRequest(
     sort?: SearchSort;
     includedProviders?: ProviderId[];
     maxResults?: number;
+    originalQuery?: string;
   }
 ): SearchRequest {
+  // Search the shopper's own words, not the model's rewritten query: the
+  // model's clean_query drops qualifiers ("two stage") and its include list
+  // was being sent to providers as a hard term, so an "electric snowblower"
+  // query only returned listings that literally said "electric snowblower".
+  const query =
+    options?.originalQuery?.trim() ||
+    plan.clean_query.trim() ||
+    plan.identifier ||
+    '';
+  const priorities = featureIncludeTerms(plan);
   const preferences: ShopperPreferences = {
     ...shoppingPlanToPreferences(plan, { maxResults: options?.maxResults }),
+    ...(priorities.length ? { priorities } : {}),
     ...(options?.includedProviders
       ? { includedProviders: options.includedProviders }
       : {}),
   };
   const sort = mapShoppingSort(plan.sort) ?? options?.sort;
   return {
-    query: plan.clean_query.trim() || plan.identifier || '',
+    query,
     ...(options?.destination ? { destination: options.destination } : {}),
     preferences,
-    candidatePlan: shoppingPlanToSearchPlan(plan),
+    candidatePlan: shoppingPlanToSearchPlan(plan, {
+      query,
+      hardFeatureFilters: false,
+    }),
     ...(sort ? { sort } : {}),
   };
 }

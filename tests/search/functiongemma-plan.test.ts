@@ -194,10 +194,11 @@ describe('shopping plan adapter', () => {
       minPrice: 50,
       maxPrice: 250,
       preferredBrands: ['Sony'],
-      requiredFeatures: ['wireless'],
       exclusions: ['leather'],
       identifier: 'WH1000XM5',
     });
+    expect(request.candidatePlan?.hardFilters.requiredFeatures).toBeUndefined();
+    expect(request.preferences?.priorities).toEqual(['wireless']);
     expect(request.candidatePlan?.hardFilters.allowedConditions).toBeUndefined();
     expect(request.preferences?.allowedConditions).toBeUndefined();
 
@@ -211,10 +212,17 @@ describe('shopping plan adapter', () => {
     });
   });
 
-  it('derives provider constraints for adapters', () => {
-    const request = shoppingPlanToSearchRequest(plan);
+  it('searches the shopper query and leaves feature hints out of provider constraints', () => {
+    const request = shoppingPlanToSearchRequest(plan, {
+      originalQuery: 'cheap sony headphones with wireless',
+    });
+    expect(request.query).toBe('cheap sony headphones with wireless');
+    expect(request.candidatePlan?.searches[0].query).toBe(
+      'cheap sony headphones with wireless'
+    );
+    expect(request.candidatePlan?.hardFilters.requiredFeatures).toBeUndefined();
+    expect(request.preferences?.priorities).toEqual(['wireless']);
     expect(providerConstraintsFromPlan(request.candidatePlan!)).toEqual({
-      includeTerms: ['wireless'],
       excludeTerms: ['leather'],
       identifier: 'WH1000XM5',
     });
@@ -228,10 +236,11 @@ describe('shopping plan adapter', () => {
       sort: 'relevance' as const,
     };
     const request = shoppingPlanToSearchRequest(numericPlan);
-    expect(request.candidatePlan?.hardFilters.requiredFeatures).toEqual(['inverter']);
-    expect(providerConstraintsFromPlan(request.candidatePlan!)).toMatchObject({
-      includeTerms: ['inverter'],
-    });
+    expect(request.candidatePlan?.hardFilters.requiredFeatures).toBeUndefined();
+    expect(request.preferences?.priorities).toEqual(['inverter']);
+    expect(providerConstraintsFromPlan(request.candidatePlan!)).not.toHaveProperty(
+      'includeTerms'
+    );
     expect(shoppingPlanToFacetHints(numericPlan)).toEqual({
       requiredFeatures: ['less than 10000 BTU', 'inverter'],
     });

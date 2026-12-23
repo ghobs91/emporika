@@ -657,9 +657,20 @@ function planFeatures(args: SearchProductsArgs): string[] {
   return features;
 }
 
-/** Build a strict, schema-valid SearchPlan from the model's arguments. */
-export function toolCallToSearchPlan(args: SearchProductsArgs): SearchPlan {
+/**
+ * Build a strict, schema-valid SearchPlan from the model's arguments.
+ *
+ * `hardFeatureFilters: false` keeps the model's feature hints for relevance
+ * scoring (`preferences.priorities`) without turning them into provider
+ * include terms or a strict post-filter. The search path passes it so the
+ * shelf is unfiltered and the discovered facets select afterwards.
+ */
+export function toolCallToSearchPlan(
+  args: SearchProductsArgs,
+  options?: { query?: string; hardFeatureFilters?: boolean }
+): SearchPlan {
   const features = planFeatures(args);
+  const searchQuery = options?.query?.trim() || args.query;
   const hardFilters: SearchPlan['hardFilters'] = {
     ...(args.max_price !== undefined ? { maxPrice: args.max_price } : {}),
     ...(args.min_price !== undefined ? { minPrice: args.min_price } : {}),
@@ -672,7 +683,9 @@ export function toolCallToSearchPlan(args: SearchProductsArgs): SearchPlan {
           },
         }
       : {}),
-    ...(features.length ? { requiredFeatures: features } : {}),
+    ...(options?.hardFeatureFilters !== false && features.length
+      ? { requiredFeatures: features }
+      : {}),
     ...(args.exclusions?.length ? { exclusions: args.exclusions } : {}),
     ...(args.exclude_brands?.length ? { excludedBrands: args.exclude_brands } : {}),
     ...(args.brands?.length ? { preferredBrands: args.brands } : {}),
@@ -707,8 +720,8 @@ export function toolCallToSearchPlan(args: SearchProductsArgs): SearchPlan {
 
   return {
     version: '1',
-    canonicalIntent: args.query,
-    searches: [{ query: args.query, purpose: 'broad' }],
+    canonicalIntent: searchQuery,
+    searches: [{ query: searchQuery, purpose: 'broad' }],
     sourceStrategy: { searchMode: 'all_eligible' },
     hardFilters,
     ranking,
@@ -774,9 +787,12 @@ export function toolCallToSearchRequest(
     sort?: SearchSort;
     includedProviders?: ProviderId[];
     maxResults?: number;
+    originalQuery?: string;
   }
 ): SearchRequest {
   const prefs = toolCallToPreferences(args, { maxResults: options?.maxResults });
+  const query = options?.originalQuery?.trim() || args.query;
+  const priorities = planFeatures(args);
   const destination = args.country
     ? {
         country: args.country,
@@ -786,15 +802,19 @@ export function toolCallToSearchRequest(
   const sort = mapSort(args.sort) ?? options?.sort;
   const preferences: ShopperPreferences = {
     ...prefs,
+    ...(priorities.length ? { priorities } : {}),
     ...(options?.includedProviders
       ? { includedProviders: options.includedProviders }
       : {}),
   };
   return {
-    query: args.query,
+    query,
     ...(destination ? { destination } : {}),
     preferences,
-    candidatePlan: toolCallToSearchPlan(args),
+    candidatePlan: toolCallToSearchPlan(args, {
+      query,
+      hardFeatureFilters: false,
+    }),
     ...(sort ? { sort } : {}),
   };
 }

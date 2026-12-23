@@ -35,8 +35,8 @@ const LABELS: Record<string, string> = {
   price_min: 'Min price',
   price_max: 'Max price',
   sort: 'Sort',
-  required_features: 'Must have',
-  include: 'Must have',
+  required_features: 'Prefer',
+  include: 'Prefer',
   exclusions: 'Exclude',
   exclude: 'Exclude',
   exclude_brands: 'Avoid brands',
@@ -147,12 +147,6 @@ export default function QueryInterpretation({
   tool,
   source,
 }: QueryInterpretationProps) {
-  const interpreted =
-    typeof args.query === 'string' && args.query.trim()
-      ? args.query.trim()
-      : typeof args.clean_query === 'string' && args.clean_query.trim()
-        ? args.clean_query.trim()
-        : original;
   const isPlan = tool === 'plan_shopping_search';
   const modelLabel =
     source === 'fallback'
@@ -218,7 +212,7 @@ export default function QueryInterpretation({
             </span>
             <ArrowRight size={13} className="shrink-0 text-purple-400" aria-hidden="true" />
             <span className="font-medium text-gray-900 dark:text-gray-100">
-              Searching for “{interpreted}”
+              Searching the full catalog in your own words, then tuning facets
             </span>
           </div>
 
