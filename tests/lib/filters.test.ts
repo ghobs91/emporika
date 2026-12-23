@@ -126,10 +126,38 @@ describe('feature facets', () => {
   ];
 
   it('counts each feature once per product, most common first', () => {
-    expect(getFeatureFacets(products)).toEqual([
-      { value: 'Roller Mop', count: 2 },
-      { value: 'Self-Emptying', count: 1 },
-    ]);
+    expect(getFeatureFacets(products)).toEqual([{ value: 'Roller Mop', count: 2 }]);
+  });
+
+  it('drops one-off feature tags and tags that repeat a brand or store name', () => {
+    const noisy = [
+      makeProduct({
+        id: 'a',
+        brand: 'PowerSmart',
+        source: 'shopify',
+        sellerName: 'Tractor Supply Company',
+        features: ['PowerSmart', 'Tractor Supply Company', 'Steel', 'One Off'],
+      }),
+      makeProduct({
+        id: 'b',
+        brand: 'Toro',
+        source: 'shopify',
+        sellerName: 'Tractor Supply Company',
+        features: ['PowerSmart', 'Tractor Supply Company', 'Steel'],
+      }),
+    ];
+    expect(getFeatureFacets(noisy)).toEqual([{ value: 'Steel', count: 2 }]);
+  });
+
+  it('caps the feature list to the most common repeated facets', () => {
+    const many = Array.from({ length: 30 }, (_, index) => `Feature ${index}`);
+    const products = [
+      makeProduct({ id: 'a', features: many }),
+      makeProduct({ id: 'b', features: many }),
+    ];
+    const facets = getFeatureFacets(products);
+    expect(facets).toHaveLength(24);
+    expect(facets.every((facet) => facet.count === 2)).toBe(true);
   });
 
   it('filters on a feature a payload stated, excluding products without one', () => {
@@ -165,8 +193,9 @@ describe('feature facets', () => {
           'Two-stage snow blower for efficient clearing',
         ],
       }),
+      makeProduct({ id: 'b', features: ['Two-stage'] }),
     ];
-    expect(getFeatureFacets(noisy)).toEqual([{ value: 'Two-stage', count: 1 }]);
+    expect(getFeatureFacets(noisy)).toEqual([{ value: 'Two-stage', count: 2 }]);
   });
 
   it('counts the feature filter as active', () => {

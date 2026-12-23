@@ -32,7 +32,7 @@ const products = [
     features: ['Decaf', 'Full-bodied decaf coffee'],
     attributes: { color: 'White', size: '10.5' },
   }),
-  makeProduct({ id: 'c', brand: 'Nespresso', features: ['Dark roast'] }),
+  makeProduct({ id: 'c', brand: 'Nespresso', features: ['Dark roast', 'Decaf'] }),
 ];
 
 const btuProducts = [
@@ -111,6 +111,7 @@ describe('resolveFacetHints', () => {
       makeProduct({ id: 'e1', features: ['Electric'] }),
       makeProduct({ id: 'e2', features: ['Electric', 'Electric Snow'] }),
       makeProduct({ id: 't1', features: ['Two-stage', 'Electric Snow'] }),
+      makeProduct({ id: 't2', features: ['Two-stage'] }),
     ];
     const resolved = resolveFacetHints(
       productsWithComposite,

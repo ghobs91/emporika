@@ -504,12 +504,31 @@ export function isConciseFeatureFacet(value: string): boolean {
 }
 
 /**
+ * A feature only narrows a result set when more than one listing states it;
+ * the long tail of one-off spec values is noise, not a facet.
+ */
+const MIN_FEATURE_PRODUCTS = 2;
+/** Keep the Features section scannable even when a rare tag reaches two listings. */
+const MAX_FEATURE_FACETS = 24;
+
+/**
  * Feature facets discovered in the result set, most common first. A feature
  * appears only because the payload of some result stated it, so the filter list
  * grows and shrinks with the query. Equivalent spellings are coalesced under
- * the most frequent spelling, with their counts summed.
+ * the most frequent spelling, with their counts summed. One-off tags and tags
+ * that merely repeat a brand or merchant name are omitted: brands and stores
+ * already have their own sections, and a single-result filter cannot narrow.
  */
 export function getFeatureFacets(products: UnifiedProduct[]): FacetValue[] {
+  const excluded = new Set<string>();
+  for (const product of products) {
+    if (product.brand) excluded.add(normalizeFeatureTag(product.brand));
+    if (product.sellerName) excluded.add(normalizeFeatureTag(product.sellerName));
+    for (const merchant of productMerchants(product)) {
+      excluded.add(normalizeFeatureTag(merchant.name));
+    }
+  }
+
   const groups = new Map<string, { total: number; spellings: Map<string, number> }>();
   for (const product of products) {
     const seen = new Set<string>();
@@ -517,7 +536,7 @@ export function getFeatureFacets(products: UnifiedProduct[]): FacetValue[] {
       const value = feature.trim();
       if (!value || !isConciseFeatureFacet(value)) continue;
       const key = normalizeFeatureTag(value);
-      if (!key || seen.has(key)) continue;
+      if (!key || excluded.has(key) || seen.has(key)) continue;
       seen.add(key);
       const group = groups.get(key) ?? { total: 0, spellings: new Map<string, number>() };
       group.total += 1;
@@ -530,7 +549,10 @@ export function getFeatureFacets(products: UnifiedProduct[]): FacetValue[] {
       (a, b) => b[1] - a[1] || a[0].localeCompare(b[0])
     )[0];
     return { value, count: group.total };
-  }).sort((a, b) => b.count - a.count || a.value.localeCompare(b.value));
+  })
+    .filter((facet) => facet.count >= MIN_FEATURE_PRODUCTS)
+    .sort((a, b) => b.count - a.count || a.value.localeCompare(b.value))
+    .slice(0, MAX_FEATURE_FACETS);
 }
 
 /** Condition facets present in the result set, most common first. */

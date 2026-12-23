@@ -162,6 +162,28 @@ check(
   urlFeatureValues.every((value) => chipLabels.some((label) => label.includes(value))),
   `chips=${JSON.stringify(chipLabels)}`
 );
+const featureSection = await page.evaluate(() => {
+  const heading = Array.from(document.querySelectorAll('h3')).find(
+    (element) => element.textContent?.trim() === 'Features'
+  );
+  const section = heading?.closest('section');
+  if (!section) return null;
+  const buttons = Array.from(section.querySelectorAll('button'));
+  const more = buttons.find((button) =>
+    /^View \d+ more$/.test(button.textContent?.trim() ?? '')
+  );
+  const hidden = more ? Number(more.textContent?.match(/\d+/)?.[0] ?? 0) : 0;
+  const visible = buttons.filter((button) => button !== more).length;
+  return { visible, hidden, total: visible + hidden };
+});
+check(
+  'feature panel offers a bounded list of repeated facets',
+  Boolean(featureSection) &&
+    featureSection.total > 0 &&
+    featureSection.total <= 24 &&
+    featureSection.hidden <= 16,
+  JSON.stringify(featureSection)
+);
 const visibleCards = await page.locator('div.group.cursor-pointer').count();
 check('grid still shows matching products after narrowing', visibleCards > 0, `${visibleCards} cards`);
 
