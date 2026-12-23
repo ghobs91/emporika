@@ -28,6 +28,15 @@ import {
 import { ebayAPI } from '@/lib/ebay';
 import { searchShopifyWithExternalMerchants } from '@/lib/shopify';
 import { filterByExclusions } from '@/lib/queryPlanner/post-filter';
+import {
+  countryFromHost,
+  extractShippingFromText,
+  formatShippingDays,
+  isCrossBorderMarketplaceHost,
+  normalizeCountryCode,
+  parseShippingDays,
+  shippingDaysFromDates,
+} from '../shipping';
 import { etsyAPI, isEtsyConfigured, isEtsyAuthError } from '@/lib/etsy';
 import {
   amazonAPI,
@@ -199,10 +208,24 @@ const walmartAdapter: RetailerSearchProvider = {
         availability: item.availableOnline !== false ? 'in_stock' : 'out_of_stock',
         rating: item.customerRating ? parseFloat(item.customerRating) : undefined,
         reviewCount: item.numReviews,
-        fulfillment: {
-          shippingSupported: true,
-          shippingCost: item.standardShipRate !== undefined ? toMoney(item.standardShipRate) : undefined,
-        },
+        fulfillment: (() => {
+          // Walmart publishes eligibility flags and rates per speed tier rather
+          // than a delivery date. Use the fastest tier it actually positively
+          // flags (`isTwoDayShippingEligible` is a boolean; a 2-3 day rate only
+          // exists when that service is offered), and still report the
+          // cheapest tier's cost so the landed price stays honest.
+          const twoDay = item.isTwoDayShippingEligible === true;
+          const twoThree = !twoDay && item.twoThreeDayShippingRate !== undefined;
+          const rates = [item.standardShipRate, item.twoThreeDayShippingRate].filter(
+            (rate): rate is number => typeof rate === 'number' && Number.isFinite(rate)
+          );
+          return {
+            shippingSupported: true,
+            shippingCost: rates.length ? toMoney(Math.min(...rates)) : undefined,
+            ...(twoDay ? { shippingEstimate: '2-day shipping', shippingMinDays: 2, shippingMaxDays: 2 } : {}),
+            ...(twoThree ? { shippingEstimate: '2–3 day shipping', shippingMinDays: 2, shippingMaxDays: 3 } : {}),
+          };
+        })(),
         rawFieldAvailability: {
           name: true, price: true, image: true, url: true,
           brand: !!item.brandName, rating: !!item.customerRating,
@@ -309,12 +332,41 @@ const bestbuyAdapter: RetailerSearchProvider = {
         availability: item.onlineAvailability ? 'in_stock' : 'out_of_stock',
         rating: item.customerReviewAverage,
         reviewCount: item.customerReviewCount,
-        fulfillment: {
-          shippingSupported: true,
-          shippingCost: item.shippingLevelsOfService?.length
-            ? toMoney(Math.min(...item.shippingLevelsOfService.map(l => l.unitShippingPrice)))
-            : undefined,
-        },
+        fulfillment: (() => {
+          // Best Buy names its service levels ("Standard Shipping", "Two-Day
+          // Shipping") and prices each one. The card's shipping cost is the
+          // cheapest tier, so its speed must be that same tier's speed — not
+          // the fastest paid option the shopper did not choose.
+          const levels = item.shippingLevelsOfService ?? [];
+          const cheapest = levels.reduce<typeof levels[number] | undefined>((best, level) => {
+            if (!best) return level;
+            if (level.unitShippingPrice < best.unitShippingPrice) return level;
+            if (level.unitShippingPrice === best.unitShippingPrice) {
+              const levelDays = parseShippingDays(level.serviceLevelName)?.maxDays ?? Number.POSITIVE_INFINITY;
+              const bestDays = parseShippingDays(best.serviceLevelName)?.maxDays ?? Number.POSITIVE_INFINITY;
+              return levelDays < bestDays ? level : best;
+            }
+            return best;
+          }, undefined);
+          const freeLevel = item.freeShipping
+            ? levels.find(level => level.unitShippingPrice === 0)
+            : undefined;
+          const chosen = freeLevel ?? cheapest;
+          const days = parseShippingDays(chosen?.serviceLevelName);
+          const estimate = item.freeShipping
+            ? (chosen?.serviceLevelName ?? 'Free shipping')
+            : chosen?.serviceLevelName;
+          return {
+            shippingSupported: true,
+            shippingCost: item.freeShipping
+              ? toMoney(0)
+              : chosen
+                ? toMoney(chosen.unitShippingPrice)
+                : undefined,
+            ...(estimate ? { shippingEstimate: estimate } : {}),
+            ...(days ? { shippingMinDays: days.minDays, shippingMaxDays: days.maxDays } : {}),
+          };
+        })(),
         rawFieldAvailability: {
           name: true, price: true, image: true, url: true,
           brand: !!item.manufacturer, rating: !!item.customerReviewAverage,
@@ -647,6 +699,22 @@ const ebayAdapter: RetailerSearchProvider = {
         const shippingCosts = (item.shippingOptions || [])
           .map(opt => (opt.shippingCost?.value !== undefined ? parseFloat(opt.shippingCost.value) : NaN))
           .filter(n => !Number.isNaN(n));
+        const shippingChoices = (item.shippingOptions || []).map(opt => {
+          const rawCost = opt.shippingCost?.value !== undefined ? parseFloat(opt.shippingCost.value) : NaN;
+          return {
+            cost: Number.isFinite(rawCost) ? rawCost : undefined,
+            days: shippingDaysFromDates(opt.minEstimatedDeliveryDate, opt.maxEstimatedDeliveryDate),
+            guaranteed: opt.guaranteedDelivery === true,
+          };
+        });
+        // Tie the reported speed to the cheapest option, matching the card's
+        // shipping cost; a faster paid tier does not describe the free tier.
+        const chosenShipping = [...shippingChoices].sort((a, b) => {
+          const costDiff = (a.cost ?? Number.POSITIVE_INFINITY) - (b.cost ?? Number.POSITIVE_INFINITY);
+          if (costDiff !== 0) return costDiff;
+          return (a.days?.maxDays ?? Number.POSITIVE_INFINITY) - (b.days?.maxDays ?? Number.POSITIVE_INFINITY);
+        })[0];
+        const ebayOrigin = normalizeCountryCode(item.itemLocation?.country);
         const aspectsByName = new Map<string, string[]>();
         for (const pair of ebayAspectPairs(item)) {
           const values = aspectsByName.get(pair.name) ?? [];
@@ -681,6 +749,12 @@ const ebayAdapter: RetailerSearchProvider = {
           fulfillment: {
             shippingSupported: true,
             shippingCost: shippingCosts.length ? toMoney(Math.min(...shippingCosts)) : undefined,
+            ...(chosenShipping?.days ? {
+              shippingEstimate: formatShippingDays(chosenShipping.days),
+              shippingMinDays: chosenShipping.days.minDays,
+              shippingMaxDays: chosenShipping.days.maxDays,
+            } : chosenShipping?.guaranteed ? { shippingEstimate: 'Guaranteed delivery' } : {}),
+            ...(ebayOrigin ? { originCountry: ebayOrigin } : {}),
           },
           seller: item.seller ? {
             name: item.seller.username,
@@ -850,10 +924,21 @@ const shopifyAdapter: RetailerSearchProvider = {
       if (request.availabilityRequired) applied.push('availability');
       if (request.destination) applied.push('destination');
       if (request.minPrice || request.maxPrice) applied.push('price');
+      const shopifyDestination = normalizeCountryCode(request.destination?.country) ?? 'US';
 
       const mapped: ProviderProductCandidate[] = (response?.products || []).map(product => {
         const firstVariant = product.variants?.[0];
         const priceRaw = firstVariant?.price?.amount ?? product.price_range?.min?.amount ?? 0;
+        const seller = firstVariant?.seller;
+        const productUrl = firstVariant?.url ?? product.url;
+        const sellerHost = seller?.domain ?? seller?.url ?? seller?.name;
+        // The seller `domain` is often the internal `*.myshopify.com` host,
+        // which hides the merchant's country. The storefront product URL is
+        // the seller's own public host, so try it first.
+        const sellerCountry =
+          countryFromHost(productUrl) ?? countryFromHost(sellerHost);
+        const shippingText = extractShippingFromText(product.description?.plain || product.description?.html);
+        const currency = firstVariant?.price?.currency ?? 'USD';
 
         return {
           providerId: 'shopify' as ProviderId,
@@ -879,7 +964,7 @@ const shopifyAdapter: RetailerSearchProvider = {
           ].map(feature => feature.trim()).filter(Boolean),
           categoryPath: product.categories?.map((c: { value: string }) => c.value),
           imageUrls: product.media?.filter((m: { type: string }) => m.type === 'image').map((m: { url: string }) => m.url),
-          productUrl: firstVariant?.url ?? product.url,
+          productUrl,
           price: toMoney(priceRaw / 100, firstVariant?.price?.currency ?? 'USD'),
           listPrice: product.price_range?.max?.amount && product.price_range.max.amount > product.price_range.min.amount
             ? toMoney(product.price_range.max.amount / 100)
@@ -907,6 +992,15 @@ const shopifyAdapter: RetailerSearchProvider = {
           })),
           fulfillment: {
             shippingSupported: true,
+            ...(shippingText?.freeShipping ? { shippingCost: toMoney(0, currency) } : {}),
+            ...(sellerCountry ? { originCountry: sellerCountry } : {}),
+            ...(shippingText?.minDays !== undefined && shippingText.maxDays !== undefined ? {
+              shippingEstimate: shippingText.label,
+              shippingMinDays: shippingText.minDays,
+              shippingMaxDays: shippingText.maxDays,
+            } : shippingText?.label && !(shippingText.freeShipping && shippingText.label === 'Free shipping')
+              ? { shippingEstimate: shippingText.label }
+              : {}),
           },
           seller: firstVariant?.seller ? {
             id: firstVariant.seller.id,
@@ -956,6 +1050,20 @@ const shopifyAdapter: RetailerSearchProvider = {
           );
         }
       }
+      // Global cross-border storefronts (e.g. `indonesian.alibaba.com`) have
+      // no country-code TLD and therefore no inferable origin; drop them for a
+      // destination outside their home market, and drop any storefront whose
+      // country TLD confidently places its origin elsewhere.
+      products = products.filter(candidate => {
+        if (
+          isCrossBorderMarketplaceHost(candidate.seller?.domain, shopifyDestination) ||
+          isCrossBorderMarketplaceHost(candidate.productUrl, shopifyDestination)
+        ) {
+          return false;
+        }
+        const origin = normalizeCountryCode(candidate.fulfillment?.originCountry);
+        return !origin || origin === shopifyDestination;
+      });
       products = applyProviderPostFilters(products, request);
       applied.push(...appliedPlannerFilters(request));
 
@@ -1117,12 +1225,14 @@ const etsyAdapter: RetailerSearchProvider = {
 
         const price = etsyMoneyToNumber(listing.price);
         const quantity = listing.quantity;
+        const description = etsyPlainText(listing.description);
+        const shippingText = extractShippingFromText(description);
 
         return {
           providerId: 'etsy' as ProviderId,
           providerProductId: String(listing.listing_id),
           title: listing.title,
-          description: etsyPlainText(listing.description),
+          description,
           // Etsy exposes no brand field. The shop is the seller, not a brand;
           // using it as `brand` caused false brand vetoes for Shopify, so it
           // stays on `seller` and the brand field stays honestly empty.
@@ -1146,6 +1256,17 @@ const etsyAdapter: RetailerSearchProvider = {
                 domain: 'etsy.com',
               }
             : undefined,
+          ...(shippingText ? {
+            fulfillment: {
+              shippingSupported: true,
+              ...(shippingText.freeShipping ? { shippingCost: toMoney(0, listing.price?.currency_code ?? 'USD') } : {}),
+              ...(shippingText.minDays !== undefined && shippingText.maxDays !== undefined ? {
+                shippingEstimate: shippingText.label,
+                shippingMinDays: shippingText.minDays,
+                shippingMaxDays: shippingText.maxDays,
+              } : { shippingEstimate: shippingText.label }),
+            },
+          } : {}),
           rawFieldAvailability: {
             name: true,
             price: price !== undefined,
@@ -1156,8 +1277,9 @@ const etsyAdapter: RetailerSearchProvider = {
             rating: false,
             reviews: false,
             description: !!listing.description,
-            // Shipping needs /listings/batch/shipping — deliberately not fetched.
-            shipping: false,
+            // Structured Etsy shipping lives behind /listings/batch/shipping
+            // (deliberately not fetched); merchant copy is parsed instead.
+            shipping: !!shippingText,
             availability: quantity !== undefined,
           },
           sourceSearches: [request.query],
@@ -1349,13 +1471,21 @@ const amazonAdapter: RetailerSearchProvider = {
           availability: availabilityType === 'Now' ? 'in_stock' : 'unknown',
           rating: item.CustomerReviews?.StarRating?.Value,
           reviewCount: item.CustomerReviews?.Count,
-          fulfillment:
-            typeof shippingCharge === 'number' && Number.isFinite(shippingCharge)
-              ? {
-                  shippingSupported: true,
-                  shippingCost: toMoney(shippingCharge, currency),
-                }
-              : undefined,
+          fulfillment: (() => {
+            const deliveryInfo = listing?.DeliveryInfo;
+            const hasCharge = typeof shippingCharge === 'number' && Number.isFinite(shippingCharge);
+            if (!deliveryInfo && !hasCharge) return undefined;
+            const estimate = deliveryInfo?.IsPrimeEligible
+              ? 'Prime delivery'
+              : deliveryInfo?.IsAmazonFulfilled
+                ? 'Fulfilled by Amazon'
+                : undefined;
+            return {
+              shippingSupported: true,
+              ...(hasCharge ? { shippingCost: toMoney(shippingCharge, currency) } : {}),
+              ...(estimate ? { shippingEstimate: estimate } : {}),
+            };
+          })(),
           seller: merchant?.Name
             ? {
                 id: merchant.Id,

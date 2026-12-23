@@ -1,5 +1,10 @@
 import { UnifiedProduct, normalizeCondition, withProductAttributes } from '@/types/unified';
 import {
+  countryFromHost,
+  extractShippingFromText,
+  normalizeCountryCode,
+} from '@/search/shipping';
+import {
   isExternalShopifySellerId,
   isExternalShopifyVariantId,
   SHOPIFY_SOURCES_EXTERNAL_ONLY,
@@ -370,6 +375,19 @@ async function searchExternalBrands(
   let cursor: string | undefined;
   const pageLimit = externalQuery ? EXTERNAL_SCOPED_PAGES : EXTERNAL_PAGES;
 
+  // The external catalogue is worldwide, so a US shopper's "ships_to: US"
+  // still includes India- and Indonesia-based storefronts that will ship
+  // internationally. Ask the catalogue for merchants shipping FROM the
+  // destination country as well, which is the source-side half of locality
+  // (the adapter/filter drops any merchant whose origin is still known to be
+  // elsewhere). Merchants' own Shopify storefronts are unaffected.
+  const destinationCountry = normalizeCountryCode(params.filters?.ships_to?.country);
+  const originFilter = params.filters?.ships_from?.length
+    ? params.filters.ships_from
+    : destinationCountry
+      ? [{ country: destinationCountry }]
+      : undefined;
+
   for (let page = 0; page < pageLimit; page += 1) {
     let response: ShopifySearchResponse | null;
     try {
@@ -377,6 +395,9 @@ async function searchExternalBrands(
         ...params,
         query: externalQuery ?? params.query,
         sources: SHOPIFY_SOURCES_EXTERNAL_ONLY,
+        filters: originFilter
+          ? { ...params.filters, ships_from: originFilter }
+          : params.filters,
         pagination: { cursor, limit: Math.min(limit, EXTERNAL_PAGE_LIMIT) },
       });
     } catch (error) {
@@ -1014,6 +1035,36 @@ export function convertShopifyToUnified(
       ? product.categories[product.categories.length - 1].value
       : undefined;
 
+    // Merchant-stated shipping lives in the product prose and in the seller's
+    // own host (`.co.in` is an India storefront). Keep both on the classic
+    // result so the card and filter use the same evidence as the ranked path.
+    const descriptionText =
+      product.description?.plain ?? product.description?.html ?? undefined;
+    const shippingText = extractShippingFromText(descriptionText);
+    const originCountry = countryFromHost(productUrl || product.url);
+    const shipping =
+      shippingText || originCountry
+        ? {
+            ...(originCountry ? { originCountry } : {}),
+            ...(shippingText
+              ? {
+                  freeShipping: shippingText.freeShipping || undefined,
+                  label: shippingText.label,
+                  speed: shippingText.label,
+                  ...(shippingText.minDays !== undefined &&
+                  shippingText.maxDays !== undefined
+                    ? {
+                        minDays: shippingText.minDays,
+                        maxDays: shippingText.maxDays,
+                        twoDay: shippingText.maxDays <= 2,
+                        twoThreeDay: shippingText.maxDays <= 3,
+                      }
+                    : {}),
+                }
+              : {}),
+          }
+        : undefined;
+
     return withProductAttributes({
       id: `shopify-${extractUPID(product.id)}`,
       name: sellerName
@@ -1043,10 +1094,10 @@ export function convertShopifyToUnified(
       category,
       condition: normalizeCondition(variant?.condition?.[0]) ?? 'new',
       availableOnline,
-      shortDescription:
-        product.description?.plain ??
-        product.description?.html ??
-        undefined,
+      shortDescription: descriptionText,
+      shipping,
+      freeShipping: shippingText?.freeShipping || undefined,
+      shippingCost: shippingText?.freeShipping ? 0 : undefined,
       customerRating: product.rating?.value,
       reviewCount: product.rating?.count,
     });

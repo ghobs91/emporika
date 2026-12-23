@@ -1,7 +1,12 @@
 'use client';
 
 import { useState, useEffect } from 'react';
-import { getUserZipCode, getCachedZipCode } from '@/lib/geolocation';
+import {
+  clearCachedLocation,
+  getCachedUserLocation,
+  getUserLocation,
+  type UserLocation,
+} from '@/lib/geolocation';
 
 interface TargetStoreInfo {
   storeId: string;
@@ -10,6 +15,10 @@ interface TargetStoreInfo {
 
 export function useTargetStore() {
   const [storeInfo, setStoreInfo] = useState<TargetStoreInfo | null>(null);
+  // Seed synchronously from localStorage so the first search fired by the
+  // results route already carries the shopper's cached country and postal
+  // code instead of racing the effect that resolves geolocation below.
+  const [location, setLocation] = useState<UserLocation | null>(() => getCachedUserLocation());
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -17,23 +26,34 @@ export function useTargetStore() {
     const initializeStore = async () => {
       try {
         setIsLoading(true);
-        
+
         // Check localStorage cache first
         const cachedStoreId = localStorage.getItem('target_store_id');
         const cachedZip = localStorage.getItem('target_store_zip');
-        
+        const cachedLocation = getCachedUserLocation();
+
+        if (cachedLocation) {
+          setLocation(cachedLocation);
+        }
+
         if (cachedStoreId && cachedZip) {
           setStoreInfo({ storeId: cachedStoreId, zip: cachedZip });
+          if (!cachedLocation) {
+            setLocation({ country: 'US', postalCode: cachedZip, source: 'cache' });
+          }
           setIsLoading(false);
           return;
         }
 
-        // Try to get user's ZIP code
-        let zipCode = getCachedZipCode();
-        
-        if (!zipCode) {
-          zipCode = await getUserZipCode();
-        }
+        // Resolve the shopper's locality (country + postal) for shipping.
+        // The cached view is synchronous and may only contain locale/timezone
+        // defaults, so when no postal is known yet ask geolocation for it.
+        const resolvedLocation = cachedLocation?.postalCode
+          ? cachedLocation
+          : await getUserLocation();
+        setLocation(resolvedLocation);
+
+        const zipCode = resolvedLocation.postalCode ?? cachedZip ?? null;
 
         if (zipCode) {
           // The nearest-store lookup goes through Target's Redsky host, which is
@@ -73,15 +93,16 @@ export function useTargetStore() {
 
   const refreshStore = async () => {
     // Clear cache and reinitialize
-    localStorage.removeItem('target_store_id');
-    localStorage.removeItem('target_store_zip');
-    localStorage.removeItem('user_zip_code');
+    clearCachedLocation();
     setStoreInfo(null);
+    setLocation(null);
     setIsLoading(true);
-    
+
     try {
-      const zipCode = await getUserZipCode();
-      
+      const resolvedLocation = await getUserLocation();
+      setLocation(resolvedLocation);
+
+      const zipCode = resolvedLocation.postalCode ?? null;
       if (zipCode) {
         const fallback = { storeId: '', zip: zipCode };
 
@@ -108,5 +129,5 @@ export function useTargetStore() {
     }
   };
 
-  return { storeInfo, isLoading, error, refreshStore };
+  return { storeInfo, location, isLoading, error, refreshStore };
 }

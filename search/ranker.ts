@@ -12,6 +12,11 @@ import {
 import { classifyProductType } from './product-type';
 import { priceBand } from '@/lib/learning';
 import { facetsFor, isDownvoted, isSuppressed, sanitizeVector, tasteAffinity } from '@/lib/taste/ledger';
+import {
+  formatShippingDays,
+  scoreShipping,
+  shippingDaysForFulfillment,
+} from './shipping';
 import type {
   CanonicalProduct,
   NormalizedOffer,
@@ -154,21 +159,9 @@ function scoreOffer(
       }
 
       case 'shipping': {
-        if (offer.fulfillment?.shippingSupported) {
-          raw = 1;
-          reason = 'Shipping supported';
-          // Bonus for shipping estimate
-          if (offer.fulfillment.shippingEstimate) {
-            raw = 1.1;
-            reason = `Shipping supported (${offer.fulfillment.shippingEstimate})`;
-          }
-        } else if (offer.fulfillment?.shippingSupported === false) {
-          raw = 0;
-          reason = 'No shipping available';
-        } else {
-          raw = 0.3;
-          reason = 'Shipping information not provided';
-        }
+        const scored = scoreShipping(offer.fulfillment);
+        raw = scored.raw;
+        reason = scored.reason;
         break;
       }
 
@@ -439,6 +432,13 @@ function scoreProduct(
     // were noise, so they are intentionally not emitted.
     if (offer.fulfillment?.shippingCost?.amount === 0) {
       reasons.push('Free shipping');
+    }
+    const shippingDays = shippingDaysForFulfillment(offer.fulfillment);
+    if (shippingDays && shippingDays.maxDays > 0 && shippingDays.maxDays <= 3) {
+      reasons.push(formatShippingDays(shippingDays));
+    }
+    if (shippingDays && shippingDays.maxDays >= 10) {
+      tradeoffs.push(`Slow shipping (${shippingDays.maxDays} days)`);
     }
 
     if (!offer.price) tradeoffs.push('Price not available');

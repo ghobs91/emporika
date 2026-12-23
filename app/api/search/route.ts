@@ -26,6 +26,11 @@ import { searchRequestSchema } from '@/search/schemas';
 import { withoutDisabledProviders } from '@/search/providers/availability';
 import { executeSearch, executeSearchStream } from '@/search/orchestrator';
 import { getProvider } from '@/search/providers/adapter';
+import {
+  countryFromHost,
+  isCrossBorderMarketplaceHost,
+  normalizeCountryCode,
+} from '@/search/shipping';
 import type { ProviderSearchResult } from '@/search/types';
 
 const VALID_SORT_VALUES = ['relevance', 'price', 'title', 'bestseller', 'customerRating', 'new'] as const;
@@ -66,6 +71,28 @@ function parseSources(param: string | null): RetailerSource[] {
   return requested.length > 0 ? requested : enabled;
 }
 
+function countryFromRequest(request: NextRequest, override?: string | null): string | undefined {
+  const explicit = normalizeCountryCode(override);
+  if (explicit) return explicit;
+  for (const header of ['x-vercel-ip-country', 'cf-ipcountry', 'x-country-code']) {
+    const country = normalizeCountryCode(request.headers.get(header));
+    if (country) return country;
+  }
+  const acceptLanguage = request.headers.get('accept-language');
+  if (acceptLanguage) {
+    for (const part of acceptLanguage.split(',')) {
+      const locale = part.trim().split(';')[0]?.trim();
+      if (!locale) continue;
+      const segments = locale.split(/[-_]/);
+      if (segments.length > 1) {
+        const country = normalizeCountryCode(segments[segments.length - 1]);
+        if (country) return country;
+      }
+    }
+  }
+  return undefined;
+}
+
 // ── POST: Intelligent natural-language search with planning ────────────
 
 export async function POST(request: NextRequest) {
@@ -84,12 +111,22 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    // A browser normally sends its resolved locality in the body. Direct
+    // callers do not, so fall back to the country the edge saw (or locale),
+    // never to an assumption that everyone shops from the US.
+    const searchRequest = parsed.data.destination
+      ? parsed.data
+      : (() => {
+          const country = countryFromRequest(request);
+          return country ? { ...parsed.data, destination: { country } } : parsed.data;
+        })();
+
     const wantsStream = request.nextUrl.searchParams.get('stream') === '1';
     if (wantsStream) {
-      return streamSearch(parsed.data);
+      return streamSearch(searchRequest);
     }
 
-    const result = await executeSearch(parsed.data);
+    const result = await executeSearch(searchRequest);
 
     if (result.status === 'error') {
       return NextResponse.json(result, { status: 502 });
@@ -178,6 +215,8 @@ export async function GET(request: NextRequest) {
     // Get Target-specific parameters
     const targetStoreId = searchParams.get('targetStoreId');
     const targetZip = searchParams.get('targetZip');
+    const destinationCountry = countryFromRequest(request, searchParams.get('country')) ?? 'US';
+    const destinationPostal = searchParams.get('postalCode') || targetZip || undefined;
 
     const sortParam = searchParams.get('sort');
     const orderParam = searchParams.get('order');
@@ -259,7 +298,10 @@ export async function GET(request: NextRequest) {
           // offers link to the brand's own product page.
           pagination: { limit: itemsPerSource },
           filters: {
-            ships_to: { country: 'US' },
+            ships_to: {
+              country: destinationCountry,
+              ...(destinationPostal ? { postal_code: destinationPostal } : {}),
+            },
             available: true,
           },
         })
@@ -378,7 +420,22 @@ export async function GET(request: NextRequest) {
     if (sources.includes('shopify')) {
       const result = shopifyResult as PromiseSettledResult<Awaited<ReturnType<typeof searchShopifyProducts>>>;
       if (result.status === 'fulfilled' && result.value) {
-        const products = convertShopifyToUnified(result.value.products || []);
+        const filtered = (result.value.products || []).filter((product) => {
+          const variant = product.variants?.[0];
+          const seller = variant?.seller;
+          const productUrl = variant?.url ?? product.url;
+          if (
+            isCrossBorderMarketplaceHost(seller?.domain, destinationCountry) ||
+            isCrossBorderMarketplaceHost(productUrl, destinationCountry)
+          ) {
+            return false;
+          }
+          const origin =
+            countryFromHost(productUrl) ??
+            countryFromHost(seller?.domain ?? seller?.url ?? seller?.name);
+          return !origin || origin === destinationCountry;
+        });
+        const products = convertShopifyToUnified(filtered);
         unifiedProducts.push(...products);
         sources_.shopify = { count: products.length };
       } else {

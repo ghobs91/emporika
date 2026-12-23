@@ -679,10 +679,24 @@ export default function ProductModal({ product, isOpen, onClose }: ProductModalP
                     </div>
                   )}
                   
-                  {product.shipping.twoDay && (
+                  {product.shipping.label && (
+                    <div className="flex items-center gap-2 bg-blue-50 dark:bg-blue-900/20 text-blue-700 dark:text-blue-400 px-3 py-2 rounded-lg text-sm font-medium">
+                      <Zap size={16} />
+                      <span>{product.shipping.label}</span>
+                    </div>
+                  )}
+
+                  {product.shipping.twoDay && !product.shipping.label && (
                     <div className="flex items-center gap-2 bg-blue-50 dark:bg-blue-900/20 text-blue-700 dark:text-blue-400 px-3 py-2 rounded-lg text-sm font-medium">
                       <Zap size={16} />
                       <span>2-Day Delivery</span>
+                    </div>
+                  )}
+
+                  {product.shipping.originCountry && (
+                    <div className="flex items-center gap-2 bg-gray-50 dark:bg-gray-800 text-gray-600 dark:text-gray-300 px-3 py-2 rounded-lg text-sm">
+                      <Truck size={16} />
+                      <span>Ships from {product.shipping.originCountry}</span>
                     </div>
                   )}
                   

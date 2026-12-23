@@ -127,7 +127,12 @@ export default function EmporikaApp() {
   const [providerStatus, setProviderStatus] = useState<ProviderStatus[]>([]);
 
   const [selectedProduct, setSelectedProduct] = useState<UnifiedProduct | null>(null);
-  const { storeInfo } = useTargetStore();
+  const { storeInfo, location } = useTargetStore();
+  const destinationPostal = location?.postalCode ?? storeInfo?.zip;
+  const destination = {
+    country: location?.country ?? 'US',
+    ...(destinationPostal ? { postalCode: destinationPostal } : {}),
+  };
   const {
     state: aiState,
     search: aiSearch,
@@ -212,10 +217,6 @@ export default function EmporikaApp() {
     // ── Intelligent search (POST /api/search) ──
     if (aiState.aiEnabled) {
       console.log('[AI Search] Firing POST /api/search for:', query);
-      const destination = {
-        country: 'US',
-        ...(storeInfo?.zip ? { postalCode: storeInfo.zip } : {}),
-      };
       // A store's shelf is not something a fetched page can be filtered into
       // (the catalog answers "coffee table" from its popularity model, not by
       // relevance), so it arrives separately — see the supplement effect
@@ -240,6 +241,10 @@ export default function EmporikaApp() {
       }
       if (storeInfo?.zip) {
         params.append('targetZip', storeInfo.zip);
+      }
+      params.append('country', destination.country);
+      if (destinationPostal) {
+        params.append('postalCode', destinationPostal);
       }
       
       const response = await fetch(`/api/search?${params.toString()}`);
@@ -472,10 +477,6 @@ export default function EmporikaApp() {
       'replace'
     );
     if (aiState.aiEnabled && searchQuery) {
-      const destination = {
-        country: 'US',
-        ...(storeInfo?.zip ? { postalCode: storeInfo.zip } : {}),
-      };
       aiSearch(searchQuery, undefined, selectedSources, destination, SORT_TO_SEARCH_SORT[next]).catch((err) => {
         console.error('AI re-sort failed:', err);
       });
@@ -647,6 +648,7 @@ export default function EmporikaApp() {
           try {
             const ranked = await fetchStoreResults(searchQuery, store, {
               signal: controller.signal,
+              destination,
             });
             // Only that store's own rows: the catalog blends storefronts even
             // for a scoped question, and a row from another store would inflate

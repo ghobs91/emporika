@@ -38,6 +38,7 @@ import { normalizeProviderResults } from './normalize';
 import { resolveEntities } from './entity-resolution';
 import { computeOfferComparability } from './offer-normalize';
 import { applyHardFilters } from './filter';
+import { normalizeCountryCode } from './shipping';
 import { rankProducts, toWireResults } from './ranker';
 import { createTelemetry } from './telemetry';
 import { buildSearchCacheKey, defaultSearchCache } from './cache';
@@ -121,6 +122,23 @@ function prepareSearch(
     plannerSource = 'none';
   }
   timing.planning = Math.round(performance.now() - planStart);
+
+  // The destination travels in the request, not in the model-generated plan.
+  // Pin it onto the hard filters so both provider queries (Shopify's
+  // `ships_to`/`ships_from`) and the origin check in `applyHardFilters` see
+  // the same locality.
+  if (request.destination) {
+    const country =
+      normalizeCountryCode(request.destination.country) ??
+      request.destination.country.toUpperCase();
+    plan = {
+      ...plan,
+      hardFilters: {
+        ...plan.hardFilters,
+        shipsTo: { ...request.destination, country },
+      },
+    };
+  }
 
   if (
     plan.clarification?.required &&

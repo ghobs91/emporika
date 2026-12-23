@@ -16,6 +16,7 @@ import type {
   SearchPlan,
   ShopperPreferences,
 } from './types';
+import { normalizeCountryCode } from './shipping';
 
 export type FilterStrictness = 'strict' | 'balanced';
 
@@ -138,6 +139,32 @@ export function applyHardFilters(
   // ── Destination filter (country) ─────────────────────────────────────
 
   if (filters.shipsTo?.country) {
+    const destinationCountry =
+      normalizeCountryCode(filters.shipsTo.country) ??
+      filters.shipsTo.country.toUpperCase();
+
+    // Locality is an origin check, not just a "ships worldwide" flag. A
+    // merchant whose listing states (or whose seller host places) its origin
+    // abroad cannot satisfy a shopper asking for local delivery, even if it
+    // offers international shipping. Drop only when every offer's origin is
+    // known and none matches the destination — an unknown origin is not proof
+    // of foreignness.
+    const origins = product.offers.map((offer) =>
+      normalizeCountryCode(offer.fulfillment?.originCountry)
+    );
+    const knownOrigins = origins.filter((country): country is string => Boolean(country));
+    if (
+      product.offers.length > 0 &&
+      knownOrigins.length === product.offers.length &&
+      knownOrigins.every((country) => country !== destinationCountry)
+    ) {
+      const found = [...new Set(knownOrigins)].join(', ');
+      return {
+        passed: false,
+        reason: `Ships from ${found}, not ${destinationCountry}`,
+      };
+    }
+
     // We can only verify this if provider supports destination filtering
     // For now, keep if unknown; strict mode would drop
     const hasVerifiedShipping = product.offers.some(

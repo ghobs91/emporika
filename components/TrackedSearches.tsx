@@ -27,6 +27,7 @@ import EditTrackedSearchDialog from '@/components/EditTrackedSearchDialog';
 import { useTrackedSearches } from '@/hooks/useTrackedSearches';
 import { useRegisterRefresh } from '@/hooks/useRegisterRefresh';
 import { relativeTime } from '@/lib/sale-label';
+import { getCachedUserLocation } from '@/lib/geolocation';
 import {
   isStale,
   newMatchIds,
@@ -138,6 +139,9 @@ export function TrackedSearchRail({ search, onSelect }: RailProps) {
         numItems,
       });
       if (entry.sources.length > 0) params.set('sources', entry.sources.join(','));
+      const locality = getCachedUserLocation();
+      if (locality?.country) params.set('country', locality.country);
+      if (locality?.postalCode) params.set('postalCode', locality.postalCode);
       const response = await fetch(`/api/search?${params.toString()}`, {
         cache: 'no-store',
       });

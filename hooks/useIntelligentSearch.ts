@@ -641,7 +641,11 @@ export function useIntelligentSearch() {
     async (
       query: string,
       store: string,
-      options?: { sort?: SearchSort; signal?: AbortSignal }
+      options?: {
+        sort?: SearchSort;
+        signal?: AbortSignal;
+        destination?: { country: string; postalCode?: string };
+      }
     ): Promise<RankedProduct[]> => {
       const response = await fetch('/api/search', {
         method: 'POST',
@@ -649,6 +653,7 @@ export function useIntelligentSearch() {
         body: JSON.stringify({
           query,
           sort: options?.sort,
+          ...(options?.destination ? { destination: options.destination } : {}),
           preferences: { includedProviders: ['shopify'], maxResults: STORE_RESULT_LIMIT },
           merchantScope: [store],
         }),

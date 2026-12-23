@@ -112,6 +112,11 @@ export default function ProductResultCard({ ranked, rank }: ProductResultCardPro
                 {bestOffer.offer.availability === 'in_stock' && (
                   <span className="text-xs text-green-600 dark:text-green-400">In stock</span>
                 )}
+                {bestOffer.offer.fulfillment?.shippingEstimate && (
+                  <span className="text-xs text-blue-600 dark:text-blue-400">
+                    {bestOffer.offer.fulfillment.shippingEstimate}
+                  </span>
+                )}
                 {bestOffer.offer.fulfillment?.shippingCost !== undefined && (
                   <span className={`text-xs ${bestOffer.offer.fulfillment.shippingCost.amount === 0 ? 'text-green-600 dark:text-green-400' : 'text-gray-500 dark:text-gray-400'}`}>
                     {bestOffer.offer.fulfillment.shippingCost.amount === 0

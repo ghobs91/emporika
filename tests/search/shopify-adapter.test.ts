@@ -207,6 +207,72 @@ describe('shopify adapter variant variants', () => {
   });
 });
 
+describe('shopify adapter shipping locality', () => {
+  beforeEach(() => {
+    mocks.searchShopifyWithExternalMerchants.mockReset();
+  });
+
+  const product = (url: string, description?: string) => ({
+    ...listing({ id: url, title: 'Table lamp', amount: 4500, currency: 'USD' }),
+    description: description ? { plain: description } : undefined,
+    variants: [
+      {
+        ...listing({ id: url, title: 'Table lamp', amount: 4500, currency: 'USD' }).variants[0],
+        url,
+      },
+    ],
+  });
+
+  it('drops storefronts whose host places them abroad for this destination', async () => {
+    mocks.searchShopifyWithExternalMerchants.mockResolvedValue({
+      products: [
+        product('https://shop.example.co.in/products/lamp'),
+        product('https://indonesian.alibaba.com/products/lamp'),
+        product('https://shop.example/products/lamp'),
+      ],
+    });
+
+    const result = await search();
+    expect(result.products.map(p => p.productUrl)).toEqual([
+      'https://shop.example/products/lamp',
+    ]);
+  });
+
+  it('reads origin and delivery speed from the merchant storefront and copy', async () => {
+    mocks.searchShopifyWithExternalMerchants.mockResolvedValue({
+      products: [
+        product(
+          'https://shop.example.co.in/products/lamp',
+          '<p>Free shipping. Ships in 4&ndash;7 business days.</p>'
+        ),
+      ],
+    });
+
+    const result = await getProvider('shopify').search({
+      requestId: 'req-in',
+      query: 'table lamp',
+      destination: { country: 'IN' },
+      resultLimit: 50,
+    });
+    expect(result.products[0].fulfillment).toMatchObject({
+      originCountry: 'IN',
+      shippingEstimate: 'Ships in 4–7 business days.',
+      shippingMinDays: 4,
+      shippingMaxDays: 7,
+      shippingCost: { amount: 0, currency: 'USD' },
+    });
+  });
+
+  it('does not call conditional free shipping free', async () => {
+    mocks.searchShopifyWithExternalMerchants.mockResolvedValue({
+      products: [product('https://shop.example/products/lamp', 'Free shipping on orders over $100.')],
+    });
+
+    const result = await search();
+    expect(result.products[0].fulfillment?.shippingCost).toBeUndefined();
+  });
+});
+
 // ── Store narrowing ────────────────────────────────────────────────────
 //
 // The Stores filter used to be a pure client-side narrow, which meant it could

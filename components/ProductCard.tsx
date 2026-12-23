@@ -126,6 +126,21 @@ export default function ProductCard({ product, rank, ranked, onClick, hideFeedba
     e.stopPropagation();
   };
 
+  // Classically-ranked results carry the retailer's flags (`twoDay`, `speed`,
+  // free shipping) rather than a prose label. Render the same evidence the
+  // ranker scored so the card never silently drops a shipping signal.
+  const shippingLabel =
+    product.shipping?.label ??
+    (product.shipping?.twoDay
+      ? '2-day shipping'
+      : product.shipping?.twoThreeDay
+        ? '2-3 day shipping'
+        : product.shipping?.speed);
+  const shippingFree =
+    product.freeShipping ||
+    product.shipping?.freeShipping ||
+    product.shippingCost === 0;
+
   return (
     <div
       className="group flex min-w-0 cursor-pointer flex-col rounded-2xl border border-gray-200 bg-white p-2 transition-colors hover:border-gray-300 dark:border-gray-800 dark:bg-[#242424] dark:hover:border-gray-700"
@@ -325,6 +340,33 @@ export default function ProductCard({ product, rank, ranked, onClick, hideFeedba
             </span>
           )}
         </div>
+
+        {/* Merchant-stated shipping speed / cost, when the result carries one.
+            The ranker already scores this; showing it lets a shopper see why a
+            two-day listing leads a slow one before opening the modal. */}
+        {(shippingLabel || shippingFree || product.shippingCost !== undefined) && (
+          <div
+            className="flex flex-wrap items-center gap-1 text-[11px]"
+            data-shipping-speed=""
+          >
+            {shippingLabel && (
+              <span className="text-blue-600 dark:text-blue-400">
+                {shippingLabel}
+              </span>
+            )}
+            {shippingFree &&
+              !shippingLabel?.toLowerCase().includes('free shipping') && (
+                <span className="text-green-600 dark:text-green-400">Free shipping</span>
+              )}
+            {!shippingFree &&
+              product.shippingCost !== undefined &&
+              product.shippingCost > 0 && (
+                <span className="text-gray-500 dark:text-gray-400">
+                  +${product.shippingCost.toFixed(2)} shipping
+                </span>
+              )}
+          </div>
+        )}
 
         {/* Why this ranked here. Only rendered when a learned term crosses the
             threshold AND this specific card earned it, so quiet cards stay

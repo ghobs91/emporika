@@ -190,10 +190,16 @@ export function matchesProductFilters(
     if (!product.freeShipping && !product.shipping?.freeShipping) return false;
   }
   if (filters.shippingSpeed === 'twoDay') {
-    if (!product.shipping?.twoDay) return false;
+    const fast =
+      product.shipping?.twoDay === true ||
+      (product.shipping?.maxDays !== undefined && product.shipping.maxDays <= 2);
+    if (!fast) return false;
   }
   if (filters.shippingSpeed === 'twoThreeDay') {
-    if (!product.shipping?.twoThreeDay) return false;
+    const fast =
+      product.shipping?.twoThreeDay === true ||
+      (product.shipping?.maxDays !== undefined && product.shipping.maxDays <= 3);
+    if (!fast) return false;
   }
   return true;
 }
@@ -238,8 +244,16 @@ export function getFilterCounts(products: UnifiedProduct[]) {
     availableOnline: products.filter((p) => p.availableOnline !== false).length,
     hasReviews: products.filter((p) => p.reviewCount && p.reviewCount > 0)
       .length,
-    twoDay: products.filter((p) => p.shipping?.twoDay).length,
-    twoThreeDay: products.filter((p) => p.shipping?.twoThreeDay).length,
+    twoDay: products.filter(
+      (p) =>
+        p.shipping?.twoDay === true ||
+        (p.shipping?.maxDays !== undefined && p.shipping.maxDays <= 2)
+    ).length,
+    twoThreeDay: products.filter(
+      (p) =>
+        p.shipping?.twoThreeDay === true ||
+        (p.shipping?.maxDays !== undefined && p.shipping.maxDays <= 3)
+    ).length,
   };
 }
 

@@ -135,6 +135,11 @@ export interface ProviderProductCandidate {
   fulfillment?: {
     shippingSupported?: boolean;
     shippingEstimate?: string;
+    /** Merchant-stated delivery window in days, when the provider exposes one. */
+    shippingMinDays?: number;
+    shippingMaxDays?: number;
+    /** Country the item ships from (ISO alpha-2), when the merchant states it. */
+    originCountry?: string;
     /** Cheapest known shipping option in major units (0 = free). Absent when the provider reports no usable rate. */
     shippingCost?: Money;
     pickupSupported?: boolean;
@@ -356,6 +361,11 @@ export interface NormalizedOffer {
   fulfillment?: {
     shippingSupported?: boolean;
     shippingEstimate?: string;
+    /** Merchant-stated delivery window in days, when the provider exposes one. */
+    shippingMinDays?: number;
+    shippingMaxDays?: number;
+    /** Country the item ships from (ISO alpha-2), when the merchant states it. */
+    originCountry?: string;
     /** Cheapest known shipping option in major units (0 = free). Absent when the provider reports no usable rate. */
     shippingCost?: Money;
     pickupSupported?: boolean;

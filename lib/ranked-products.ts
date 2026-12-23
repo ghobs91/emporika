@@ -1,5 +1,6 @@
 import type { RankedProduct } from '@/search/types';
 import { decodeHtmlEntities } from '@/search/attributes';
+import { formatShippingDays, shippingDaysForFulfillment } from '@/search/shipping';
 import type { RetailerSource, UnifiedProduct } from '@/types/unified';
 import {
   isExternalShopifySellerId,
@@ -115,6 +116,23 @@ export function rankedProductToUnified(ranked: RankedProduct): UnifiedProduct {
   const price = best?.price?.amount;
   const listPrice = best?.listPrice?.amount;
   const shippingCost = best?.fulfillment?.shippingCost?.amount;
+  const fulfillment = best?.fulfillment;
+  const shippingDays = fulfillment ? shippingDaysForFulfillment(fulfillment) : undefined;
+  const shippingLabel =
+    fulfillment?.shippingEstimate ??
+    (shippingDays ? formatShippingDays(shippingDays) : undefined);
+  const shipping = fulfillment
+    ? {
+        freeShipping: shippingCost === 0 ? true : undefined,
+        twoDay: shippingDays ? shippingDays.maxDays <= 2 : undefined,
+        twoThreeDay: shippingDays ? shippingDays.maxDays <= 3 : undefined,
+        speed: shippingLabel,
+        label: shippingLabel,
+        minDays: shippingDays?.minDays,
+        maxDays: shippingDays?.maxDays,
+        originCountry: fulfillment.originCountry,
+      }
+    : undefined;
   const availability = best?.availability;
   const condition =
     best && best.condition !== 'unknown' ? best.condition : undefined;
@@ -171,6 +189,8 @@ export function rankedProductToUnified(ranked: RankedProduct): UnifiedProduct {
     attributes: ranked.product.attributes,
     features: ranked.product.features,
     freeShipping: shippingCost === 0 ? true : undefined,
+    shippingCost,
+    shipping,
     availableOnline:
       availability === 'out_of_stock'
         ? false

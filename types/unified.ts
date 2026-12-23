@@ -107,6 +107,13 @@ export interface ShippingInfo {
   twoDay?: boolean; // Walmart 2-day eligible
   twoThreeDay?: boolean; // Walmart 2-3 day shipping available
   speed?: string; // e.g., "Standard", "Expedited", "Express" from Best Buy levels
+  /** Seller-stated delivery window in days, when known. */
+  minDays?: number;
+  maxDays?: number;
+  /** Merchant's own shipping wording, e.g. "2-day shipping" or "Arrives in 3-5 days". */
+  label?: string;
+  /** Country the item ships from (ISO alpha-2), when stated. */
+  originCountry?: string;
   levels?: Array<{
     name: string; // e.g., "Standard", "Expedited", "Express"
     price: number;
