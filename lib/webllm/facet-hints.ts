@@ -5,8 +5,16 @@
 // colors/sizes are exact values mined from those payloads. Copying the hint
 // straight into a filter (e.g. brands:["Nespresso Vertuo"]) empties the grid
 // because no product is branded that exact phrase. This module maps each hint
-// to the facet values the results actually offer, so the matching options are
-// switched on in the sidebar instead of guessed.
+// — and the shopper's own query — to the facet values the results actually
+// offer, so only matching options are switched on in the sidebar instead of
+// guessed.
+//
+// Feature matching is deliberately one-directional: a facet is selected only
+// when the whole facet label appears as a phrase inside the hint/query ("Two-
+// stage" in "two stage electric snowblower"), never because one query word
+// happens to occur inside a longer facet ("Electric start"). The latter is how
+// a query for an electric snowblower ended up highlighting gas machines with
+// electric starters, and hundreds of pasted title fragments filled the chips.
 
 import type { ProductFilters } from '@/lib/filters';
 import {
@@ -55,6 +63,42 @@ function tokens(value: string): string[] {
   return normalized ? normalized.split(' ') : [];
 }
 
+const NUMBER_WORDS: Record<string, string> = {
+  one: '1', two: '2', three: '3', four: '4', five: '5',
+  six: '6', seven: '7', eight: '8', nine: '9', ten: '10',
+};
+
+/** Tokens with number words folded to digits ("two-stage" == "2-stage"). */
+function facetTokens(value: string): string[] {
+  return tokens(value).map((token) => NUMBER_WORDS[token] ?? token);
+}
+
+function tokenEquals(a: string, b: string): boolean {
+  if (a === b) return true;
+  // Singular/plural only: "snowblowers" == "snowblower". Deliberately not a
+  // general prefix match, so "snow" does not equal "snowblower" and a query
+  // does not select an unrelated composite facet such as "Electric Snow".
+  const strip = (value: string) =>
+    value.length > 3 && value.endsWith('s') ? value.slice(0, -1) : value;
+  return strip(a) === strip(b);
+}
+
+/** Exact phrase match used when reading facets straight from the query. */
+function containsExactPhrase(haystack: string[], needle: string[]): boolean {
+  if (needle.length === 0 || needle.length > haystack.length) return false;
+  for (let start = 0; start <= haystack.length - needle.length; start++) {
+    let matched = true;
+    for (let offset = 0; offset < needle.length; offset++) {
+      if (!tokenEquals(needle[offset], haystack[start + offset])) {
+        matched = false;
+        break;
+      }
+    }
+    if (matched) return true;
+  }
+  return false;
+}
+
 /** Token equality with a conservative prefix rule ("decaf" → "Decaffeinato"). */
 function tokenMatches(hint: string, candidate: string): boolean {
   if (hint === candidate) return true;
@@ -92,11 +136,15 @@ function matchBrandHint(hint: string, brandFacets: string[]): string[] {
 }
 
 function matchFeatureHint(hint: string, featureFacets: string[]): string[] {
-  const hintTokens = tokens(hint);
+  const hintTokens = facetTokens(hint);
   if (hintTokens.length === 0) return [];
-  return featureFacets.filter((feature) =>
-    phraseMatchesTokens(hintTokens, tokens(feature))
-  );
+  return featureFacets.filter((feature) => {
+    const featureTokens = facetTokens(feature);
+    return (
+      featureTokens.length > 0 &&
+      containsExactPhrase(hintTokens, featureTokens)
+    );
+  });
 }
 
 /** Match colour tokens inside composite variants such as "Black/White". */
@@ -237,15 +285,29 @@ export function facetHintsFromArguments(
  */
 export function resolveFacetHints(
   products: UnifiedProduct[],
-  hints: FacetHints
+  hints: FacetHints,
+  query?: string
 ): ResolvedFacetFilters {
   const resolved: ResolvedFacetFilters = {};
   if (!products.length) return resolved;
 
-  const brandFacets = getBrandFacets(products).map((facet) => facet.value);
-  const brands = urlSafe(
-    unique((hints.brands ?? []).flatMap((hint) => matchBrandHint(hint, brandFacets)))
+  // A facet present on every result cannot narrow anything; selecting it would
+  // only add a redundant pill. Facets that do split the set are the honest
+  // filters the shopper can act on.
+  const narrowing = <T extends { value: string; count: number }>(facets: T[]): T[] =>
+    facets.filter((facet) => facet.count > 0 && facet.count < products.length);
+  const queryTokens = query ? facetTokens(query) : [];
+
+  const brandFacets = narrowing(getBrandFacets(products)).map((facet) => facet.value);
+  const matchedBrands = new Set<string>(
+    (hints.brands ?? []).flatMap((hint) => matchBrandHint(hint, brandFacets))
   );
+  if (queryTokens.length) {
+    for (const brand of brandFacets) {
+      if (containsExactPhrase(queryTokens, facetTokens(brand))) matchedBrands.add(brand);
+    }
+  }
+  const brands = urlSafe(brandFacets.filter((brand) => matchedBrands.has(brand)));
   if (brands.length) resolved.brands = brands;
 
   const specRangeHints: SpecRangeHint[] = [];
@@ -256,11 +318,20 @@ export function resolveFacetHints(
     else featureHints.push(hint);
   }
 
-  const featureFacets = getFeatureFacets(products).map((facet) => facet.value);
+  const featureFacets = narrowing(getFeatureFacets(products)).map((facet) => facet.value);
+  const matchedFeatures = new Set<string>(
+    featureHints.flatMap((hint) => matchFeatureHint(hint, featureFacets))
+  );
+  if (queryTokens.length) {
+    for (const feature of featureFacets) {
+      const featureTokens = facetTokens(feature);
+      if (featureTokens.length > 0 && containsExactPhrase(queryTokens, featureTokens)) {
+        matchedFeatures.add(feature);
+      }
+    }
+  }
   const features = urlSafe(
-    unique(
-      featureHints.flatMap((hint) => matchFeatureHint(hint, featureFacets))
-    )
+    featureFacets.filter((feature) => matchedFeatures.has(feature))
   );
   if (features.length) resolved.features = features;
 
@@ -313,17 +384,24 @@ export function resolveFacetHints(
     if (Object.keys(specRanges).length) resolved.specRanges = specRanges;
   }
 
-  if (hints.color) {
-    const colors = urlSafe(
-      unique(
-        matchColorHint(
-          hints.color,
-          getColorFacets(products).map((facet) => facet.value)
+  const colorFacets = narrowing(getColorFacets(products)).map((facet) => facet.value);
+  const matchedColors = new Set<string>(
+    hints.color ? matchColorHint(hints.color, colorFacets) : []
+  );
+  if (queryTokens.length) {
+    for (const color of colorFacets) {
+      const colorTokens = facetTokens(color);
+      if (
+        colorTokens.some((colorToken) =>
+          queryTokens.some((queryToken) => tokenEquals(queryToken, colorToken))
         )
-      )
-    );
-    if (colors.length) resolved.colors = colors;
+      ) {
+        matchedColors.add(color);
+      }
+    }
   }
+  const colors = urlSafe(colorFacets.filter((color) => matchedColors.has(color)));
+  if (colors.length) resolved.colors = colors;
 
   if (hints.size) {
     const sizes = urlSafe(

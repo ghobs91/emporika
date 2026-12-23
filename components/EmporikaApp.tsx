@@ -552,18 +552,14 @@ export default function EmporikaApp() {
     const hints = parsed.tool === 'plan_shopping_search'
       ? shoppingPlanToFacetHints(parsed.arguments as unknown as ShoppingSearchPlan)
       : facetHintsFromArguments(parsed.arguments);
-    if (
-      !hints.brands?.length &&
-      !hints.requiredFeatures?.length &&
-      !hints.color &&
-      !hints.size
-    ) {
-      return;
-    }
     const hintKey = `${searchKey}|${JSON.stringify(hints)}`;
     if (appliedFacetHintsKey.current === hintKey) return;
 
-    const resolved = resolveFacetHints(filterFacetProducts, hints);
+    // The shopper's own query participates in facet selection alongside the
+    // model's hints: a facet is chosen only when its whole concise label
+    // appears in the query/hints, never because one query word occurs inside a
+    // long title fragment.
+    const resolved = resolveFacetHints(filterFacetProducts, hints, parsed.query);
     if (
       !resolved.brands?.length &&
       !resolved.features?.length &&

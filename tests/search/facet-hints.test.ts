@@ -61,18 +61,65 @@ describe('resolveFacetHints', () => {
     expect(resolved.brands).toEqual(['Nespresso']);
   });
 
-  it('matches a feature qualifier against every decaf feature option', () => {
+  it('matches only a feature whose label fits inside the hint', () => {
     const resolved = resolveFacetHints(products, {
       requiredFeatures: ['decaf'],
     });
-    expect(resolved.features).toHaveLength(3);
-    expect(resolved.features).toEqual(
-      expect.arrayContaining([
-        'Decaffeinated for a smooth finish',
-        'Decaf',
-        'Full-bodied decaf coffee',
-      ])
+    // A feature tag must not be selected just because one hint word occurs
+    // inside it; only the feature whose whole label is the hint matches.
+    expect(resolved.features).toEqual(['Decaf']);
+  });
+
+  it('picks concise discovered filters from the query without selecting gas/start lookalikes', () => {
+    const snowblowers = [
+      makeProduct({
+        id: 'gas',
+        name: 'Gas Two-Stage Snowblower',
+        features: [
+          'Two-stage',
+          'Electric start',
+          '212cc engine',
+          'Two-stage snow blower for efficient clearing',
+        ],
+      }),
+      makeProduct({
+        id: 'electric',
+        name: 'Electric Two-Stage Snowblower',
+        features: ['Two-stage', 'Electric'],
+      }),
+      makeProduct({
+        id: 'single',
+        name: 'Electric Single-Stage Snowblower',
+        features: ['Single-stage', 'Electric'],
+      }),
+      makeProduct({
+        id: 'battery',
+        name: 'Battery Two-Stage Snowblower',
+        features: ['Two-stage', '56V'],
+      }),
+    ];
+    const resolved = resolveFacetHints(
+      snowblowers,
+      { requiredFeatures: ['two stage', 'electric'] },
+      'two stage electric snowblower'
     );
+    expect(resolved.features).toEqual(['Two-stage', 'Electric']);
+  });
+
+  it('does not match a composite facet by prefix', () => {
+    const productsWithComposite = [
+      makeProduct({ id: 'e1', features: ['Electric'] }),
+      makeProduct({ id: 'e2', features: ['Electric', 'Electric Snow'] }),
+      makeProduct({ id: 't1', features: ['Two-stage', 'Electric Snow'] }),
+    ];
+    const resolved = resolveFacetHints(
+      productsWithComposite,
+      { requiredFeatures: ['two stage', 'electric'] },
+      'two stage electric snowblower'
+    );
+    // "Electric Snow" does not fit the query word "snowblower" (no prefix
+    // matching), while the exact facets "Electric" and "Two-stage" do.
+    expect(resolved.features).toEqual(['Electric', 'Two-stage']);
   });
 
   it('matches composite colours and exact sizes', () => {

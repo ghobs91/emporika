@@ -157,8 +157,13 @@ export function matchesProductFilters(
   // Features are mined per product, so a product whose payload never states a
   // feature cannot satisfy a feature filter — same rule as brand/condition.
   if (filters.features?.length) {
-    const tags = product.features ?? [];
-    if (!filters.features.some((feature) => tags.includes(feature))) return false;
+    // The feature checkboxes are alternatives within one facet group, as the
+    // sidebar's checkboxes have always been. Tags are compared by their
+    // normalized form so "Two-stage" also matches "2 Stage" / "2-Stage".
+    const tags = new Set((product.features ?? []).map(normalizeFeatureTag));
+    if (!filters.features.some((feature) => tags.has(normalizeFeatureTag(feature)))) {
+      return false;
+    }
   }
   if (filters.merchants?.length) {
     const labels = productMerchants(product).map((merchant) => merchant.name);
@@ -460,25 +465,72 @@ export function getMerchantFacets(products: UnifiedProduct[]): MerchantFacet[] {
   );
 }
 
+const FEATURE_NUMBER_WORDS: Record<string, string> = {
+  one: '1', two: '2', three: '3', four: '4', five: '5',
+  six: '6', seven: '7', eight: '8', nine: '9', ten: '10',
+};
+
+function featureTokens(value: string): string[] {
+  return value
+    .trim()
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean)
+    .map((token) => FEATURE_NUMBER_WORDS[token] ?? token);
+}
+
+/**
+ * Canonical identity of a mined feature tag: case, punctuation and number words
+ * are folded ("Two-stage" == "2 Stage" == "2-Stage") so the same property is
+ * not shown as three sparse pills or required in three different spellings.
+ */
+export function normalizeFeatureTag(value: string): string {
+  return featureTokens(value).join(' ');
+}
+
+/**
+ * A feature tag is usable as a facet only when it reads like a property rather
+ * than a pasted title or sentence. Retailer payloads occasionally leak whole
+ * product titles into `features` ("Ariens Deluxe 24-in Two-stage Self-propelled
+ * Gas Snow Blower"); offering those as filters produces hundreds of one-off
+ * white pills that match a single product. Four words / 48 characters keeps
+ * genuine labels ("Self-Emptying", "Two-stage", "20,000 Pa") and drops prose.
+ */
+export function isConciseFeatureFacet(value: string): boolean {
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > 48) return false;
+  const tokens = featureTokens(trimmed);
+  return tokens.length > 0 && tokens.length <= 4;
+}
+
 /**
  * Feature facets discovered in the result set, most common first. A feature
  * appears only because the payload of some result stated it, so the filter list
- * grows and shrinks with the query.
+ * grows and shrinks with the query. Equivalent spellings are coalesced under
+ * the most frequent spelling, with their counts summed.
  */
 export function getFeatureFacets(products: UnifiedProduct[]): FacetValue[] {
-  const counts = new Map<string, number>();
+  const groups = new Map<string, { total: number; spellings: Map<string, number> }>();
   for (const product of products) {
     const seen = new Set<string>();
     for (const feature of product.features ?? []) {
       const value = feature.trim();
-      if (!value || seen.has(value)) continue;
-      seen.add(value);
-      counts.set(value, (counts.get(value) ?? 0) + 1);
+      if (!value || !isConciseFeatureFacet(value)) continue;
+      const key = normalizeFeatureTag(value);
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      const group = groups.get(key) ?? { total: 0, spellings: new Map<string, number>() };
+      group.total += 1;
+      group.spellings.set(value, (group.spellings.get(value) ?? 0) + 1);
+      groups.set(key, group);
     }
   }
-  return Array.from(counts, ([value, count]) => ({ value, count })).sort(
-    (a, b) => b.count - a.count || a.value.localeCompare(b.value)
-  );
+  return Array.from(groups.values(), (group) => {
+    const [value] = Array.from(group.spellings.entries()).sort(
+      (a, b) => b[1] - a[1] || a[0].localeCompare(b[0])
+    )[0];
+    return { value, count: group.total };
+  }).sort((a, b) => b.count - a.count || a.value.localeCompare(b.value));
 }
 
 /** Condition facets present in the result set, most common first. */

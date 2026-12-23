@@ -142,6 +142,33 @@ describe('feature facets', () => {
     ]);
   });
 
+  it('normalizes equivalent feature spellings and treats selected features as alternatives', () => {
+    const staged = [
+      makeProduct({ id: 'a', features: ['Two-stage', 'Self-Emptying'] }),
+      makeProduct({ id: 'b', features: ['2-Stage'] }),
+      makeProduct({ id: 'c', features: ['Electric'] }),
+    ];
+    expect(
+      applyProductFilters(staged, {
+        features: ['2 Stage', 'Self-Emptying'],
+      }).map((p) => p.id)
+    ).toEqual(['a', 'b']);
+  });
+
+  it('offers only concise feature labels as facets, not pasted product titles', () => {
+    const noisy = [
+      makeProduct({
+        id: 'a',
+        features: [
+          'Two-stage',
+          'Ariens Deluxe 24-in Two-stage Self-propelled Gas Snow Blower',
+          'Two-stage snow blower for efficient clearing',
+        ],
+      }),
+    ];
+    expect(getFeatureFacets(noisy)).toEqual([{ value: 'Two-stage', count: 1 }]);
+  });
+
   it('counts the feature filter as active', () => {
     expect(countActiveFilters({ features: ['Roller Mop'] })).toBe(1);
   });
