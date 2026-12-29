@@ -1,12 +1,12 @@
 {
   "version": 1,
-  "updatedAt": "2026-12-21T15:11:21.330Z",
+  "updatedAt": "2026-12-28T16:33:24.838Z",
   "methodology": {
     "sources": "public RSS/Atom feeds from lifestyle, style, tech and food publications",
     "extraction": "noun-phrase frequency over headlines, restricted to a product-noun lexicon",
     "attribution": "explicit demographic language when present, otherwise the publication’s default cohorts (a feed prior, not a measurement)",
-    "cohortsWithExplicitAttribution": 7,
-    "cohortsWithFeedPrior": 55,
+    "cohortsWithExplicitAttribution": 8,
+    "cohortsWithFeedPrior": 65,
     "minScore": 1,
     "maxTermsPerBucket": 14
   },
@@ -16,10 +16,10 @@
       "label": "Vogue",
       "url": "https://www.vogue.com/feed/rss",
       "status": "ok",
-      "items": 28,
-      "headlinesUsed": 28,
+      "items": 30,
+      "headlinesUsed": 30,
       "httpStatus": 200,
-      "durationMs": 130
+      "durationMs": 144
     },
     {
       "id": "gq",
@@ -29,7 +29,7 @@
       "items": 30,
       "headlinesUsed": 30,
       "httpStatus": 200,
-      "durationMs": 73
+      "durationMs": 65
     },
     {
       "id": "allure",
@@ -39,7 +39,7 @@
       "items": 30,
       "headlinesUsed": 30,
       "httpStatus": 200,
-      "durationMs": 477
+      "durationMs": 83
     },
     {
       "id": "bon-appetit",
@@ -49,7 +49,7 @@
       "items": 30,
       "headlinesUsed": 30,
       "httpStatus": 200,
-      "durationMs": 122
+      "durationMs": 57
     },
     {
       "id": "apartment-therapy",
@@ -59,7 +59,7 @@
       "items": 20,
       "headlinesUsed": 20,
       "httpStatus": 200,
-      "durationMs": 157
+      "durationMs": 134
     },
     {
       "id": "the-verge",
@@ -69,7 +69,7 @@
       "items": 10,
       "headlinesUsed": 10,
       "httpStatus": 200,
-      "durationMs": 95
+      "durationMs": 74
     },
     {
       "id": "engadget",
@@ -79,7 +79,7 @@
       "items": 20,
       "headlinesUsed": 20,
       "httpStatus": 200,
-      "durationMs": 249
+      "durationMs": 103
     },
     {
       "id": "wired",
@@ -89,7 +89,7 @@
       "items": 40,
       "headlinesUsed": 40,
       "httpStatus": 200,
-      "durationMs": 53
+      "durationMs": 77
     },
     {
       "id": "gizmodo",
@@ -99,7 +99,7 @@
       "items": 20,
       "headlinesUsed": 20,
       "httpStatus": 200,
-      "durationMs": 434
+      "durationMs": 463
     },
     {
       "id": "outside",
@@ -109,7 +109,7 @@
       "items": 10,
       "headlinesUsed": 10,
       "httpStatus": 200,
-      "durationMs": 734
+      "durationMs": 743
     },
     {
       "id": "lifehacker",
@@ -119,7 +119,7 @@
       "items": 40,
       "headlinesUsed": 40,
       "httpStatus": 200,
-      "durationMs": 311
+      "durationMs": 218
     },
     {
       "id": "teen-vogue",
@@ -129,7 +129,7 @@
       "items": 30,
       "headlinesUsed": 30,
       "httpStatus": 200,
-      "durationMs": 74
+      "durationMs": 51
     },
     {
       "id": "popular-mechanics",
@@ -139,95 +139,117 @@
       "items": 40,
       "headlinesUsed": 40,
       "httpStatus": 200,
-      "durationMs": 419
+      "durationMs": 408
     }
   ],
   "cohorts": {
+    "kids": {
+      "beauty": [
+        "mascara"
+      ]
+    },
     "men": {
       "accessories": [
-        "watch",
-        "coat",
-        "leather jacket",
-        "beanie"
-      ],
-      "home": [
-        "blanket",
-        "heater",
-        "fan"
-      ],
-      "tech": [
-        "speaker"
-      ]
-    },
-    "teens": {
-      "accessories": [
-        "dress",
-        "sneaker"
-      ],
-      "beauty": [
-        "fragrance"
-      ],
-      "home": [
-        "fan"
-      ]
-    },
-    "unisex": {
-      "accessories": [
-        "watch",
-        "jean",
         "shoe",
-        "suitcase",
-        "travel backpack"
+        "cardigan",
+        "dress",
+        "fleece",
+        "underwear",
+        "boot",
+        "jacket",
+        "shirt",
+        "sneaker",
+        "sweater",
+        "watch"
+      ],
+      "cooking": [
+        "smoker"
       ],
       "fitness": [
         "bike"
       ],
       "home": [
-        "blanket",
+        "fan"
+      ],
+      "pets": [
+        "carrier"
+      ],
+      "tech": [
+        "reader",
+        "tv"
+      ]
+    },
+    "teens": {
+      "accessories": [
+        "sneaker",
+        "shoe",
+        "boot",
+        "watch"
+      ],
+      "beauty": [
+        "perfume",
+        "fragrance"
+      ]
+    },
+    "unisex": {
+      "accessories": [
+        "watch",
+        "jacket",
+        "shoe"
+      ],
+      "cooking": [
+        "smoker"
+      ],
+      "fitness": [
+        "weight"
+      ],
+      "home": [
+        "throw",
         "copper bowl",
-        "heater",
-        "holiday table",
-        "smart glass",
         "sofa"
       ],
       "jewelry": [
         "smart ring"
       ],
-      "kids": [
-        "block"
-      ],
-      "outdoors": [
-        "stove"
+      "pets": [
+        "carrier"
       ],
       "tech": [
+        "laptop",
+        "monitor",
+        "speaker",
         "tv",
         "reader",
+        "gimbal",
+        "projector",
         "camera",
-        "earbud",
-        "laptop",
-        "speaker"
+        "microphone",
+        "tracker"
       ]
     },
     "women": {
       "accessories": [
-        "dress",
-        "sock",
-        "tote"
+        "coat",
+        "jacket",
+        "dress"
       ],
       "beauty": [
         "foundation",
         "serum",
+        "blush",
         "conditioner",
         "lipstick",
+        "mascara",
+        "moisturizer",
         "perfume",
         "shampoo",
-        "balm"
+        "polish"
+      ],
+      "home": [
+        "vintage basket"
       ],
       "outdoors": [
-        "ski"
-      ],
-      "tech": [
-        "camera"
+        "rod"
       ]
     }
   }
