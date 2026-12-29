@@ -2,7 +2,6 @@ import { UnifiedProduct, normalizeCondition, withProductAttributes } from '@/typ
 import {
   countryFromHost,
   extractShippingFromText,
-  normalizeCountryCode,
 } from '@/search/shipping';
 import {
   isExternalShopifySellerId,
@@ -375,19 +374,14 @@ async function searchExternalBrands(
   let cursor: string | undefined;
   const pageLimit = externalQuery ? EXTERNAL_SCOPED_PAGES : EXTERNAL_PAGES;
 
-  // The external catalogue is worldwide, so a US shopper's "ships_to: US"
-  // still includes India- and Indonesia-based storefronts that will ship
-  // internationally. Ask the catalogue for merchants shipping FROM the
-  // destination country as well, which is the source-side half of locality
-  // (the adapter/filter drops any merchant whose origin is still known to be
-  // elsewhere). Merchants' own Shopify storefronts are unaffected.
-  const destinationCountry = normalizeCountryCode(params.filters?.ships_to?.country);
-  const originFilter = params.filters?.ships_from?.length
-    ? params.filters.ships_from
-    : destinationCountry
-      ? [{ country: destinationCountry }]
-      : undefined;
-
+  // Do NOT turn the shopper's destination into a catalogue `ships_from`
+  // filter. The external source drops every merchant whose listings lack
+  // declared origin metadata when `ships_from` is set — measured live
+  // 2026-12-29: The Home Depot went from 40 of 400 external results to 0 for
+  // "Roof Leak Repair Sealant" (and 0 for every other query tried), taking
+  // Lowe's with it. Locality is enforced where the origin is actually
+  // known: `countryFromHost` / `isCrossBorderMarketplaceHost` in the adapter
+  // and the origin check in `applyHardFilters`.
   for (let page = 0; page < pageLimit; page += 1) {
     let response: ShopifySearchResponse | null;
     try {
@@ -395,9 +389,6 @@ async function searchExternalBrands(
         ...params,
         query: externalQuery ?? params.query,
         sources: SHOPIFY_SOURCES_EXTERNAL_ONLY,
-        filters: originFilter
-          ? { ...params.filters, ships_from: originFilter }
-          : params.filters,
         pagination: { cursor, limit: Math.min(limit, EXTERNAL_PAGE_LIMIT) },
       });
     } catch (error) {

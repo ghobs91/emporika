@@ -355,6 +355,38 @@ describe('searchShopifyWithExternalMerchants', () => {
     expect(result?.pagination.total_count).toBe(500);
   });
 
+  it('does not ask the catalogue for ships_from on the external source', async () => {
+    // The external catalogue drops merchants with no declared origin when
+    // `ships_from` is set (live: The Home Depot 40/400 → 0/400), so locality
+    // must ride on `ships_to` plus the adapter's host/origin checks instead.
+    const fetchMock = routedCatalogFetch({
+      merchants: async () =>
+        jsonRpcResponse({
+          ucp: { version: '2026-08-25' },
+          products: [shopifyProduct],
+          pagination: { has_next_page: false, total_count: 1 },
+        }),
+      external: async () =>
+        jsonRpcResponse({
+          ucp: { version: '2026-08-25' },
+          products: [externalProduct],
+          pagination: { has_next_page: false, total_count: 1 },
+        }),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    await searchShopifyWithExternalMerchants({
+      query: 'roof sealant',
+      filters: { ships_to: { country: 'US', postal_code: '10001' } },
+      pagination: { limit: 50 },
+    });
+
+    const catalogs = catalogCalls(fetchMock);
+    const external = catalogs.find((c) => c.sources?.includes('external'));
+    expect(external?.filters?.ships_to).toEqual({ country: 'US', postal_code: '10001' });
+    expect(external?.filters?.ships_from).toBeUndefined();
+  });
+
   it('de-duplicates a product that both sources return', async () => {
     const same = async () =>
       jsonRpcResponse({

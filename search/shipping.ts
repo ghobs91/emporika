@@ -9,10 +9,12 @@
  * shape — a day range when the merchant actually stated one — rather than
  * guessing a speed from the retailer's name.
  *
- * It also resolves locality. The Shopify catalogue can filter merchant origin
- * (`ships_from`) and we cross-check that with the seller's country-code TLD or
- * eBay's `itemLocation`, so a US shopper is not shown an India-based store
- * just because it will ship worldwide.
+ * It also resolves locality. A seller host's country-code TLD or eBay's
+ * `itemLocation` tells us the origin directly; the Shopify catalogue's
+ * `ships_from` filter is not used because it drops external merchants with no
+ * declared origin (including The Home Depot), so a US shopper is not shown an
+ * India-based store just because it will ship worldwide while a known US brand
+ * stays visible.
  */
 
 export interface ShippingDays {

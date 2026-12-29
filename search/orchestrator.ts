@@ -125,8 +125,8 @@ function prepareSearch(
 
   // The destination travels in the request, not in the model-generated plan.
   // Pin it onto the hard filters so both provider queries (Shopify's
-  // `ships_to`/`ships_from`) and the origin check in `applyHardFilters` see
-  // the same locality.
+  // `ships_to`) and the origin check in `applyHardFilters` see the same
+  // locality.
   if (request.destination) {
     const country =
       normalizeCountryCode(request.destination.country) ??
