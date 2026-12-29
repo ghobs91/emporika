@@ -92,12 +92,52 @@ function variantOptions(variant: UnifiedVariant, axis: VariantAxis): string[] {
     .filter((value) => value.trim().length > 0);
 }
 
+/**
+ * A colour value in retailer payloads can arrive as a list or carry the
+ * description the retailer appended to it ("Black - Ideal for use on asphalt
+ * roofs", "White,Black,Transparent color"). Keep only the colour itself: an
+ * explanation is not a variant, and letting the suffix into the facet list both
+ * pollutes the panel and lets unrelated query words match the colour.
+ */
+const MAX_COLOR_VALUE_WORDS = 4;
+const MAX_COLOR_VALUE_LENGTH = 40;
+const COLOR_DESCRIPTION = /\s+(?:choose|ideal|suitable|compatible|perfect|great|works?|use|for)\b/i;
+
+function cleanColorValue(raw: string): string {
+  let value = raw.trim().replace(/\s+/g, ' ');
+  // Drop an explanation introduced by a spaced dash or colon before splitting
+  // commas, so "Black - Compatible with flat, metal, ..." yields "Black" and
+  // not the explanatory clauses as extra colours.
+  value = value.split(/\s+[-–—]\s+|:\s+/)[0] ?? '';
+  value = value
+    .replace(/\s+\b(?:color|colour)s?\b$/i, '')
+    .replace(/^[,;|/\s]+|[,;|/\s]+$/g, '')
+    .replace(/\s+/g, ' ');
+  if (!value || value.length > MAX_COLOR_VALUE_LENGTH) return '';
+  if (/[.!?]/.test(value)) return '';
+  if (COLOR_DESCRIPTION.test(value)) return '';
+  if (value.split(' ').length > MAX_COLOR_VALUE_WORDS) return '';
+  return value;
+}
+
+function parseColorValues(raw: string): string[] {
+  const primary = raw.trim().split(/\s+[-–—]\s+|:\s+/)[0] ?? '';
+  return primary
+    .split(/[,|;]+/)
+    .map(cleanColorValue)
+    .filter(Boolean);
+}
+
 function attributeValues(product: UnifiedProduct, axis: VariantAxis): string[] {
   const values: string[] = [];
   for (const [key, raw] of Object.entries(product.attributes ?? {})) {
     if (axisOfOptionName(key) !== axis) continue;
     if (key === 'brand') continue;
     if (typeof raw !== 'string') continue;
+    if (axis === 'color') {
+      values.push(...parseColorValues(raw));
+      continue;
+    }
     for (const part of raw.split(/[,|;]+/)) {
       if (part.trim()) values.push(part);
     }
@@ -105,7 +145,9 @@ function attributeValues(product: UnifiedProduct, axis: VariantAxis): string[] {
   for (const spec of product.specifications ?? []) {
     if (axisOfOptionName(spec.label) !== axis) continue;
     const value = String(spec.value ?? '').trim();
-    if (value) values.push(value);
+    if (!value) continue;
+    if (axis === 'color') values.push(...parseColorValues(value));
+    else values.push(value);
   }
   return uniqueDisplayValues(values);
 }

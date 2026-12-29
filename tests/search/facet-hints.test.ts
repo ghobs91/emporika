@@ -142,6 +142,30 @@ describe('resolveFacetHints', () => {
     expect(resolved).toEqual({});
   });
 
+  it('does not auto-apply a query-word facet that collapses the grid', () => {
+    const roofProducts = Array.from({ length: 60 }, (_, index) =>
+      makeProduct({
+        id: `roof-${index}`,
+        name: `Roof Leak Repair Sealant ${index}`,
+        features: index < 2 ? ['Roofs'] : ['Waterproof'],
+        attributes: {
+          color:
+            index === 0
+              ? 'Black - Ideal for use on asphalt roofs'
+              : index % 2
+                ? 'White'
+                : 'Clear',
+        },
+      })
+    );
+    const resolved = resolveFacetHints(
+      roofProducts,
+      {},
+      'Roof Leak Repair Sealant'
+    );
+    expect(resolved).toEqual({});
+  });
+
   it('turns a numeric comparison hint into a discovered spec range', () => {
     const resolved = resolveFacetHints(btuProducts, {
       requiredFeatures: ['less than 10000 BTU'],

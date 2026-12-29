@@ -18,6 +18,7 @@
 
 import type { ProductFilters } from '@/lib/filters';
 import {
+  applyProductFilters,
   getBrandFacets,
   getColorFacets,
   getFeatureFacets,
@@ -279,6 +280,15 @@ export function facetHintsFromArguments(
 }
 
 /**
+ * Automatic query/hint selection may not collapse the result grid to a tiny
+ * remnant. A query noun often coincides with a mined tag ("Roof" in "Roof Leak
+ * Repair Sealant" matches the facet "Roofs"), and applying it leaves only the
+ * few listings that spell the property out. The shopper can still choose that
+ * facet by hand; automatic selection keeps the result set populated.
+ */
+const MIN_RESOLVED_COVERAGE = 0.05;
+
+/**
  * Turn the planner's free-text hints into the exact facet values offered by
  * `products`. Unmatched hints are dropped rather than turned into a filter that
  * would exclude every result.
@@ -413,6 +423,19 @@ export function resolveFacetHints(
       )
     );
     if (sizes.length) resolved.sizes = sizes;
+  }
+
+  const hasResolvedFilters =
+    Boolean(resolved.brands?.length) ||
+    Boolean(resolved.features?.length) ||
+    Boolean(resolved.colors?.length) ||
+    Boolean(resolved.sizes?.length) ||
+    Boolean(resolved.specRanges && Object.keys(resolved.specRanges).length);
+  if (hasResolvedFilters) {
+    const remaining = applyProductFilters(products, resolved).length;
+    if (remaining < Math.ceil(products.length * MIN_RESOLVED_COVERAGE)) {
+      return {};
+    }
   }
 
   return resolved;

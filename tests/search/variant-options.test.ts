@@ -83,6 +83,27 @@ describe('variant and attribute values', () => {
     expect(getProductColorValues(product)).toEqual(['Navy', 'Black']);
     expect(getProductSizeValues(product)).toEqual(['XL']);
   });
+
+  it('keeps only the colour itself from descriptive or list-shaped colour specs', () => {
+    const descriptive = makeProduct({
+      attributes: { color: 'Black - Ideal for use on asphalt roofs' },
+    });
+    expect(getProductColorValues(descriptive)).toEqual(['Black']);
+    expect(matchesVariantFilters(descriptive, ['Black'], undefined)).toBe(true);
+
+    const list = makeProduct({
+      specifications: [{ label: 'Color', value: 'White,Black,Transparent color' }],
+    });
+    expect(getProductColorValues(list)).toEqual(['White', 'Black', 'Transparent']);
+
+    const prose = makeProduct({
+      attributes: {
+        color:
+          'Black - Compatible with flat, metal, and low slope roofs, foundations, gutters, and more.',
+      },
+    });
+    expect(getProductColorValues(prose)).toEqual(['Black']);
+  });
 });
 
 describe('matchesVariantFilters', () => {
