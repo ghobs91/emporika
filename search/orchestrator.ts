@@ -37,12 +37,14 @@ import { getCapabilities } from './providers/capabilities';
 import { normalizeProviderResults } from './normalize';
 import { resolveEntities } from './entity-resolution';
 import { computeOfferComparability } from './offer-normalize';
+import { filterImplausibleOffers } from './price-plausibility';
 import { applyHardFilters } from './filter';
 import { normalizeCountryCode } from './shipping';
 import { rankProducts, toWireResults } from './ranker';
 import { createTelemetry } from './telemetry';
 import { buildSearchCacheKey, defaultSearchCache } from './cache';
 import { mapWithConcurrency } from './concurrency';
+import { enrichRankedProductImages } from './image-enrichment';
 import { ClarificationRequiredError, AllProvidersFailedError } from './errors';
 import { orderByPopularity } from '@/lib/popularity';
 
@@ -51,7 +53,10 @@ import { orderByPopularity } from '@/lib/popularity';
 const CONFIG = {
   maxProviderQueries: parseInt(process.env.SEARCH_MAX_PROVIDER_QUERIES || '5', 10),
   maxConcurrency: parseInt(process.env.SEARCH_MAX_CONCURRENCY || '4', 10),
-  maxEnrichmentProducts: parseInt(process.env.SEARCH_MAX_ENRICHMENT_PRODUCTS || '15', 10),
+  maxEnrichmentProducts: parseInt(process.env.SEARCH_MAX_ENRICHMENT_PRODUCTS || '40', 10),
+  imageEnrichmentConcurrency: 8,
+  imageFetchTimeoutMs: 2000,
+  imageEnrichmentBudgetMs: 3500,
   searchTimeoutMs: parseInt(process.env.SEARCH_TIMEOUT_MS || '20000', 10),
   providerTimeoutMs: parseInt(process.env.PROVIDER_TOOL_TIMEOUT_MS || '8000', 10),
   clarificationThreshold: parseFloat(process.env.PLANNER_CLARIFICATION_THRESHOLD || '0.55'),
@@ -481,8 +486,10 @@ export function assembleRanked(
   // Compute offer comparability first
   const comparable = computeOfferComparability(allOffers);
 
-  // Resolve entities
-  const canonicalProducts = resolveEntities(comparable);
+  // Resolve entities, then drop external Shopify asks that look like a
+  // monthly financing payment rather than the product's total price.
+  const resolvedProducts = resolveEntities(comparable);
+  const canonicalProducts = filterImplausibleOffers(resolvedProducts);
   const entityCounts = countEntityConfidence(canonicalProducts);
   const timingER = Math.round(performance.now() - erStart);
 
@@ -665,6 +672,15 @@ export async function executeSearch(request: SearchRequest): Promise<SearchApiRe
   timing.entityResolution = assembled.timingER;
   timing.ranking = assembled.timingRank;
 
+  // Some external-brand catalog rows arrive with no media; fill the visible
+  // window from the merchant's own page before caching and returning it.
+  await enrichRankedProductImages(assembled.ranked, {
+    limit: CONFIG.maxEnrichmentProducts,
+    concurrency: CONFIG.imageEnrichmentConcurrency,
+    timeoutMs: CONFIG.imageFetchTimeoutMs,
+    budgetMs: CONFIG.imageEnrichmentBudgetMs,
+  });
+
   // If every product was filtered out
   if (assembled.filteredCount === 0 && assembled.canonicalProducts.length > 0) {
     const response: SearchApiResponse = {
@@ -831,6 +847,13 @@ export async function executeSearchStream(
   );
   timing.entityResolution = assembled.timingER;
   timing.ranking = assembled.timingRank;
+
+  await enrichRankedProductImages(assembled.ranked, {
+    limit: CONFIG.maxEnrichmentProducts,
+    concurrency: CONFIG.imageEnrichmentConcurrency,
+    timeoutMs: CONFIG.imageFetchTimeoutMs,
+    budgetMs: CONFIG.imageEnrichmentBudgetMs,
+  });
 
   if (assembled.filteredCount === 0 && assembled.canonicalProducts.length > 0) {
     const response: SearchApiResponse = {
