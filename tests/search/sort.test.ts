@@ -124,3 +124,70 @@ describe('assembleRanked ordering', () => {
     expect(result.ranked[1].rank).toBe(2);
   });
 });
+
+describe('explicit price ordering is global', () => {
+  const pricePlan: SearchPlan = {
+    ...plan,
+    canonicalIntent: 'robot vacuum',
+    searches: [{ query: 'robot vacuum', purpose: 'broad' }],
+  };
+
+  const relevantDear = () =>
+    offer({
+      providerId: 'walmart',
+      providerProductId: 'w-relevant',
+      title: 'Robot Vacuum Cleaner Alpha',
+      price: { amount: 120, currency: 'USD' },
+    });
+
+  const irrelevantCheap = () =>
+    offer({
+      providerId: 'ebay',
+      providerProductId: 'e-cheap',
+      title: 'Replacement Filter Kit Beta',
+      price: { amount: 100, currency: 'USD' },
+    });
+
+  it('relevance keeps the more relevant product first', () => {
+    const result = assembleRanked([irrelevantCheap(), relevantDear()], pricePlan, undefined, 2);
+    expect(result.ranked[0].product.title).toBe('Robot Vacuum Cleaner Alpha');
+  });
+
+  it('price-asc puts a cheap lower-relevance match ahead of a dearer one', () => {
+    const result = assembleRanked(
+      [relevantDear(), irrelevantCheap()],
+      pricePlan,
+      undefined,
+      2,
+      'price-asc'
+    );
+    expect(result.ranked.map((r) => r.bestOffer?.offer.price?.amount)).toEqual([100, 120]);
+  });
+
+  it('price-desc puts a dearer lower-relevance match ahead of a cheaper one', () => {
+    const result = assembleRanked(
+      [irrelevantCheap(), relevantDear()],
+      pricePlan,
+      undefined,
+      2,
+      'price-desc'
+    );
+    expect(result.ranked.map((r) => r.bestOffer?.offer.price?.amount)).toEqual([120, 100]);
+  });
+
+  it('explicit sort disables provider coverage so the top-N stays the cheapest N', () => {
+    const cheap1 = () => offer({ providerId: 'walmart', providerProductId: 'w1', title: 'Robot Vacuum One', price: { amount: 10, currency: 'USD' } });
+    const cheap2 = () => offer({ providerId: 'walmart', providerProductId: 'w2', title: 'Robot Vacuum Two', price: { amount: 20, currency: 'USD' } });
+    const cheap3 = () => offer({ providerId: 'walmart', providerProductId: 'w3', title: 'Robot Vacuum Three', price: { amount: 30, currency: 'USD' } });
+    const dear = () => offer({ providerId: 'bestbuy', providerProductId: 'b1', title: 'Robot Vacuum Four', price: { amount: 400, currency: 'USD' } });
+
+    const result = assembleRanked(
+      [cheap1(), cheap2(), cheap3(), dear()],
+      pricePlan,
+      { providerCoverage: 1 },
+      3,
+      'price-asc'
+    );
+    expect(result.ranked.map((r) => r.bestOffer?.offer.price?.amount)).toEqual([10, 20, 30]);
+  });
+});

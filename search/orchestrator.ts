@@ -448,15 +448,27 @@ function sortRanked(ranked: RankedProduct[], sort: SearchSort | undefined): Rank
     return sorted.map((r, index) => ({ ...r, rank: index + 1 }));
   }
 
-  const sorted = [...ranked].sort((a, b) => {
-    const byTier = relevanceTier(b) - relevanceTier(a);
-    if (byTier !== 0) return byTier;
+  // An explicit price/rating order is global: the shopper asked for "cheapest
+  // first", so a low-relevance cheap listing must not stay pinned below a
+  // higher-relevance dearer one. Relevance tiers are only for most-popular
+  // (handled above), where "the products I asked for" still bounds the sort.
+  const comparePrice = (a: RankedProduct, b: RankedProduct, descending: boolean) => {
+    const pa = price(a);
+    const pb = price(b);
+    // A listing with no published price goes to the end in both directions —
+    // never treated as $0 or as infinitely expensive.
+    if (pa === undefined && pb === undefined) return 0;
+    if (pa === undefined) return 1;
+    if (pb === undefined) return -1;
+    return descending ? pb - pa : pa - pb;
+  };
 
+  const sorted = [...ranked].sort((a, b) => {
     switch (sort) {
       case 'price-asc':
-        return (price(a) ?? Infinity) - (price(b) ?? Infinity);
+        return comparePrice(a, b, false);
       case 'price-desc':
-        return (price(b) ?? -Infinity) - (price(a) ?? -Infinity);
+        return comparePrice(a, b, true);
       case 'rating-desc': {
         const byRating = rating(b) - rating(a);
         return byRating !== 0 ? byRating : reviews(b) - reviews(a);
@@ -514,7 +526,13 @@ export function assembleRanked(
   // Apply the requested ordering, then reserve retailer coverage, then limit
   // (client paginates locally).
   const ordered = sortRanked(ranked, sort);
-  const windowed = ensureProviderCoverage(ordered, maxResults, preferences?.providerCoverage ?? 0);
+  // Retailer coverage reshuffles the window to make room for a store the
+  // relevance order cut off. Under an explicit ordering that would break the
+  // promise ("price: low to high" with a promoted expensive tail), so coverage
+  // only applies when the caller kept relevance.
+  const coverageOrdering =
+    sort === undefined || sort === 'relevance' ? (preferences?.providerCoverage ?? 0) : 0;
+  const windowed = ensureProviderCoverage(ordered, maxResults, coverageOrdering);
   const topResults = toWireResults(windowed);
 
   return {

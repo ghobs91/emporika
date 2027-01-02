@@ -157,6 +157,19 @@ describe('shopping plan adapter', () => {
     sort: 'price_asc' as const,
   };
 
+  it('treats a UI-selected sort as an explicit ordering (no coverage reorder)', () => {
+    const request = shoppingPlanToSearchRequest(
+      {
+        clean_query: 'robot vacuum',
+        condition: 'any',
+        sort: 'relevance',
+      },
+      { sort: 'price-asc' }
+    );
+    expect(request.sort).toBe('price-asc');
+    expect(request.preferences?.providerCoverage).toBe(0);
+  });
+
   it('maps sort values', () => {
     expect(mapShoppingSort('price_asc')).toBe('price-asc');
     expect(mapShoppingSort('price_desc')).toBe('price-desc');

@@ -161,14 +161,26 @@ export function shoppingPlanToSearchRequest(
     plan.identifier ||
     '';
   const priorities = featureIncludeTerms(plan);
+  const modelSort = mapShoppingSort(plan.sort);
+  // An explicit UI dropdown sort wins over the plan's (often default
+  // "relevance") sort, while a model-detected sort still applies when the
+  // dropdown is on relevance.
+  const optionSort =
+    options?.sort && options.sort !== 'relevance' ? options.sort : undefined;
+  const sort =
+    optionSort ?? (modelSort !== 'relevance' ? modelSort : undefined) ?? options?.sort;
+  // An explicit sort — including one chosen in the UI dropdown rather than
+  // parsed from the query — forbids retailer coverage from reordering the list.
   const preferences: ShopperPreferences = {
-    ...shoppingPlanToPreferences(plan, { maxResults: options?.maxResults }),
+    ...shoppingPlanToPreferences(plan, {
+      maxResults: options?.maxResults,
+      ...(sort && sort !== 'relevance' ? { providerCoverage: 0 } : {}),
+    }),
     ...(priorities.length ? { priorities } : {}),
     ...(options?.includedProviders
       ? { includedProviders: options.includedProviders }
       : {}),
   };
-  const sort = mapShoppingSort(plan.sort) ?? options?.sort;
   return {
     query,
     ...(options?.destination ? { destination: options.destination } : {}),

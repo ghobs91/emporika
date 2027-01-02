@@ -417,9 +417,15 @@ export default function EmporikaApp() {
             case 'relevance':
               return 0;
             case 'price-asc':
-              return (a.price || Infinity) - (b.price || Infinity);
+              if (a.price === undefined && b.price === undefined) return 0;
+              if (a.price === undefined) return 1;
+              if (b.price === undefined) return -1;
+              return a.price - b.price;
             case 'price-desc':
-              return (b.price || 0) - (a.price || 0);
+              if (a.price === undefined && b.price === undefined) return 0;
+              if (a.price === undefined) return 1;
+              if (b.price === undefined) return -1;
+              return b.price - a.price;
             case 'rating-desc': {
               // Products without ratings go to the end
               const aRating = a.customerRating ?? -1;

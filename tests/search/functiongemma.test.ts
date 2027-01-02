@@ -211,3 +211,16 @@ describe('FunctionGemma tool parser', () => {
   });
 
 });
+
+describe('UI-selected sort disables provider coverage', () => {
+  it('toolCallToSearchRequest uses the dropdown sort as an explicit ordering', () => {
+    const call = parseFunctionGemmaOutput(
+      '<start_function_call>call:search_products{query:<escape>robot vacuum<escape>}<end_function_call>'
+    );
+    expect(call?.tool).toBe('search_products');
+    if (!call || call.tool !== 'search_products') return;
+    const request = toolCallToSearchRequest(call.arguments, { sort: 'price-asc' });
+    expect(request.sort).toBe('price-asc');
+    expect(request.preferences?.providerCoverage).toBe(0);
+  });
+});

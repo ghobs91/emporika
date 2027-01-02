@@ -790,7 +790,18 @@ export function toolCallToSearchRequest(
     originalQuery?: string;
   }
 ): SearchRequest {
-  const prefs = toolCallToPreferences(args, { maxResults: options?.maxResults });
+  // An explicit dropdown sort wins over the model's parsed default; a model
+  // sort (e.g. "cheapest …" → price_low_to_high) still applies when the UI is
+  // on relevance.
+  const optionSort =
+    options?.sort && options.sort !== 'relevance' ? options.sort : undefined;
+  const sort = optionSort ?? mapSort(args.sort) ?? options?.sort;
+  // A shopper-chosen sort (the UI dropdown) is also an explicit ordering, so
+  // retailer coverage must not promote any other store's tail item into it.
+  const prefs = toolCallToPreferences(args, {
+    maxResults: options?.maxResults,
+    ...(sort && sort !== 'relevance' ? { providerCoverage: 0 } : {}),
+  });
   const query = options?.originalQuery?.trim() || args.query;
   const priorities = planFeatures(args);
   const destination = args.country
@@ -799,7 +810,6 @@ export function toolCallToSearchRequest(
         ...(args.postal_code ? { postalCode: args.postal_code } : {}),
       }
     : options?.destination;
-  const sort = mapSort(args.sort) ?? options?.sort;
   const preferences: ShopperPreferences = {
     ...prefs,
     ...(priorities.length ? { priorities } : {}),
