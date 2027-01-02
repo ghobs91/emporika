@@ -7,6 +7,7 @@ import { Star, ExternalLink, Sparkles, TrendingUp, TrendingDown } from 'lucide-r
 import Image from 'next/image';
 import MerchantLogo from '@/components/MerchantLogo';
 import FeedbackButtons from '@/components/FeedbackButtons';
+import BookmarkButton from '@/components/BookmarkButton';
 import { useMemo } from 'react';
 import { useTaste } from '@/hooks/useTaste';
 import { tasteFacetsForUnified } from '@/lib/taste/rerank';
@@ -293,19 +294,22 @@ export default function ProductCard({ product, rank, ranked, onClick, hideFeedba
           )}
         </div>
 
-        <h3 className="min-w-0 text-[13px] leading-snug text-gray-900 dark:text-gray-50">
-          {/* The title is the keyboard entry point into the detail view. */}
-          <button
-            type="button"
-            onClick={(event) => {
-              event.stopPropagation();
-              onClick?.();
-            }}
-            className="line-clamp-2 w-full text-left [overflow-wrap:anywhere] hover:underline focus-visible:underline"
-          >
-            {decodeHtmlEntities(displayTitle)}
-          </button>
-        </h3>
+        <div className="flex min-w-0 items-start gap-1">
+          <h3 className="min-w-0 flex-1 text-[13px] leading-snug text-gray-900 dark:text-gray-50">
+            {/* The title is the keyboard entry point into the detail view. */}
+            <button
+              type="button"
+              onClick={(event) => {
+                event.stopPropagation();
+                onClick?.();
+              }}
+              className="line-clamp-2 w-full text-left [overflow-wrap:anywhere] hover:underline focus-visible:underline"
+            >
+              {decodeHtmlEntities(displayTitle)}
+            </button>
+          </h3>
+          <BookmarkButton product={product} className="-my-1 -mr-0.5" />
+        </div>
 
         <RatingRow rating={product.customerRating} count={product.reviewCount} />
 

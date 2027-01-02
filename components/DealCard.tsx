@@ -8,6 +8,7 @@ import MerchantLogo from '@/components/MerchantLogo';
 import { relativeTime, saleComparisonPrice, saleLabel, timeLeft } from '@/lib/sale-label';
 import type { DealHistory } from '@/lib/deal-snapshots';
 import FeedbackButtons from '@/components/FeedbackButtons';
+import BookmarkButton from '@/components/BookmarkButton';
 import { tasteFacetsForUnified } from '@/lib/taste/rerank';
 import {
   getRetailerInfo,
@@ -214,7 +215,7 @@ export default function DealCard({ product, history, className, movement }: Deal
         )}
 
         {/* Price */}
-        <div className="mt-auto pt-2 flex items-baseline gap-2">
+        <div className="mt-auto pt-2 flex items-center gap-2">
           <span className="text-xl font-bold text-gray-900 dark:text-white">
             {free
               ? 'Free'
@@ -227,6 +228,7 @@ export default function DealCard({ product, history, className, movement }: Deal
               ${wasPrice.toFixed(2)}
             </span>
           )}
+          <BookmarkButton product={product} variant="pill" className="ml-auto" />
         </div>
 
         {/* Same control as every other card, so home is not a dead end for learning. */}

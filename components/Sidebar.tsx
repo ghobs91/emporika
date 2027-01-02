@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { Home, Heart, ShoppingBag, BadgePercent, Gift } from 'lucide-react';
+import { Home, Heart, ShoppingBag, BadgePercent, Gift, LayoutGrid } from 'lucide-react';
 
 const buttonBase =
   'relative w-12 h-12 rounded-2xl flex items-center justify-center transition-colors duration-200';
@@ -33,6 +33,7 @@ export default function Sidebar() {
   const isHome = pathname === '/';
   const isDeals = pathname === '/deals';
   const isGift = pathname === '/gift';
+  const isBoards = pathname === '/boards' || pathname.startsWith('/boards/');
   // The heart is the saved-search shelf, not a wishlist: it opens the tracked
   // products the shopper pinned (`lib/tracked-searches.ts`).
   const isSaved = pathname === '/saved';
@@ -41,6 +42,7 @@ export default function Sidebar() {
     { key: 'home', label: 'Home', icon: <Home size={20} />, active: isHome, href: '/' },
     { key: 'deals', label: 'Deals', icon: <BadgePercent size={20} />, active: isDeals, href: '/deals' },
     { key: 'gift', label: 'Gifts', icon: <Gift size={20} />, active: isGift, href: '/gift' },
+    { key: 'boards', label: 'Boards', icon: <LayoutGrid size={20} />, active: isBoards, href: '/boards' },
     { key: 'favorites', label: 'Saved', icon: <Heart size={20} />, active: isSaved, href: '/saved' },
   ];
 
@@ -94,6 +96,18 @@ export default function Sidebar() {
         </Link>
 
 
+        {/* Wishlist boards — products saved to the shopper's own boards */}
+        <Link
+          href="/boards"
+          title="Wishlist boards"
+          aria-label="Wishlist boards"
+          aria-current={isBoards ? 'page' : undefined}
+          className={`${buttonBase} ${isBoards ? activeClass : idleClass}`}
+          data-nav-boards=""
+        >
+          <LayoutGrid size={22} />
+        </Link>
+
         {/* Saved searches — tracked products */}
         <Link
           href="/saved"
@@ -114,7 +128,7 @@ export default function Sidebar() {
       >
         <div className="pointer-events-auto flex items-center gap-1 px-2 py-1.5 rounded-3xl bg-gradient-to-b from-white/80 to-white/50 dark:from-white/15 dark:to-white/[0.06] backdrop-blur-xl backdrop-saturate-150 border border-white/70 dark:border-white/10 shadow-lg shadow-black/10 dark:shadow-black/40">
           {dockItems.map((item) => {
-            const classes = `relative flex min-w-[3.75rem] flex-col items-center justify-center gap-1 rounded-2xl px-2 py-2 transition-colors duration-200 ${
+            const classes = `relative flex min-w-[3.4rem] flex-col items-center justify-center gap-1 rounded-2xl px-1.5 py-2 transition-colors duration-200 ${
               item.active
                 ? 'bg-blue-500/15 text-blue-600 dark:bg-blue-500/25 dark:text-blue-300'
                 : 'text-gray-600 dark:text-gray-300 hover:bg-black/5 dark:hover:bg-white/10 hover:text-gray-900 dark:hover:text-white'

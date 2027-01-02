@@ -9,6 +9,7 @@ import { useMerchantCheckout } from '@/hooks/useMerchantCheckout';
 import { recordInteraction } from '@/lib/learning';
 import { getRetailerInfo } from '@/lib/retailer';
 import MerchantLogo from '@/components/MerchantLogo';
+import BookmarkButton from '@/components/BookmarkButton';
 import {
   axisOfOptionName,
   colorSwatchBackground,
@@ -467,13 +468,16 @@ export default function ProductModal({ product, isOpen, onClose }: ProductModalP
               {sourceLabel}
             </div>
           )}
-          <button
-            onClick={onClose}
-            className="p-2 hover:bg-gray-100 dark:hover:bg-gray-800 rounded-full transition-colors"
-            aria-label="Close modal"
-          >
-            <X size={24} className="text-gray-600 dark:text-gray-400" />
-          </button>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <BookmarkButton product={product} variant="pill" />
+            <button
+              onClick={onClose}
+              className="p-2 hover:bg-gray-100 dark:hover:bg-gray-800 rounded-full transition-colors"
+              aria-label="Close modal"
+            >
+              <X size={24} className="text-gray-600 dark:text-gray-400" />
+            </button>
+          </div>
         </div>
 
         {/* Content */}
